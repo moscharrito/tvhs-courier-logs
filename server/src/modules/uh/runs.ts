@@ -30,7 +30,11 @@ import { getConfig } from '../../config';
 import { resolveSettings } from '../../core/projects/settings';
 import { recordOrderEvent, type OrderStateRow } from './order-events';
 import { availableEvents, evaluateSla, TransitionError, type OrderStatus } from './lifecycle';
-import { sequenceStops, SequencingError, type SequenceStop, type SequenceStrategy } from './sequencing';
+import {
+    sequenceStops, sequenceByRoad, SequencingError,
+    type SequenceStop, type SequenceStrategy,
+} from './sequencing';
+import { unavailableOptimizer, type Optimizer } from '../../core/routing/google-route-optimization';
 import { sendSpreadsheet, tooManyRows, EXPORT_MAX_ROWS } from '../../core/http/spreadsheet';
 import { presentHandling, signingInstruction, handlingFlags, handlingColumns, type HandlingRow } from './handling';
 import { proposeRuns, staffProposal, balanceAcross, DEFAULT_CLUSTER_SETTINGS, type Clusterable, type RosterDriver } from './cluster';
@@ -74,8 +78,10 @@ const Reorder = z.object({
 });
 
 const AutoSequence = z.object({
-    /** 'nearest' needs coordinates and refuses without them (ticket 1.9). */
-    strategy: z.enum(['nearest', 'due']).default('nearest'),
+    /** 'nearest' needs coordinates and refuses without them (ticket 1.9).
+     *  'road' needs them too, plus a configured optimizer, and asks Google
+     *  for an order measured on real roads rather than straight lines. */
+    strategy: z.enum(['nearest', 'due', 'road']).default('nearest'),
     /** Compute and return the proposal without applying it. */
     preview: z.boolean().default(false),
 });
@@ -109,8 +115,11 @@ const presentRun = (r: RunRow) => ({
 });
 
 export function createRunsRouter(
-    { client, lookup, patientAddresses = false }: {
+    { client, lookup, patientAddresses = false, optimizer = unavailableOptimizer('Google Route Optimization is not configured.') }: {
         client: Client;
+        /** Driving order from Google. Unavailable by default so that every
+         *  existing test boots without one and gets the old behaviour. */
+        optimizer?: Optimizer;
         /* ── THE CLUSTERER LOOKS ADDRESSES UP ITSELF (21 November) ──────
          *
          * Optional, and false by default, so a test that does not care
@@ -646,7 +655,13 @@ export function createRunsRouter(
 
         let result;
         try {
-            result = sequenceStops(stops, origin, body.strategy as SequenceStrategy);
+            /* ROAD ORDER IS THE ONLY ASYNC STRATEGY, because it is the only
+               one that leaves the building. Branching here rather than
+               making sequenceStops async keeps `nearest` and `due` exactly
+               as synchronous and as testable as they were. */
+            result = body.strategy === 'road'
+                ? await sequenceByRoad(stops, origin, optimizer)
+                : sequenceStops(stops, origin, body.strategy as SequenceStrategy);
         } catch (err) {
             if (err instanceof SequencingError) {
                 res.status(409).json({

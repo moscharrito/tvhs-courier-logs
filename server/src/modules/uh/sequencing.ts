@@ -41,7 +41,7 @@ export interface SequenceStop {
     zip: string;
 }
 
-export type SequenceStrategy = 'nearest' | 'due';
+export type SequenceStrategy = 'nearest' | 'due' | 'road';
 
 export interface SequenceResult {
     strategy: SequenceStrategy;
@@ -57,6 +57,11 @@ export class SequencingError extends Error {
         this.name = 'SequencingError';
     }
 }
+
+import {
+    validatePlan, planRequests, parseSolution, assertEveryStopOnce, formatTime,
+    type OptimizeToursBody,
+} from '../../core/routing/route-plan';
 
 const EARTH_MILES = 3958.7613;
 const toRad = (deg: number) => (deg * Math.PI) / 180;
@@ -190,4 +195,110 @@ export function sequenceStops(
     notes.push('Nearest-neighbour from the pickup site, in straight-line miles. It is a starting point, not an optimal route.');
     notes.push('It takes no account of deadlines: check the time-remaining badges before starting the run.');
     return { strategy, orderIds, estimatedMiles: miles, notes };
+}
+
+/* ────────────────────────────────── driving order, from Google
+ *
+ * WHAT THIS BUYS OVER `nearest`, WHICH IS ALREADY QUITE GOOD.
+ *
+ * nearestNeighbour measures straight lines and then walks greedily to the
+ * closest unvisited stop. Both halves are wrong in the same direction in a
+ * city: the straight line ignores the river, the highway and the one-way
+ * system, and the greedy walk paints itself into a corner and drives back
+ * across everything it has done. Google measures road distance and solves
+ * the ordering rather than walking it.
+ *
+ * IT STILL IGNORES DEADLINES, exactly as `nearest` does, and the note says
+ * so in the same words. NO PER-STOP TIME WINDOW IS SENT -- a run being
+ * resequenced mid-shift routinely holds a stop whose deadline has already
+ * gone, and a window in the past is refused by Google outright. Deadline
+ * order is a strategy of its own for the dispatcher who needs it; this one
+ * answers "what is the shortest drive", and mixing them would give an
+ * answer to neither.
+ */
+export async function sequenceByRoad(
+    stops: readonly SequenceStop[],
+    origin: Point | null,
+    optimizer: { available: boolean; reason: string | null; optimize: (body: OptimizeToursBody) => Promise<unknown> },
+    opts: { nowMs?: number } = {},
+): Promise<SequenceResult> {
+    if (!optimizer.available) {
+        throw new SequencingError(
+            'Driving-order routing is not switched on for this deployment, so this round was not reordered. '
+            + 'Use nearest or deadline order instead.',
+            'sequencing.roadUnavailable',
+            { reason: optimizer.reason },
+        );
+    }
+    /* THE SAME TWO REFUSALS AS `nearest`, IN THE SAME WORDS AND WITH THE
+       SAME CODES. A dispatcher switching strategy must not get a different
+       explanation of the same missing data, and the board already knows how
+       to render these two. */
+    if (origin === null) {
+        throw new SequencingError(
+            'The pharmacy addresses have not been looked up yet, so there is no point to measure a route from. '
+            + 'Order by deadline instead, or ask an administrator to run the address lookup.',
+            'sequencing.noOrigin',
+        );
+    }
+    const missing = stops.filter((s) => !hasPoint(s)).map((s) => s.orderId);
+    if (missing.length > 0) {
+        throw new SequencingError(
+            `${missing.length} of ${stops.length} stops could not be placed on the map, so this round is in `
+            + 'deadline order rather than driving order. The addresses are looked up automatically, so this is '
+            + 'a bad address or an address lookup that is not answering. Check those deliveries, or ask an '
+            + 'administrator.',
+            'sequencing.missingCoordinates',
+            { orderIds: missing },
+        );
+    }
+
+    const placed = stops.filter(hasPoint);
+    /* A WIDE WINDOW, NOT A REAL SHIFT. Google needs a global start and end
+       to exist; nothing here is scheduling, so it is simply made big enough
+       that no ordering is excluded by it. */
+    const nowMs = opts.nowMs ?? Date.now();
+    const plan = validatePlan({
+        label: 'TAG/resequence',
+        depot: origin,
+        shiftStart: formatTime(nowMs),
+        shiftEnd: formatTime(nowMs + 23 * 3600 * 1000),
+        drivers: [{ id: 'RUN', name: '' }],
+        /* Ids are the TAG order ids as strings, and nothing else goes. */
+        stops: placed.map((s) => ({ id: String(s.orderId), lat: s.lat, lng: s.lng, driverId: 'RUN' })),
+    });
+    const [job] = planRequests(plan);
+    if (!job || job.body === null) {
+        throw new SequencingError('There was nothing to route.', 'sequencing.empty');
+    }
+
+    const answer = await optimizer.optimize(job.body);
+    const { routes, skipped } = parseSolution(answer, job.drivers, job.stops);
+    assertEveryStopOnce(routes, skipped, job.stops.length);
+
+    const route = routes[0];
+    if (!route || skipped.length > 0) {
+        /* A SKIPPED STOP HERE IS NOT A ROUTE WITH A HOLE IN IT. With one
+           vehicle, no capacity and no windows there is no legitimate reason
+           to skip, so this is Google telling us something we did not model.
+           Refusing sends the dispatcher to a strategy that works instead of
+           handing them a round missing a patient. */
+        throw new SequencingError(
+            `Google could not place ${skipped.length} of ${placed.length} stops in a driving order. `
+            + 'Use nearest or deadline order for this round.',
+            'sequencing.roadIncomplete',
+            { orderIds: skipped.map((x) => Number(x.stopId)) },
+        );
+    }
+
+    const notes = [
+        'Driving order from Google, measured on real roads rather than straight lines.',
+        'It takes no account of deadlines: check the time-remaining badges before starting the run.',
+    ];
+    return {
+        strategy: 'road',
+        orderIds: route.stops.map((x) => Number(x.stopId)),
+        estimatedMiles: route.distanceMiles,
+        notes,
+    };
 }

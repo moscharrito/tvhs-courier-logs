@@ -473,7 +473,7 @@ export function Board() {
         `Order ${orderId} returned to the pool.`,
     );
 
-    const autoSequence = (runId: number, strategy: 'nearest' | 'due') => act(
+    const autoSequence = (runId: number, strategy: 'nearest' | 'due' | 'road') => act(
         () => api(`${base}/runs/${runId}/sequence/auto`, { method: 'POST', json: { strategy } }),
         `Run ${runId} sequenced.`,
     );
@@ -921,6 +921,18 @@ export function Board() {
                                 <button className="izy-btn secondary small" type="button" disabled={busy || lane.counts.total === 0}
                                     onClick={() => { void autoSequence(lane.run.id, 'due'); }}>
                                     Sequence by deadline
+                                </button>
+                                {/* DRIVING ORDER, AND IT SAYS WHICH IT IS. "By
+                                    distance" is straight-line and this is the
+                                    road; a dispatcher choosing between them
+                                    needs the difference in the label, not in a
+                                    tooltip. When the server has no optimizer
+                                    configured the click comes back with a
+                                    sentence saying so and naming the two that
+                                    do work. */}
+                                <button className="izy-btn secondary small" type="button" disabled={busy || lane.counts.total === 0}
+                                    onClick={() => { void autoSequence(lane.run.id, 'road'); }}>
+                                    Sequence by driving
                                 </button>
                             </div>
 

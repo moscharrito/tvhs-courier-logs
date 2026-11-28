@@ -60,6 +60,7 @@ import { createOrdersRouter } from './modules/uh/orders';
 import { createReattemptRouter } from './modules/uh/reattempt';
 import { createStopRouter } from './modules/uh/stop';
 import { createRunsRouter } from './modules/uh/runs';
+import { createOptimizer, unavailableOptimizer } from './core/routing/google-route-optimization';
 import { createSortRouter } from './modules/uh/sort';
 import { createDriverRecordsRouter } from './modules/uh/driver-records';
 import { createReturnsRouter } from './modules/uh/returns';
@@ -497,10 +498,22 @@ export function bootLegacy(config: Config, database: Database, logger: Logger = 
        deployment permission the button on Pickup locations needs, so that
        a round is in driving order without anybody having to remember a
        step beforehand. */
+    /* DRIVING ORDER, WHEN IT IS CONFIGURED AND REFUSING CLEARLY WHEN IT IS
+       NOT. config.routing.google is undefined unless all three values are
+       present, so a deployment without them keeps nearest and deadline
+       order and the road button says why rather than erroring. */
+    const routeOptimizer = config.routing.google
+        ? createOptimizer(config.routing.google, { logger })
+        : unavailableOptimizer(
+            'Google Route Optimization is not configured on this server '
+            + '(GOOGLE_ROUTE_OPTIMIZATION_PROJECT_ID, _CLIENT_EMAIL, _PRIVATE_KEY).',
+        );
+
     legacy.app.use('/api/projects/:pid/uh/runs', requireProject, createRunsRouter({
         client: database.client,
         lookup: geoLookup,
         patientAddresses: config.geo.patientGeocodeAllowed,
+        optimizer: routeOptimizer,
     }));
     legacy.app.use('/api/projects/:pid/uh/drivers', requireProject, createDriverRecordsRouter({ client: database.client }));
     legacy.app.use('/api/projects/:pid/uh/returns', requireProject, idempotent, createReturnsRouter({ client: database.client }));

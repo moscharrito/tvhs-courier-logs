@@ -160,6 +160,26 @@ export interface Config {
          */
         publicBaseUrl: string | undefined;
     };
+    /**
+     * Driving-order routing through Google Route Optimization.
+     *
+     * SEPARATE FROM `geo` ON PURPOSE. They are different vendors under
+     * different agreements doing different jobs, and the geocoder that may
+     * hold a patient ADDRESS is not automatically the service that may hold
+     * their COORDINATE. Folding this into geo.googleApiKey would have made
+     * one switch govern both, which is the shape of mistake the scopes in
+     * core/geo/provider.ts exist to prevent.
+     *
+     * Undefined unless all three values are present. See core/routing.
+     */
+    routing: {
+        google: {
+            projectId: string;
+            clientEmail: string;
+            /** PEM. Never logged. */
+            privateKey: string;
+        } | undefined;
+    };
     /** Server-side session lifetimes, in minutes. Staff = admin, ops manager,
      *  dispatcher, client viewer. Courier = drivers on the road all day. */
     sessions: {
@@ -265,6 +285,12 @@ const EnvSchema = z.object({
     AWS_LOCATION_ROUTE_CALCULATOR: optionalString,
     AWS_LOCATION_ACCESS_KEY_ID: optionalString,
     AWS_LOCATION_SECRET_ACCESS_KEY: optionalString,
+    /* Google Route Optimization, a service account. The private key is a
+       PEM with real newlines in it; Render stores it with the newlines
+       escaped, so it is unescaped where it is read rather than here. */
+    GOOGLE_ROUTE_OPTIMIZATION_PROJECT_ID: optionalString,
+    GOOGLE_ROUTE_OPTIMIZATION_CLIENT_EMAIL: optionalString,
+    GOOGLE_ROUTE_OPTIMIZATION_PRIVATE_KEY: optionalString,
     /* Email, through SES. Separate credentials from S3 on purpose: the file
        user may write objects and the mail user may send mail, and neither
        should be able to do the other's job with a leaked key. */
@@ -590,6 +616,48 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
         };
     }
 
+    /* ALL THREE OR NONE, AND A WARNING RATHER THAN A REFUSAL.
+     *
+     * The same rule as Amazon Location above and for the same reason, which
+     * that block paid for: a blueprint applies the project id, somebody
+     * pastes the key in half an hour later, and a service that killed
+     * itself over the gap rejects every deploy in between while looking
+     * shipped. Routing is an optional convenience -- a dispatcher can order
+     * a round by hand -- and nothing optional may stop the server booting. */
+    let googleRouting: Config['routing']['google'] = undefined;
+    const routingKeys = [
+        'GOOGLE_ROUTE_OPTIMIZATION_PROJECT_ID',
+        'GOOGLE_ROUTE_OPTIMIZATION_CLIENT_EMAIL',
+        'GOOGLE_ROUTE_OPTIMIZATION_PRIVATE_KEY',
+    ] as const;
+    const routingSet = routingKeys.filter((k) => e[k]);
+    if (routingSet.length > 0 && routingSet.length < routingKeys.length) {
+        warnings.push(
+            'Google Route Optimization is partly configured and is therefore OFF. '
+            + `Missing: ${routingKeys.filter((k) => !e[k]).join(', ')}`,
+        );
+    } else if (routingSet.length === routingKeys.length) {
+        /* \n IN AN ENVIRONMENT VARIABLE IS TWO CHARACTERS. Render, and
+           every other dashboard, stores the PEM with its newlines escaped.
+           Signing with the escaped form fails as "error:1E08010C:DECODER
+           routines::unsupported", which names nothing a person could act
+           on, so it is undone here once. A key that already has real
+           newlines passes through unchanged. */
+        const pem = (e.GOOGLE_ROUTE_OPTIMIZATION_PRIVATE_KEY as string).replace(/\\n/g, '\n');
+        if (!pem.includes('BEGIN') || !pem.includes('PRIVATE KEY')) {
+            warnings.push(
+                'GOOGLE_ROUTE_OPTIMIZATION_PRIVATE_KEY does not look like a PEM private key, so routing is OFF. '
+                + 'It is the "private_key" field of the service account JSON, including the BEGIN and END lines.',
+            );
+        } else {
+            googleRouting = {
+                projectId: e.GOOGLE_ROUTE_OPTIMIZATION_PROJECT_ID as string,
+                clientEmail: e.GOOGLE_ROUTE_OPTIMIZATION_CLIENT_EMAIL as string,
+                privateKey: pem,
+            };
+        }
+    }
+
     /* THE AGREEMENT IS ABOUT A PROVIDER, NOT ABOUT THE IDEA OF GEOCODING.
        
        The hazard is one specific pairing: the BAA flag set while Google is
@@ -629,6 +697,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
             patientGeocodeAllowed: patientGeocode.allowed,
             patientGeocodeBasis: patientGeocode.basis as 'baa' | 'temporary grant' | 'none',
         },
+        routing: { google: googleRouting },
         retention: { locationTraceDays: e.RETENTION_LOCATION_TRACE_DAYS },
         sweepIntervalSeconds: e.SWEEP_INTERVAL_SECONDS,
         db: { url: dbUrl, authToken: e.TURSO_AUTH_TOKEN, kind: dbKind },
