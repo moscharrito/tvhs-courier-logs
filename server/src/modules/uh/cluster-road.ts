@@ -54,7 +54,9 @@
 import {
     statRunsBySite, runFromOrders,
     type Clusterable, type ClusterSettings, type ProposedRun, type Proposal, type Unplaced,
+    type Balance, type BalancedRound,
 } from './cluster';
+import { haversineMiles } from './sequencing';
 import type { Optimizer } from '../../core/routing/google-route-optimization';
 import {
     validatePlan, planRequests, parseSolution, assertEveryStopOnce, formatTime,
@@ -248,4 +250,136 @@ export async function clusterByRoad(
     );
 
     return { runs, unplaced, notes, driversNeeded: runs.length };
+}
+
+/* ─────────────────────────────────────────────────────────────────────────
+ * SPLITTING ONE COUNTER'S LIST BETWEEN THE DRIVERS STANDING AT IT.
+ *
+ * The same answer balanceAcross gives and arrived at differently, so it
+ * returns the same Balance and the split endpoint, the dialog, the apply
+ * and the round image all read it without knowing which produced it.
+ *
+ * WHAT CHANGES IS THE UNIT OF GEOGRAPHY. balanceAcross packs (pharmacy,
+ * ZIP) piles and measures between ZIP CENTRES, because that is all there
+ * was: every patient in 78207 sits at the same point as far as it can
+ * tell, and 78207 carries 55 deliveries a day. Two patients either side of
+ * a ZIP boundary are neighbours it puts on different rounds, and a ZIP too
+ * big for one driver is split by whatever order the piles happened to fall
+ * in. Here the solver sees every doorstep.
+ *
+ * ONE SITE, SO ONE DEPOT, WHICH IS WHY THIS FITS AT ALL. The split is
+ * already scoped to a counter and its own drivers, so the badge-in problem
+ * that makes a whole-day solve undrivable does not arise: every round
+ * collects where it was always going to collect.
+ *
+ * STAT NEVER REACHES HERE. The endpoint holds it back before calling
+ * either engine, because a STAT has an hour from pickup and cannot sit in
+ * an evenly-sized round. That rule is not this function's and it is not
+ * repeated here.
+ *
+ * SPREAD IS MEASURED BETWEEN DOORSTEPS, not between ZIP centres, so the
+ * "stretched" flag finally means what a dispatcher reads it as: the widest
+ * the round actually is. It is never null here, because a round only
+ * exists if every stop on it had a point.
+ */
+export async function balanceByRoad(
+    orders: Clusterable[],
+    settings: { drivers: number; maxSpreadMiles: number },
+    deps: { optimizer: Optimizer; depot: SitePoint; nowMs?: number },
+): Promise<Balance> {
+    if (orders.length === 0) return { rounds: [], notes: ['Nothing to split yet.'] };
+    if (!deps.optimizer.available) {
+        throw new RoadClusterError(
+            `Driving-distance clustering is not switched on for this server. ${deps.optimizer.reason ?? ''}`.trim(),
+            'cluster.roadUnavailable',
+        );
+    }
+
+    const notes: string[] = [];
+    const placed = orders.filter(hasPoint);
+    const blind = orders.filter((o) => !hasPoint(o));
+    if (blind.length > 0) {
+        /* REFUSED RATHER THAN SPLIT AROUND. A split that silently left some
+           of the list out would be applied, the runs would be created, and
+           the missing stops would sit in the pool looking like nobody had
+           clustered yet. The endpoint falls back to the ZIP engine, which
+           can carry a stop with no point, and says so. */
+        throw new RoadClusterError(
+            `${blind.length} of ${orders.length} deliveries have no map point, so the list cannot be split by `
+            + 'driving distance. Addresses are looked up automatically, so this is a bad address or a lookup '
+            + 'that is not answering.',
+            'cluster.missingPoints',
+        );
+    }
+
+    const seats = Math.max(1, Math.floor(settings.drivers));
+    /* EVERY SEAT IS OFFERED AND THE CAP IS THE EVEN SHARE PLUS SLACK.
+       Without a cap the solver is free to give one driver the lot whenever
+       that is the shortest total drive, which it often is -- the cheapest
+       route for a fleet is frequently one van doing everything while the
+       others stay at the kerb. The dispatcher ticked these people because
+       they are standing there. */
+    const cap = Math.max(1, Math.ceil((placed.length / seats) * 1.25));
+    const nowMs = deps.nowMs ?? Date.now();
+
+    const plan = validatePlan({
+        label: 'TAG/split',
+        depot: deps.depot,
+        shiftStart: formatTime(nowMs),
+        shiftEnd: formatTime(nowMs + 23 * 3600 * 1000),
+        drivers: Array.from({ length: seats }, (_, i) => ({ id: `V${i + 1}`, name: '' })),
+        stops: placed.map((o) => ({ id: String(o.id), lat: o.lat, lng: o.lng })),
+        maxStopsPerDriver: cap,
+    });
+    const [job] = planRequests(plan);
+    if (!job || job.body === null) return { rounds: [], notes: ['Nothing to split yet.'] };
+
+    const answer = await deps.optimizer.optimize(job.body);
+    const solved = parseSolution(answer, job.drivers, job.stops);
+    assertEveryStopOnce(solved.routes, solved.skipped, job.stops.length);
+    if (solved.skipped.length > 0) {
+        /* With every seat offered and a cap above the even share there is
+           no honest reason to skip, so this is something the model was not
+           told. Refusing sends the endpoint to the engine that will carry
+           the whole list. */
+        throw new RoadClusterError(
+            `${solved.skipped.length} of ${placed.length} deliveries could not be placed in a round.`,
+            'cluster.incomplete',
+        );
+    }
+
+    const byId = new Map(placed.map((o) => [String(o.id), o]));
+    const rounds: BalancedRound[] = solved.routes
+        .filter((r) => r.stops.length > 0)
+        .map((r) => {
+            const members = r.stops
+                .map((x) => byId.get(x.stopId))
+                .filter((o): o is Clusterable & { lat: number; lng: number } => o !== undefined);
+            const run = runFromOrders('standard', members);
+            let spreadMiles = 0;
+            for (let i = 0; i < members.length; i += 1) {
+                for (let j = i + 1; j < members.length; j += 1) {
+                    const d = haversineMiles(members[i]!, members[j]!);
+                    if (d > spreadMiles) spreadMiles = d;
+                }
+            }
+            spreadMiles = Math.round(spreadMiles * 10) / 10;
+            return { run, spreadMiles, stretched: spreadMiles > settings.maxSpreadMiles };
+        })
+        /* Heaviest first: the round a dispatcher checks is the big one.
+           Same order balanceAcross returns, so the dialog does not change. */
+        .sort((a, b) => b.run.orderIds.length - a.run.orderIds.length);
+
+    const counts = rounds.map((r) => r.run.orderIds.length);
+    notes.push(
+        `Split by driving distance between the actual addresses: ${rounds.length} `
+        + `${rounds.length === 1 ? 'round' : 'rounds'} of ${counts.join(', ')}.`,
+    );
+    if (rounds.length < seats) {
+        notes.push(
+            `${seats - rounds.length} of the ${seats} drivers ticked have no stops, because the list does not `
+            + 'need them all at this size of round.',
+        );
+    }
+    return { rounds, notes };
 }

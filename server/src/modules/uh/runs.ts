@@ -38,7 +38,7 @@ import { unavailableOptimizer, type Optimizer } from '../../core/routing/google-
 import { sendSpreadsheet, tooManyRows, EXPORT_MAX_ROWS } from '../../core/http/spreadsheet';
 import { presentHandling, signingInstruction, handlingFlags, handlingColumns, type HandlingRow } from './handling';
 import { proposeRuns, staffProposal, balanceAcross, DEFAULT_CLUSTER_SETTINGS, type Clusterable, type RosterDriver } from './cluster';
-import { clusterByRoad, RoadClusterError, type SitePoint } from './cluster-road';
+import { clusterByRoad, balanceByRoad, RoadClusterError, type SitePoint } from './cluster-road';
 import { coverList } from './roster';
 import { zipPointMap } from './zones';
 import { paidBandFor } from './driver-pay';
@@ -1521,6 +1521,10 @@ export function createRunsRouter(
             zone: r['zone'] === null || r['zone'] === undefined ? null : Number(r['zone']),
             dueAt: r['due_at'] === null || r['due_at'] === undefined ? null : String(r['due_at']),
             serviceType: String(r['service_type'] ?? 'scheduled'),
+            /* Already selected for the sequencing step below; carried onto
+               the row now because the clustering engine uses it too. */
+            lat: r['lat'] === null || r['lat'] === undefined ? null : Number(r['lat']),
+            lng: r['lng'] === null || r['lng'] === undefined ? null : Number(r['lng']),
         }));
 
         /* STAT IS HELD BACK RATHER THAN SPLIT, and this is the one place
@@ -1548,8 +1552,62 @@ export function createRunsRouter(
             maxSitesPerRun: DEFAULT_CLUSTER_SETTINGS.maxSitesPerRun,
         };
 
+        /* THE PHARMACY'S OWN POINT, READ BEFORE THE SPLIT RATHER THAN
+           AFTER IT. Everything is measured from where the driver collects:
+           the solver needs it as the depot, and the per-round sequencing
+           below needs the same value. It used to be read further down,
+           when only the sequencing wanted it. */
+        const originRow = await client.execute({
+            sql: 'SELECT lat, lng FROM sites WHERE project_id = ? AND id = ?',
+            args: [project.id, site.id],
+        });
+        const o0 = originRow.rows[0];
+        const origin = o0 && o0['lat'] !== null && o0['lng'] !== null
+            ? { lat: Number(o0['lat']), lng: Number(o0['lng']) }
+            : null;
+
+        /* ─── WHICH ENGINE DECIDES WHO CARRIES WHAT.
+         *
+         * Google when it can: it sees every doorstep, where balanceAcross
+         * sees ZIP centres and treats all 55 of a day's 78207 deliveries as
+         * one point. That is the whole reason this was asked for -- a
+         * driver finishing stops that are near each other rather than stops
+         * that share a postcode.
+         *
+         * THE ZIP ENGINE IS NOT A LEGACY PATH, it is the fallback, and it
+         * has to stay because it can do something the solver cannot: carry
+         * a stop whose address never resolved. Routing unconfigured, slow,
+         * refusing, or one stop without a point, and the dispatcher still
+         * gets a split -- with a sentence saying which engine produced it,
+         * because two differently-arrived-at answers that look identical on
+         * screen are worse than one.
+         *
+         * ?clustering=zip forces the old one, for comparing them on a real
+         * list without turning anything off. */
         const points = await zipPointMap(client, project.id, serviceDate);
-        const balance = balanceAcross(standard, settings, points);
+        let balance = balanceAcross(standard, settings, points);
+        let engine: 'zip' | 'road' = 'zip';
+        if (q['clustering'] !== 'zip' && optimizer.available && origin !== null) {
+            try {
+                balance = await balanceByRoad(
+                    standard,
+                    { drivers: settings.drivers, maxSpreadMiles: settings.maxSpreadMiles },
+                    { optimizer, depot: origin },
+                );
+                engine = 'road';
+            } catch (err) {
+                if (err instanceof RoadClusterError) {
+                    balance.notes.unshift(`Split by ZIP instead of by driving distance. ${err.message}`);
+                } else {
+                    req.log?.warn('split by road failed, fell back to zip', {
+                        error: err instanceof Error ? err.message : String(err),
+                    });
+                    balance.notes.unshift(
+                        'Split by ZIP instead of by driving distance, because the routing service did not answer.',
+                    );
+                }
+            }
+        }
 
         /* Names onto rounds through the same function the board planner
            uses, so "whose pharmacy is this" is decided in one place. */
@@ -1581,15 +1639,6 @@ export function createRunsRouter(
          * out of this split entirely and why the note below says to check
          * the due times. A greedy route can put the tightest stop last
          * because it happens to be furthest. */
-        const originRow = await client.execute({
-            sql: 'SELECT lat, lng FROM sites WHERE project_id = ? AND id = ?',
-            args: [project.id, site.id],
-        });
-        const o0 = originRow.rows[0];
-        const origin = o0 && o0['lat'] !== null && o0['lng'] !== null
-            ? { lat: Number(o0['lat']), lng: Number(o0['lng']) }
-            : null;
-
         const stopOf = new Map<number, SequenceStop>(rs.rows.map((r) => [Number(r['id']), {
             orderId: Number(r['id']),
             lat: r['lat'] === null || r['lat'] === undefined ? null : Number(r['lat']),
