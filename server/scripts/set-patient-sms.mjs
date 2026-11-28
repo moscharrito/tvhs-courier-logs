@@ -5,6 +5,8 @@
  *   node server/scripts/set-patient-sms.mjs --on  --apply        local, armed
  *   node server/scripts/set-patient-sms.mjs --off --apply        local, paused
  *   node server/scripts/set-patient-sms.mjs --dispatch-phone "832-715-8986" --apply
+ *   ... --stage delivered --disable --apply              stop sending that one
+ *   ... --stage delivery_today --template "..." --apply  change the wording
  *   ... --base https://logs.izyglobalservices.com --i-mean-production --apply
  *
  * ─────────────────────────────────────────────────────────────────────────
@@ -66,13 +68,59 @@ const isLocal = /^https?:\/\/(localhost|127\.0\.0\.1|\[::1\])(:|\/|$)/i.test(bas
  * --on nor --off -- which is what the first of those two commands is.
  */
 const dispatchPhone = value('dispatch-phone', '');
+/* ── THE WORDING, AND WHICH OF THE SIX STAGES SPEAK AT ALL.
+ *
+ * Both live in the project settings rather than in the source. The default
+ * in sms-template.ts is what a NEW project starts with; what University
+ * Health actually sends is a row in the database, and a deploy never moves
+ * one. Putting a customer's wording in the source would make it everybody's
+ * and would still not change what is being sent tonight.
+ *
+ * ONE STAGE PER RUN, deliberately. Two stages in one command means one
+ * confirmation covering two different messages to patients, and the
+ * confirmation is the point of this script.
+ *
+ * The server validates the wording and will refuse it: no word from the
+ * forbidden list, no placeholder that stage cannot fill, nothing outside
+ * GSM-7, and a segment cap. Those refusals arrive as a 400 whose `details`
+ * name the rule, which is why the 400 path below prints them. */
+const KNOWN_STAGES = ['delivery_today', 'picked_up', 'arrived', 'delivered', 'attempted', 'returned'];
+const stage = value('stage', '');
+const settingStage = args.includes('--stage');
+const template = value('template', '');
+const settingTemplate = args.includes('--template');
+const enabling = has('enable');
+const disabling = has('disable');
+const settingSwitch = enabling || disabling;
+
+if (settingStage && !KNOWN_STAGES.includes(stage)) {
+    console.error(`\n  --stage must be one of: ${KNOWN_STAGES.join(', ')}\n`);
+    process.exit(1);
+}
+if ((settingTemplate || settingSwitch) && !settingStage) {
+    console.error('\n  Say which message: --stage <name> alongside --template or --enable/--disable.\n');
+    process.exit(1);
+}
+if (settingStage && !settingTemplate && !settingSwitch) {
+    console.error('\n  --stage on its own changes nothing. Add --template "..." or --enable/--disable.\n');
+    process.exit(1);
+}
+if (enabling && disabling) {
+    console.error('\n  --enable and --disable together. Pick one.\n');
+    process.exit(1);
+}
+if (settingTemplate && template.trim() === '') {
+    console.error('\n  --template needs the wording, in quotes.\n');
+    process.exit(1);
+}
+
 const settingPhone = args.includes('--dispatch-phone');
 
 /* BOTH DIRECTIONS HAVE TO BE TYPED, as in set-auto-assign.mjs and for the
    same reason: the dangerous direction must never be the one you get by
    forgetting an argument. Here it is --on, and the cost of it is a text to
    every patient on the next list somebody clusters. */
-if (apply && !settingPhone && has('off') === has('on')) {
+if (apply && !settingPhone && !settingStage && has('off') === has('on')) {
     console.error('\n  Say which: --on (patients are texted) or --off (nothing is sent).\n');
     process.exit(1);
 }
@@ -235,6 +283,27 @@ async function main() {
         say();
     }
 
+    /* WHAT THE PATIENT WOULD ACTUALLY READ, rendered by the server with
+       this project's own company name and dispatch number -- not a guess
+       assembled here, which could differ from what it stores. */
+    if (settingStage) {
+        const was = sms.stages?.[stage] ?? {};
+        say(`  Message: ${stage}`);
+        say(`    now:  ${was.enabled === true ? 'ON ' : 'off'}  ${JSON.stringify(was.template ?? '')}`);
+        if (settingSwitch) say(`    will be: ${enabling ? 'ON' : 'off'}`);
+        if (settingTemplate) {
+            const pv = await call('POST', `/api/projects/${project}/settings/patient-sms/preview`,
+                { stage, template });
+            if (pv.status !== 200) {
+                say(`    REFUSED (HTTP ${pv.status}): ${JSON.stringify(pv.body?.details ?? pv.body)}`);
+                return 2;
+            }
+            say(`    will read: ${pv.body?.text ?? ''}`);
+            say(`    ${pv.body?.note ?? ''}`);
+        }
+        say();
+    }
+
     say(`  Would set: ${describe(!wanted)}`);
     say();
     if (!isLocal) {
@@ -280,6 +349,44 @@ async function main() {
             say();
             say('  Nothing else was changed. Patient texts are still '
                 + `${describe(current)}`);
+            return 0;
+        }
+        say();
+    }
+
+    /* ── THE STAGE, BEFORE THE PAUSE FLIP.
+     *
+     * Same reason the dispatch number goes first: the unpause rule is
+     * checked against the MERGED result, and a wording change can decide
+     * whether a live stage quotes {driverPhone} at all. Sent as a nested
+     * partial, which mergeSettings spreads per stage -- the other five keep
+     * their own switches rather than vanishing. */
+    if (settingStage) {
+        const body = {};
+        if (settingTemplate) body.template = template;
+        if (settingSwitch) body.enabled = enabling;
+        const res2 = await call('PATCH', `/api/projects/${project}/settings`,
+            { patientSms: { stages: { [stage]: body } } });
+        if (res2.status !== 200) {
+            say(`  FAILED changing ${stage}: HTTP ${res2.status}`);
+            say('  ' + JSON.stringify(res2.body?.details ?? res2.body));
+            return 2;
+        }
+        const after = await call('GET', `/api/projects/${project}/settings`);
+        const got = after.body?.settings?.patientSms?.stages?.[stage] ?? {};
+        if (settingTemplate && String(got.template ?? '') !== template) {
+            say(`  THAT IS NOT WHAT WAS ASKED FOR. Stored: ${JSON.stringify(got.template ?? '')}`);
+            return 2;
+        }
+        if (settingSwitch && got.enabled !== enabling) {
+            say(`  THAT IS NOT WHAT WAS ASKED FOR. ${stage} is ${got.enabled === true ? 'ON' : 'off'}.`);
+            return 2;
+        }
+        say(`  ${stage}: ${got.enabled === true ? 'ON' : 'off'}`);
+        if (settingTemplate) say(`  wording stored.`);
+        if (!has('on') && !has('off')) {
+            say();
+            say(`  Nothing else was changed. Patient texts are still ${describe(current)}`);
             return 0;
         }
         say();
