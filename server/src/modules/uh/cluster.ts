@@ -89,6 +89,13 @@ export interface Clusterable {
     /** ISO, or null when no deadline has been stamped yet. */
     dueAt: string | null;
     serviceType: string;
+    /* THE DOORSTEP, WHEN IT IS KNOWN. Optional, and ignored entirely by
+       proposeRuns below, which groups by (pharmacy, ZIP) and measures from
+       ZIP centres. It is here for cluster-road.ts, which hands the real
+       points to a solver. Null until the address lookup has run, which is
+       the normal state for an order imported a minute ago. */
+    lat?: number | null;
+    lng?: number | null;
 }
 
 export interface ClusterSettings {
@@ -204,7 +211,9 @@ export interface ProposedRun {
 
 export interface Unplaced {
     orderId: number;
-    why: 'no_driver_left';
+    /** 'no_point' is cluster-road.ts only: the address has not been looked
+     *  up, so a solver measuring real roads has nowhere to put it. */
+    why: 'no_driver_left' | 'no_point';
 }
 
 export interface Proposal {
@@ -248,6 +257,40 @@ function runOf(kind: 'stat' | 'standard', orders: Clusterable[]): ProposedRun {
 }
 
 /**
+ * STAT work, in short runs that each collect at one pharmacy.
+ *
+ * LIFTED OUT SO THERE IS ONE COPY OF THE RULE. cluster-road.ts needs the
+ * same behaviour and must not grow a second version of it: a STAT has one
+ * hour from pickup as well as two from the request, and a four-stop run
+ * collecting from four counters spends that hour being escorted through
+ * badge-ins. That is a Tuesday this already paid for once.
+ *
+ * Not sent to a solver either, by the same reasoning. These are driven more
+ * or less directly and the deadline decides the order, not the geography.
+ */
+export function statRunsBySite(stat: Clusterable[], settings: ClusterSettings): ProposedRun[] {
+    const runs: ProposedRun[] = [];
+    const bySite = new Map<number, Clusterable[]>();
+    for (const o of [...stat].sort(byDue)) {
+        const got = bySite.get(o.siteId);
+        if (got) got.push(o);
+        else bySite.set(o.siteId, [o]);
+    }
+    for (const [, atSite] of [...bySite.entries()].sort((a, b) => a[0] - b[0])) {
+        for (let i = 0; i < atSite.length; i += settings.maxStopsPerStatRun) {
+            runs.push(runOf('stat', atSite.slice(i, i + settings.maxStopsPerStatRun)));
+        }
+    }
+    return runs;
+}
+
+/** A settled list of orders as a run. Exported for cluster-road.ts, which
+ *  builds its runs from a solver's answer rather than from packing. */
+export function runFromOrders(kind: 'stat' | 'standard', orders: Clusterable[]): ProposedRun {
+    return runOf(kind, orders);
+}
+
+/**
  * A day's orders, grouped into runs somebody can drive.
  *
  * Pure: no database, no network, no clock. Give it the same orders twice and
@@ -276,17 +319,7 @@ export function proposeRuns(
        as it came produced a four-stop run collecting from four different
        counters, each with its own escorted badge-in, against a clock of one
        hour from pickup. A STAT run collects at one pharmacy. */
-    const statBySite = new Map<number, Clusterable[]>();
-    for (const o of [...stat].sort(byDue)) {
-        const got = statBySite.get(o.siteId);
-        if (got) got.push(o);
-        else statBySite.set(o.siteId, [o]);
-    }
-    for (const [, atSite] of [...statBySite.entries()].sort((a, b) => a[0] - b[0])) {
-        for (let i = 0; i < atSite.length; i += settings.maxStopsPerStatRun) {
-            runs.push(runOf('stat', atSite.slice(i, i + settings.maxStopsPerStatRun)));
-        }
-    }
+    runs.push(...statRunsBySite(stat, settings));
     if (stat.length > 0) {
         notes.push(
             `${stat.length} STAT ${stat.length === 1 ? 'delivery is' : 'deliveries are'} on `

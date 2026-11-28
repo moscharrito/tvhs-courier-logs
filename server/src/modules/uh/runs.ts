@@ -38,6 +38,7 @@ import { unavailableOptimizer, type Optimizer } from '../../core/routing/google-
 import { sendSpreadsheet, tooManyRows, EXPORT_MAX_ROWS } from '../../core/http/spreadsheet';
 import { presentHandling, signingInstruction, handlingFlags, handlingColumns, type HandlingRow } from './handling';
 import { proposeRuns, staffProposal, balanceAcross, DEFAULT_CLUSTER_SETTINGS, type Clusterable, type RosterDriver } from './cluster';
+import { clusterByRoad, RoadClusterError, type SitePoint } from './cluster-road';
 import { coverList } from './roster';
 import { zipPointMap } from './zones';
 import { paidBandFor } from './driver-pay';
@@ -1021,7 +1022,7 @@ export function createRunsRouter(
            who may have collected it, and proposing it to somebody else is
            how a package ends up in two places. */
         const rs = await client.execute({
-            sql: `SELECT o.id, o.site_id, o.zip, o.zone, o.due_at, o.service_type
+            sql: `SELECT o.id, o.site_id, o.zip, o.zone, o.due_at, o.service_type, o.lat, o.lng
                     FROM orders o
                    WHERE o.project_id = ? AND o.service_date = ?
                      AND o.status IN ('ready', 'pending')
@@ -1043,6 +1044,10 @@ export function createRunsRouter(
             zone: r['zone'] === null || r['zone'] === undefined ? null : Number(r['zone']),
             dueAt: r['due_at'] === null || r['due_at'] === undefined ? null : String(r['due_at']),
             serviceType: String(r['service_type'] ?? 'scheduled'),
+            /* Read for ?clustering=road and ignored by proposeRuns. Null
+               until the address lookup has run. */
+            lat: r['lat'] === null || r['lat'] === undefined ? null : Number(r['lat']),
+            lng: r['lng'] === null || r['lng'] === undefined ? null : Number(r['lng']),
         }));
 
         /* ──────────────────────────────────── who is actually out there
@@ -1162,7 +1167,45 @@ export function createRunsRouter(
            before -- see the note on ZipPoint in cluster.ts. */
         const points = await zipPointMap(client, req.project!.id, serviceDate);
 
-        const proposal = proposeRuns(orders, settings, points);
+        /* ─── TWO WAYS TO BUILD THE SAME SHAPE.
+         *
+         * `road` solves the geography per pharmacy from the real doorsteps;
+         * the default packs by (pharmacy, ZIP) from ZIP centres. Opt-in
+         * rather than the default, because it costs a paid request per
+         * pharmacy and because a dispatcher should be able to compare the
+         * two before trusting either.
+         *
+         * A FAILURE FALLS BACK RATHER THAN FAILING THE SCREEN. The noon
+         * wave does not wait for a vendor: if Google is unconfigured, slow
+         * or refusing, the dispatcher gets the plan they have always had
+         * plus a sentence saying why it is not the other one. */
+        const wantsRoad = q['clustering'] === 'road';
+        let proposal = proposeRuns(orders, settings, points);
+        let clustering: 'zip' | 'road' = 'zip';
+        if (wantsRoad) {
+            const siteRows = await client.execute({
+                sql: 'SELECT id, lat, lng FROM sites WHERE project_id = ? AND lat IS NOT NULL AND lng IS NOT NULL',
+                args: [req.project!.id],
+            });
+            const sitePoints = new Map<number, SitePoint>(
+                siteRows.rows.map((r) => [Number(r['id']), { lat: Number(r['lat']), lng: Number(r['lng']) }]),
+            );
+            try {
+                proposal = await clusterByRoad(orders, settings, { optimizer, sitePoints });
+                clustering = 'road';
+            } catch (err) {
+                if (err instanceof RoadClusterError) {
+                    proposal.notes.unshift(
+                        `Driving-distance clustering was asked for and did not run, so this is the usual plan. ${err.message}`,
+                    );
+                } else {
+                    req.log?.warn('cluster by road failed, fell back', { error: err instanceof Error ? err.message : String(err) });
+                    proposal.notes.unshift(
+                        'Driving-distance clustering was asked for and did not answer, so this is the usual plan.',
+                    );
+                }
+            }
+        }
         const staffing = staffProposal(proposal.runs, roster);
 
         const notes = [...proposal.notes, ...staffing.notes];
