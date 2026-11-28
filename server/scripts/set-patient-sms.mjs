@@ -220,12 +220,15 @@ async function main() {
             const waiting = n('pending') + n('ready');
             const moving = n('assigned') + n('picked_up');
             say(`  Today is ${date} in ${zone}, and holds ${today.body?.total ?? 0} deliveries.`);
-            /* SPLIT, because the two halves are texted by different acts and
-               somebody deciding this needs to know which one is imminent. An
-               unassigned order is texted when it is assigned; an assigned one
-               is texted again only if its round is re-clustered. */
+            /* SPLIT, because the two halves are armed by different acts and
+               somebody deciding this needs to know which one is imminent.
+               NO DELIVERY IS EVER TEXTED TWICE FOR THE SAME STAGE: a unique
+               index on (order_id, kind) guarantees it, so the second figure
+               is the ones that were never told -- which, after a spell
+               paused, is all of them, because a paused project writes no
+               rows for the index to collide with. */
             say(`    ${waiting} not yet assigned  -- texted when somebody assigns them`);
-            say(`    ${moving} already moving     -- texted again if the round is re-clustered`);
+            say(`    ${moving} already assigned   -- texted if never told (once per delivery, ever)`);
             say('  Of those, only the ones carrying a phone number, and only');
             say('  for the stages that are switched on.');
         }
