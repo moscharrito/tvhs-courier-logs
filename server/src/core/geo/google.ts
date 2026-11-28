@@ -7,9 +7,26 @@
  * SCOPE. This provider is wired up for SITE addresses only. A University
  * Health pharmacy's street address is a business address and sending it to
  * Google is unremarkable. A patient's delivery address is protected health
- * information, Google Maps Platform is not covered by Google's BAA, and its
- * terms exclude PHI. The refusal lives in scopedTo() in provider.ts rather
+ * information, and the refusal lives in scopedTo() in provider.ts rather
  * than in this comment, because a comment does not stop a loop.
+ *
+ * THE REASON FOR THAT SCOPE CHANGED ON 28 NOVEMBER 2026 AND THE SCOPE DID
+ * NOT. It used to read "Google Maps Platform is not covered by Google's BAA
+ * and its terms exclude PHI", which is still what Google's PUBLIC covered-
+ * services list implies -- it was re-read that day and has no Maps entries
+ * at all. On the same day the business owner confirmed TAG holds a BAA from
+ * Google covering Maps Platform, which is a negotiated agreement rather
+ * than the self-serve one that page describes.
+ *
+ * So the legal objection to sending a patient address here is gone and this
+ * provider is STILL scoped to `site`, because widening it is a separate
+ * decision nobody has made. core/geo/aws-location.ts is under a BAA, is
+ * already scoped to `patient`, and works. There is no reason to move
+ * patient geocoding and a standing one not to: two providers holding the
+ * same PHI is two places to withdraw it from.
+ *
+ * Routing is the thing that does go to Google under that agreement --
+ * core/routing/route-plan.ts, which sends a coordinate and an opaque id.
  *
  * WHAT IT DOES NOT DO. No retries. A geocoding failure is not urgent: the
  * caller is a job that can run again, and a retry loop inside a paid API is

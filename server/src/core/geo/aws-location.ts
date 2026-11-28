@@ -5,16 +5,23 @@
  * ─────────────────────────────────────────────────────────────────────────
  * WHY THIS PROVIDER EXISTS AND GOOGLE'S DOES NOT COVER IT.
  *
- * A patient's delivery address is protected health information. Google Maps
- * Platform is not on Google's BAA covered-services list and their terms
- * exclude PHI, so google.ts is scoped to `site` and refuses everything else
- * -- in provider.ts, in code, not in a comment.
+ * A patient's delivery address is protected health information. Amazon
+ * Location Service is HIPAA-eligible and the BAA covering it was signed on
+ * 12 October 2026, which is why this file can be scoped to `patient`. If
+ * that agreement ever lapses, the fix is to drop 'patient' from `scopes`
+ * below and the refusal reappears everywhere at once.
  *
- * Amazon Location Service is HIPAA-eligible and the BAA covering it was
- * signed on 12 October 2026. That is the whole reason this file can be
- * scoped to `patient` when the other one cannot. If that agreement ever
- * lapses, the fix is to drop 'patient' from `scopes` below and the refusal
- * reappears everywhere at once.
+ * THIS USED TO SAY GOOGLE COULD NOT HOLD PHI AT ALL, and as of 28 November
+ * 2026 that is no longer the reason google.ts is scoped to `site`. The
+ * business owner confirmed TAG holds a BAA from Google covering Maps
+ * Platform; it is not on Google's public covered-services list, which was
+ * re-read that day and has no Maps entries, so it is a negotiated agreement
+ * rather than the self-serve one. See the header of google.ts.
+ *
+ * NONE OF WHICH MOVES PATIENT GEOCODING. This file stays the one that holds
+ * patient addresses, because two providers holding the same PHI is two
+ * places to withdraw it from for no gain. What goes to Google under that
+ * agreement is routing: core/routing/route-plan.ts.
  *
  * ─────────────────────────────────────────────────────────────────────────
  * IntendedUse=Storage IS A LEGAL SETTING, NOT A PERFORMANCE ONE.
