@@ -181,20 +181,54 @@ async function main() {
         say(`  Already ${wanted ? 'live' : 'paused'}. Nothing to do.`);
         return 0;
     }
-
     /* ── HOW BIG IS THIS, IN PEOPLE.
      *
      * Asked before the confirmation rather than after, because "yes" to a
-     * warning is cheap and "yes" to a number is not. Assigned orders on
-     * today's list with a phone on them are the ones that would be texted
-     * the moment somebody touches them. */
+     * warning is cheap and "yes" to a number is not.
+     *
+     * IT COUNTED EVERY ORDER EVER AND CALLED IT "today's list".
+     *
+     * /uh/orders/summary takes serviceDate, from and to, and filterFor
+     * applies none of them by default -- so a bare call counted the whole
+     * project since go-live. On 28 November it printed 8,905 at the
+     * confirmation prompt for arming production, when that day held a small
+     * fraction of it. Thirty times too big is not the safe direction to be
+     * wrong in: a figure that is obviously absurd teaches somebody to skip
+     * the line, and the next one it prints has to be actable.
+     *
+     * The date is TODAY IN THE PROJECT'S TIMEZONE, not this laptop's. Run an
+     * hour either side of midnight from a machine in another zone and an
+     * undated call counted the wrong day while still looking authoritative.
+     */
     if (wanted) {
-        const today = await call('GET', `/api/projects/${project}/uh/orders/summary`);
-        const total = today.status === 200 ? (today.body?.total ?? null) : null;
-        say(total === null
-            ? '  Could not count today\'s deliveries. That does not make this smaller.'
-            : `  Today's list holds ${total} deliveries. Every one of them with a phone`);
-        if (total !== null) say('  number is texted the next time anybody assigns or re-clusters it.');
+        const mine = await call('GET', '/api/me/projects');
+        const zone = (mine.status === 200 && Array.isArray(mine.body)
+            ? mine.body.find((p) => p.code === project)?.timezone
+            : undefined) ?? 'America/Chicago';
+        /* en-CA renders as YYYY-MM-DD, which is what the filter wants. */
+        const date = new Date().toLocaleDateString('en-CA', { timeZone: zone });
+
+        const today = await call(
+            'GET', `/api/projects/${project}/uh/orders/summary?serviceDate=${date}`,
+        );
+        if (today.status !== 200) {
+            say(`  Could not count today's deliveries (HTTP ${today.status}).`);
+            say('  That does not make this smaller.');
+        } else {
+            const by = today.body?.byStatus ?? {};
+            const n = (k) => by[k] ?? 0;
+            const waiting = n('pending') + n('ready');
+            const moving = n('assigned') + n('picked_up');
+            say(`  Today is ${date} in ${zone}, and holds ${today.body?.total ?? 0} deliveries.`);
+            /* SPLIT, because the two halves are texted by different acts and
+               somebody deciding this needs to know which one is imminent. An
+               unassigned order is texted when it is assigned; an assigned one
+               is texted again only if its round is re-clustered. */
+            say(`    ${waiting} not yet assigned  -- texted when somebody assigns them`);
+            say(`    ${moving} already moving     -- texted again if the round is re-clustered`);
+            say('  Of those, only the ones carrying a phone number, and only');
+            say('  for the stages that are switched on.');
+        }
         say();
     }
 
