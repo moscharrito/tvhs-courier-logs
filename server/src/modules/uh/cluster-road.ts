@@ -81,6 +81,17 @@ export interface SitePoint { lat: number; lng: number }
  */
 export const DEFAULT_MIN_STOPS_PER_RUN = 10;
 
+/**
+ * How many times the split may be asked again with fewer drivers.
+ *
+ * Two, and the limit is a dispatcher's patience rather than a cost: each
+ * attempt is a round trip to Google while somebody waits on a dialog, and
+ * the whole request sits behind Cloudflare's hundred seconds. Two settles
+ * any realistic day -- the second ask already knows how many rounds the
+ * list could actually fill -- and whatever the last answer is, it is used.
+ */
+export const MAX_EXTRA_SOLVES = 2;
+
 export class RoadClusterError extends Error {
     constructor(message: string, readonly code: string) {
         super(message);
@@ -350,53 +361,111 @@ export async function balanceByRoad(
         );
     }
 
-    const seats = Math.max(1, Math.floor(settings.drivers));
-    /* EVERY SEAT IS OFFERED AND THE CAP IS THE EVEN SHARE PLUS SLACK.
-       Without a cap the solver is free to give one driver the lot whenever
-       that is the shortest total drive, which it often is -- the cheapest
-       route for a fleet is frequently one van doing everything while the
-       others stay at the kerb. The dispatcher ticked these people because
-       they are standing there. */
-    const cap = Math.max(1, Math.ceil((placed.length / seats) * 1.25));
     const nowMs = deps.nowMs ?? Date.now();
+    const byId = new Map(placed.map((o) => [String(o.id), o]));
 
-    const plan = validatePlan({
-        label: 'TAG/split',
-        depot: deps.depot,
-        shiftStart: formatTime(nowMs),
-        shiftEnd: formatTime(nowMs + 23 * 3600 * 1000),
-        drivers: Array.from({ length: seats }, (_, i) => ({ id: `V${i + 1}`, name: '' })),
-        stops: placed.map((o) => ({ id: String(o.id), lat: o.lat, lng: o.lng })),
-        maxStopsPerDriver: cap,
-    });
-    const [job] = planRequests(plan);
-    if (!job || job.body === null) return { rounds: [], notes: ['Nothing to split yet.'] };
+    /** One solve, for a given number of drivers. Returns the membership of
+     *  each non-empty round. */
+    async function solveFor(seatCount: number): Promise<Array<Array<Clusterable & { lat: number; lng: number }>>> {
+        /* EVERY SEAT IS OFFERED AND THE CAP IS THE EVEN SHARE PLUS SLACK.
+           Without a cap the solver is free to give one driver the lot
+           whenever that is the shortest total drive, which it often is --
+           the cheapest route for a fleet is frequently one van doing
+           everything while the others stay at the kerb. The dispatcher
+           ticked these people because they are standing there. */
+        const perDriver = Math.max(1, Math.ceil((placed.length / seatCount) * 1.25));
+        const plan = validatePlan({
+            label: 'TAG/split',
+            depot: deps.depot,
+            shiftStart: formatTime(nowMs),
+            shiftEnd: formatTime(nowMs + 23 * 3600 * 1000),
+            drivers: Array.from({ length: seatCount }, (_, i) => ({ id: `V${i + 1}`, name: '' })),
+            stops: placed.map((o) => ({ id: String(o.id), lat: o.lat, lng: o.lng })),
+            maxStopsPerDriver: perDriver,
+        });
+        const [job] = planRequests(plan);
+        if (!job || job.body === null) return [];
 
-    const answer = await deps.optimizer.optimize(job.body);
-    const solved = parseSolution(answer, job.drivers, job.stops);
-    assertEveryStopOnce(solved.routes, solved.skipped, job.stops.length);
-    if (solved.skipped.length > 0) {
-        /* With every seat offered and a cap above the even share there is
-           no honest reason to skip, so this is something the model was not
-           told. Refusing sends the endpoint to the engine that will carry
-           the whole list. */
-        throw new RoadClusterError(
-            `${solved.skipped.length} of ${placed.length} deliveries could not be placed in a round.`,
-            'cluster.incomplete',
-        );
+        const answer = await deps.optimizer.optimize(job.body);
+        const solved = parseSolution(answer, job.drivers, job.stops);
+        assertEveryStopOnce(solved.routes, solved.skipped, job.stops.length);
+        if (solved.skipped.length > 0) {
+            /* With every seat offered and a cap above the even share there
+               is no honest reason to skip, so this is something the model
+               was not told. Refusing sends the endpoint to the engine that
+               will carry the whole list. */
+            throw new RoadClusterError(
+                `${solved.skipped.length} of ${placed.length} deliveries could not be placed in a round.`,
+                'cluster.incomplete',
+            );
+        }
+        return solved.routes
+            .filter((r) => r.stops.length > 0)
+            .map((r) => r.stops
+                .map((x) => byId.get(x.stopId))
+                .filter((o): o is Clusterable & { lat: number; lng: number } => o !== undefined));
     }
 
-    const byId = new Map(placed.map((o) => [String(o.id), o]));
-    /* The routed membership of each round, before the blind stops join it.
-       Kept as lists rather than finished rounds because runFromOrders reads
-       the ZIPs, the sites and the earliest deadline off the members, and
-       all three change when a stop is added. */
-    const lists: Array<Array<Clusterable & { lat: number; lng: number }>> = solved.routes
-        .filter((r) => r.stops.length > 0)
-        .map((r) => r.stops
-            .map((x) => byId.get(x.stopId))
-            .filter((o): o is Clusterable & { lat: number; lng: number } => o !== undefined));
+    const seats = Math.max(1, Math.floor(settings.drivers));
+    const floor = Math.max(0, Math.floor(settings.minStopsPerRun ?? 0));
+    let asked = seats;
+    let lists = await solveFor(asked);
+    let resolved = 0;
 
+    /* ── A THIN ROUND MEANS ASK FOR FEWER DRIVERS, NOT PATCH THE ANSWER.
+     *
+     * THE FIRST ATTEMPT AT THIS, ON 29 NOVEMBER 2026, DISSOLVED THE THIN
+     * ROUND AND PUSHED ITS STOPS INTO WHATEVER HAD ROOM. It worked, in
+     * that nine rounds became seven and nothing was lost, and it was much
+     * worse: on a 168-delivery day total driving went from 172 miles to
+     * 254, the worst single round from 53 miles to 88, and the rounds over
+     * ten miles wide from three to four. One driver finished with nine
+     * postcodes from Bulverde to the near south side.
+     *
+     * THE REASON IS WORTH KEEPING. Google had designed a NINE-way split.
+     * Dissolving two of those rounds and filling the gaps in the other
+     * seven produces a seven-way split that no solver would have chosen --
+     * and because every remaining round was near its cap, "the nearest
+     * round with room" was usually not near at all. A post-hoc patch
+     * cannot re-think geography; it can only redistribute somebody else's.
+     *
+     * So the floor now changes the QUESTION instead of the answer: if the
+     * split comes back with rounds too thin to be worth sending a driver
+     * out for, ask again for the number of drivers the list can actually
+     * fill. Seven vehicles produce a real seven-way split.
+     *
+     * BOUNDED AT TWO EXTRA SOLVES. Each one is a request to Google and a
+     * dispatcher is waiting; two is enough to settle any realistic day,
+     * and whatever the last answer is, it is used. A round still under the
+     * floor after that is LEFT ALONE and said out loud -- a thin round
+     * somebody can finish beats a wide one nobody can, which is the whole
+     * point of the exercise. */
+    while (floor > 0 && resolved < MAX_EXTRA_SOLVES) {
+        const thin = lists.filter((l) => l.length < floor).length;
+        if (thin === 0 || lists.length === 0) break;
+        const viable = lists.length - thin;
+        /* ── A SMALL DAY IS NOT A THIN TAIL, AND THE FLOOR IS ABOUT TAILS.
+         *
+         * When EVERY round comes back under the floor the list simply has
+         * not got enough deliveries for the drivers ticked, and re-solving
+         * drives that to one round carrying the lot. An earlier version did
+         * exactly that: ten stops across two ticked drivers collapsed onto
+         * one. Nobody asked for that, it is not what "a round worth sending
+         * somebody out for" means, and the dispatcher ticked two people
+         * knowing how small the day was.
+         *
+         * So the re-solve needs something to aim at: at least one round
+         * that was already worth driving. */
+        if (viable === 0) break;
+        /* Never more rounds than the list can fill at the floor. */
+        const fillable = Math.max(1, Math.floor(placed.length / floor));
+        const next = Math.max(1, Math.min(viable, fillable));
+        if (next >= asked) break;
+        asked = next;
+        // eslint-disable-next-line no-await-in-loop
+        lists = await solveFor(asked);
+        resolved += 1;
+    }
     /* ── AND THE ONES THE SOLVER NEVER SAW.
      *
      * Onto a round that is already going to that postcode, because the
@@ -427,89 +496,28 @@ export async function balanceByRoad(
         target.extra.push(o);
     }
 
-    /* ── A FLOOR UNDER A ROUND, AND IT IS NOT ABOUT FAIRNESS.
+    /* ── THE FOLDING THAT USED TO BE HERE IS GONE, AND THE REASON IS
+     * WORTH MORE THAN THE CODE WAS.
      *
-     * Asked for on 29 November 2026, after a 168-delivery day came back as
-     * 24, 24, 23, 22, 22, 19, 19, 9, 6. The instruction was explicit that
-     * pay was not the reason: "we don't have to care about how much we are
-     * paying, goal is to allow drivers complete their stops in time".
+     * It dissolved any round under the floor and pushed its stops into
+     * whatever had room. It worked, in the sense that nine rounds became
+     * seven and nothing was lost. It was also much worse: on the
+     * 168-delivery day it was built for, total driving went from 172 miles
+     * to 254, the worst single round from 53 to 88, and the rounds over
+     * ten miles wide from three to four. One driver ended up with nine
+     * postcodes from Bulverde to the near south side.
      *
-     * WHY A SOLVER PRODUCES THAT TAIL. It minimises total driving, and the
-     * cheapest route for a fleet is frequently one van doing nearly
-     * everything while the others stay near the kerb. The cap above stops
-     * that going all the way; nothing stopped the thin end. A six-stop
-     * round is a driver sent out, badged in and back by mid-morning, and
-     * those six stops would have cost a loaded round almost nothing.
+     * Google had designed a NINE-way split. Dissolving two of those rounds
+     * and filling gaps in the other seven produces a seven-way split that
+     * no solver would have chosen -- and with every remaining round near
+     * its cap, "the nearest round with room" was usually not near at all.
+     * A post-hoc patch cannot re-think geography, only redistribute
+     * somebody else's.
      *
-     * SO A THIN ROUND IS DISSOLVED INTO ITS NEIGHBOURS, which means the day
-     * uses FEWER DRIVERS than were ticked. That is the trade, made on
-     * purpose, and the note below says so in those words -- otherwise a
-     * dispatcher is left wondering why somebody they ticked has nothing.
-     *
-     * NEAREST BY CLOSEST STOP, not by centroid. A centroid can sit between
-     * two clusters and belong to neither; what matters is whether the
-     * receiving driver already passes nearby.
-     *
-     * THE CAP STILL HOLDS, because the goal is finishing on time and a
-     * thirty-stop round does not. A round that cannot be rehoused inside
-     * the cap is LEFT ALONE -- six stops somebody can finish beats a round
-     * nobody can.
-     *
-     * PLANNED IN FULL BEFORE ANYTHING MOVES. The first draft pushed stops
-     * as it went and only emptied the source round if every one of them
-     * found a home; a partial pass left orders on two rounds at once. */
-    const floor = Math.max(0, Math.floor(settings.minStopsPerRun ?? 0));
-    let folded = 0;
-    if (floor > 0) {
-        const alive = new Set(piles);
-        const stuck = new Set<typeof piles[number]>();
-        while (alive.size > 1) {
-            let worst: typeof piles[number] | null = null;
-            for (const p of alive) {
-                if (stuck.has(p) || sizeOf(p) >= floor) continue;
-                if (worst === null || sizeOf(p) < sizeOf(worst)) worst = p;
-            }
-            if (worst === null) break;
-
-            /* Plan: every stop gets a destination, and the running count
-               keeps a receiving round from being filled past the cap by
-               the very stops being planned into it. */
-            const others = [...alive].filter((p) => p !== worst);
-            const taking = new Map(others.map((p) => [p, 0]));
-            const plan: Array<[Clusterable, typeof piles[number]]> = [];
-            for (const o of [...worst.members, ...worst.extra]) {
-                let target: typeof piles[number] | null = null;
-                let best = Number.POSITIVE_INFINITY;
-                for (const p of others) {
-                    if (sizeOf(p) + taking.get(p)! >= cap) continue;
-                    let d = Number.POSITIVE_INFINITY;
-                    if (hasPoint(o)) {
-                        for (const m of p.members) d = Math.min(d, haversineMiles(o, m));
-                    } else if (p.members.some((m) => m.zip === o.zip) || p.extra.some((m) => m.zip === o.zip)) {
-                        d = 0;
-                    }
-                    if (d < best) { best = d; target = p; }
-                }
-                if (target === null) break;
-                taking.set(target, taking.get(target)! + 1);
-                plan.push([o, target]);
-            }
-
-            if (plan.length !== worst.members.length + worst.extra.length) {
-                /* Nowhere with room for all of it. Leave the round whole
-                   and stop considering it, rather than looping on it. */
-                stuck.add(worst);
-                continue;
-            }
-            for (const [o, target] of plan) {
-                if (hasPoint(o)) target.members.push(o); else target.extra.push(o);
-            }
-            worst.members = [];
-            worst.extra = [];
-            alive.delete(worst);
-            folded += 1;
-        }
-    }
+     * The floor changes the QUESTION now instead of the answer: see the
+     * re-solve loop above. This note stays because "just fold the thin
+     * round into its neighbour" is the obvious idea and will be had again.
+     */
 
     const rounds: BalancedRound[] = piles
         .filter((p) => p.members.length + p.extra.length > 0)
@@ -558,11 +566,27 @@ export async function balanceByRoad(
             + 'and cluster again to place them properly.',
         );
     }
-    if (folded > 0) {
+    if (resolved > 0) {
+        /* SAY THAT THE QUESTION CHANGED, not just that the answer is small.
+           A dispatcher who ticked nine people and got seven rounds should
+           be told the list was re-split for seven rather than left to
+           wonder which two were dropped and why. */
         notes.push(
-            `${folded} ${folded === 1 ? 'round was' : 'rounds were'} under ${floor} stops and `
-            + `${folded === 1 ? 'was' : 'were'} folded into the nearest rounds, so the day uses `
-            + `${folded} fewer ${folded === 1 ? 'driver' : 'drivers'} carrying fuller rounds.`,
+            `Asked again for ${asked} ${asked === 1 ? 'driver' : 'drivers'} rather than ${seats}: `
+            + `the first split left ${asked === 1 ? 'rounds' : 'a round'} under ${floor} stops, which is `
+            + 'not worth sending somebody out for. Fewer drivers, fuller rounds, and the split is '
+            + 'designed for that number rather than patched down to it.',
+        );
+    }
+    const stillThin = rounds.filter((r) => r.run.orderIds.length < floor).length;
+    if (floor > 0 && stillThin > 0) {
+        /* LEFT ALONE ON PURPOSE. A thin round somebody can finish beats a
+           wide one nobody can, and the alternative -- redistributing it --
+           is what this release removed. */
+        notes.push(
+            `${stillThin} ${stillThin === 1 ? 'round is' : 'rounds are'} still under ${floor} stops. `
+            + 'Those stops are where the deliveries are; spreading them over the other rounds would '
+            + 'make somebody drive further than they can finish.',
         );
     }
     if (rounds.length < seats) {
