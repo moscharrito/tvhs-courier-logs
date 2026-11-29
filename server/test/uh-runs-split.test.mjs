@@ -685,9 +685,14 @@ describe('the texts a round sends when it is built', () => {
 
         for (const r of rows) {
             const body = String(r.body);
-            /* A real time off the order's own due_at, not a 9-to-5 window,
-               and a first name rather than "our driver". */
-            expect(body, body).toMatch(/arriving by \d{1,2}:\d{2} (AM|PM)/);
+            /* ── A SPAN SINCE 28 NOVEMBER 2026, NOT A CLOCK TIME.
+               It quoted the order's own due_at, which is a contractual
+               deadline rather than a doorstep estimate: a STAT released
+               late in the day carries one past midnight, and a patient
+               was texted "arriving by 3:48 AM". No time of any kind
+               reaches a patient from this message now. */
+            expect(body, body).toContain('arriving in 2-4 hours');
+            expect(body, body).not.toMatch(/\d{1,2}:\d{2} (AM|PM)/);
             /* The sender's own name leads. Not a regex on one word: the
                default company is three of them. */
             expect(body, body).toContain('has a delivery for you today');
@@ -695,8 +700,11 @@ describe('the texts a round sends when it is built', () => {
                Both would not fit under 160 characters and the number is
                the half a patient can act on. It is the dispatch line
                here because these drivers have none on the roster, which
-               is also true of all 41 on the live contract. */
-            expect(body, body).toMatch(/is bringing it: \(210\) 555-0100\./);
+               is also true of all 41 on the live contract. And since 28
+               November it says what ringing it is for. */
+            expect(body, body).toMatch(
+                /is bringing it, call or text to reschedule: \(210\) 555-0100/,
+            );
             expect(body, body).not.toContain('will call about');
             /* No opt-out line since 22 November. STOP still works -- Twilio
                suppresses the number at their end and sendQueued records it
@@ -746,18 +754,34 @@ describe('the texts a round sends when it is built', () => {
         const rows = await queued();
         expect(rows.length).toBe(before + 2);
         for (const r of rows.slice(-2)) {
-            expect(String(r.body)).toMatch(/arriving by \d{1,2}:\d{2} (AM|PM)/);
+            expect(String(r.body)).toContain('arriving in 2-4 hours');
         }
     });
 
-    it('quotes the deadline in the project zone, not in UTC', async () => {
+    it('quotes the deadline in the project zone, not in UTC, when it quotes one', async () => {
         /* San Antonio is six hours behind UTC, so an order due at 4:08pm
            reads 10:08 PM to anybody who forgot to pass the zone --
            recordOrderEvent defaults it to UTC rather than refusing to write
            the notice, which is the right trade for a pharmacy timestamp and
            the wrong one for a time a patient will plan their afternoon
-           around. addStop did not pass it until this was caught. */
-        await smsOn();
+           around. addStop did not pass it until this was caught.
+
+           ── AND THE DEFAULT WORDING STOPPED QUOTING A DEADLINE ON 28
+           NOVEMBER 2026, which is why this test now sets one that does.
+           The alternative was deleting it, and that would have thrown away
+           coverage of a real bug in a real code path: {by} is still offered
+           on the settings screen, clockIn still renders it, and the zone it
+           renders in is still the thing that was wrong. A placeholder
+           nobody tests is a placeholder that breaks silently the first time
+           somebody uses it. */
+        await smsOn({
+            stages: {
+                delivery_today: {
+                    template: '{company} has a delivery for you today, arriving by {by}. '
+                        + '{driver} is bringing it: {driverPhone}.',
+                },
+            },
+        });
         const made = await withPhones(await orders(siteId, '78207', 1));
         const before = (await queued()).length;
         const run = await admin.post(`${UH}/runs`)
@@ -770,6 +794,13 @@ describe('the texts a round sends when it is built', () => {
             timeZone: 'America/Chicago', hour: 'numeric', minute: '2-digit', hour12: true,
         }).format(new Date(due));
         expect(String(row.body)).toContain(`arriving by ${expected}`);
+
+        /* Put it back, or every test after this one is asserting against a
+           wording this one chose. */
+        await sql(`UPDATE projects
+                     SET settings = json_remove(settings,
+                           '$.patientSms.stages.delivery_today.template')
+                   WHERE code = 'uh'`);
     });
 
     it('sends nothing at all while the project is paused', async () => {

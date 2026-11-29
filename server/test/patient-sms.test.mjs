@@ -188,8 +188,8 @@ describe('what a patient is told', () => {
            172 and had been paying that since September with nothing on any
            screen saying so. */
         expect(DELIVERY_TODAY).toBe(
-            'Izy Global Services has a delivery for you today, arriving by 2:00 PM. '
-            + 'Alex is bringing it: (210) 555-0143.',
+            'Izy Global Services has a delivery for you today, arriving in 2-4 hours. '
+            + 'Alex is bringing it, call or text to reschedule: (210) 555-0143',
         );
         expect(DELIVERY_TODAY.length).toBeLessThanOrEqual(160);
     });
@@ -1016,13 +1016,60 @@ describe('the skips that used to be invisible', () => {
         expect(out.noDeadline).toBe(0);
     });
 
-    it('counts a delivery with no deadline to quote', async () => {
+    /* ── AND THIS SKIP STOPPED APPLYING ON 28 NOVEMBER 2026.
+     *
+     * It was unconditional, and right while every message opened "arriving
+     * by {by}": an order with no due_at would have been texted "arriving by
+     * ." The wording says "in 2-4 hours" now and asks the order for no
+     * deadline at all, so the same skip would withhold the text from
+     * exactly the orders this release stopped quoting a deadline to.
+     *
+     * TWO TESTS, NOT ONE EDITED. The skip is still reachable, because {by}
+     * is still a placeholder somebody can put back on the settings screen,
+     * and a conditional nobody exercises in both directions is a conditional
+     * that is wrong in one of them. */
+    it('texts a delivery with no deadline, now that the wording quotes none', async () => {
         await clear();
         const o = await readyToText({ dueAt: null });
         const out = await run(o.id);
-        expect(out.queued).toBe(0);
-        expect(out.noDeadline).toBe(1);
+        expect(out.queued).toBe(1);
+        expect(out.noDeadline).toBe(0);
         expect(out.noDriver).toBe(0);
+        /* And nothing that looks like a time reached the patient -- the
+           guard against rendering `new Date('')` as "Invalid Date". */
+        const [row] = await rows('SELECT body FROM patient_messages WHERE order_id = ?', [o.id]);
+        expect(String(row.body), String(row.body)).toContain('arriving in 2-4 hours');
+        expect(String(row.body), String(row.body)).not.toContain('Invalid Date');
+    });
+
+    it('still says nothing when the wording does quote a deadline and there is none', async () => {
+        await clear();
+        /* Set on the project rather than passed in, because the production
+           path reads it from the settings and that is the read under test. */
+        await client.execute({
+            sql: `UPDATE projects
+                     SET settings = json_set(settings,
+                           '$.patientSms.stages.delivery_today.template', ?)
+                   WHERE code = 'uh'`,
+            args: ['{company} has a delivery for you today, arriving by {by}. '
+                   + '{driver} is bringing it: {driverPhone}.'],
+        });
+        try {
+            const o = await readyToText({ dueAt: null });
+            const out = await run(o.id);
+            expect(out.queued).toBe(0);
+            expect(out.noDeadline).toBe(1);
+            expect(out.noDriver).toBe(0);
+            expect(await rows('SELECT id FROM patient_messages WHERE order_id = ?', [o.id]))
+                .toHaveLength(0);
+        } finally {
+            await client.execute({
+                sql: `UPDATE projects
+                         SET settings = json_remove(settings,
+                               '$.patientSms.stages.delivery_today.template')
+                       WHERE code = 'uh'`,
+            });
+        }
     });
 
     it('still queues the one that has both, naming the driver and the time', async () => {
@@ -1043,6 +1090,10 @@ describe('the skips that used to be invisible', () => {
            courier's surname -- the same line the client portal draws. */
         expect(body, body).toContain('Nerissa');
         expect(body, body).not.toContain('Quillane');
-        expect(body, body).toMatch(/arriving by \d{1,2}:\d{2} (AM|PM)/);
+        /* A SPAN, AND NO CLOCK ANYWHERE IN IT. The wording quoted the
+           order's due_at until 28 November, which read "arriving by 3:48
+           AM" on a STAT released late in the day. */
+        expect(body, body).toContain('arriving in 2-4 hours');
+        expect(body, body).not.toMatch(/\d{1,2}:\d{2} (AM|PM)/);
     });
 });

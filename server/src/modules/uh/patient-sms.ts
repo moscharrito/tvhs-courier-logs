@@ -227,7 +227,17 @@ export interface QueueResult {
     /** Assigned to a username this project has no name for, so the text
      *  would have had a hole where the driver goes. */
     noDriver: number;
-    /** No due_at, so there is no honest "arriving by" to quote. */
+    /**
+     * No due_at, so there was no honest "arriving by" to quote.
+     *
+     * READS ZERO WITH THE WORDING SHIPPED ON 28 NOVEMBER 2026, which says
+     * "arriving in 2-4 hours" and asks the order for no deadline at all.
+     * The skip is kept and is conditional on the template rather than
+     * deleted, because {by} is still an editable placeholder: a project
+     * that puts it back gets the silence back with it, instead of texting
+     * somebody "arriving by ." The counter stays so that the two cases are
+     * told apart in the logs rather than one of them vanishing.
+     */
     noDeadline: number;
     /**
      * No number for the driver AND no dispatch number for the project, so
@@ -304,6 +314,14 @@ export async function queueRoundNotices(
        this would consider every order the project has ever held. */
     if (opts.serviceDate === undefined && opts.orderIds === undefined) return result;
 
+    /* ── DOES TODAY'S WORDING ASK THE ORDER FOR A DEADLINE?
+     *
+     * Read from the template rather than assumed, and read here rather than
+     * per row, for the same reason the template itself is: one sweep must
+     * make one decision. The skip below depends on it -- see
+     * QueueResult.noDeadline for why that is conditional at all. */
+    const quotesDeadline = opts.settings.patientSms.stages.delivery_today.template.includes('{by}');
+
     try {
         const day = opts.serviceDate === undefined ? '' : 'AND o.service_date = ?';
         const narrow = opts.orderIds === undefined
@@ -355,14 +373,23 @@ export async function queueRoundNotices(
                live test of this feature ended. The skip is still the right
                behaviour; being unable to see it was not. */
             if (driver === '') { result.noDriver += 1; continue; }
-            if (due === '') { result.noDeadline += 1; continue; }
+            /* ONLY WHEN THE WORDING ACTUALLY QUOTES IT. Until 28 November
+               this was unconditional, and it was right while every message
+               began "arriving by {by}". The wording no longer mentions a
+               deadline, so an order without one now reads perfectly -- and
+               an unconditional skip here would silently withhold the text
+               from exactly the orders whose deadline this release stopped
+               quoting. See QueueResult.noDeadline. */
+            if (due === '' && quotesDeadline) { result.noDeadline += 1; continue; }
 
             /* THE SAME RULE AS THE NAME AND THE DEADLINE, applied to the
                number: a hole in the sentence is worse than silence. The
-               message now reads "{driver} is bringing it: {driverPhone}",
-               so an unresolved number ends it on a full stop with nothing
-               in front of it. noticeFor throws rather than rendering that;
-               here the throw is turned into a skip and a count, because
+               message ends on the number -- "{driver} is bringing it, call
+               or text to reschedule: {driverPhone}" -- so an unresolved one
+               leaves the sentence hanging after a colon, which is worse
+               than a hole in the middle of it. noticeFor throws rather
+               than rendering that; here the throw is turned into a skip
+               and a count, because
                one driver with no number must not take down the notices for
                the rest of the round. */
             const driverPhone = contact?.phone ?? '';
@@ -370,7 +397,13 @@ export async function queueRoundNotices(
             try {
                 body = noticeFor(opts.settings, 'delivery_today', undefined, {
                     driver,
-                    by: clockIn(new Date(due), opts.timezone),
+                    /* EMPTY, NOT "Invalid Date". Reachable only on the path
+                       the skip above now lets through: no due_at and a
+                       wording that does not mention one, where {by} is
+                       never substituted into anything. clockIn would hand a
+                       patient the string "Invalid Date" if that ever stopped
+                       being true, so the guard sits here and not on trust. */
+                    by: due === '' ? '' : clockIn(new Date(due), opts.timezone),
                     driverPhone,
                 });
             } catch {

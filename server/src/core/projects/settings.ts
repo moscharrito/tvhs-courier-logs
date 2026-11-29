@@ -498,9 +498,10 @@ export interface PatientSmsSettings {
      * The number a patient rings when we have none for the driver.
      *
      * ──────────────────────────────────────────────────────────────
-     * IT IS NOT A NICETY. Every message now reads "{driver} is bringing it:
-     * {driverPhone}", and on 26 November 2026 not one of the 41 active
-     * couriers on this contract had a number on their roster row. Without
+     * IT IS NOT A NICETY. Every message now ends on a number -- "{driver}
+     * is bringing it, call or text to reschedule: {driverPhone}" -- and on
+     * 26 November 2026 not one of the 41 active couriers on this contract
+     * had a number on their roster row. Without
      * a fallback the sentence ships with a full stop where the number
      * should be, to several hundred people in one morning.
      *

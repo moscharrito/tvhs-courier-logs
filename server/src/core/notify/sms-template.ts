@@ -136,23 +136,44 @@ export const STAGES = {
          * nothing on the settings screen that says where the line is, which
          * is why settings-show.mjs now prints the count.
          *
-         * {by} IS THE ORDER'S OWN DEADLINE, NOT AN ESTIMATE. Nothing in
-         * this system predicts an arrival time: run_stops holds a sequence
-         * and no clock, and sequencing.ts orders stops by distance without
-         * ever converting that to minutes. A window invented from a stop's
-         * position would be a promise made up on the spot and sent to a
-         * patient. The due time is already computed, already the commitment
-         * made to University Health, and is the only honest narrow number
-         * available. */
+         * ── IT QUOTED {by} UNTIL 28 NOVEMBER 2026, AND THAT WAS WRONG FOR
+         * A REASON WORTH RECORDING, because the reasoning behind it was
+         * sound and the result was still bad.
+         *
+         * The argument was this: nothing in this system predicts an arrival
+         * time -- run_stops holds a sequence and no clock, and sequencing.ts
+         * orders stops by distance without ever converting that to minutes.
+         * A window invented from a stop's position would be a promise made
+         * up on the spot. The order's own due_at, by contrast, is already
+         * computed and already the commitment made to University Health, so
+         * it looked like the only honest narrow number available.
+         *
+         * What it missed is that due_at is a CONTRACTUAL deadline, not a
+         * doorstep estimate, and the two part company badly. A STAT order
+         * released late in the day lands its deadline after midnight, and
+         * on 28 November a patient was told their delivery was "arriving by
+         * 3:48 AM". That is a true statement about a service-level target
+         * and a frightening one to read on a lock screen at teatime.
+         *
+         * So the message now says "in 2-4 hours" -- a span, owned by the
+         * business as the dispatch commitment, which is what the patient was
+         * being asked to understand all along. It is a wider promise and an
+         * honest one; the narrow number remains available as {by} for anyone
+         * who edits this on the settings screen and means it. */
         /* THE NUMBER REPLACED THE PROMISE TO CALL RATHER THAN JOINING IT.
            "{driver} will call about {callMinutes} min before" and a number
            to ring is 140 characters before the company name, and says two
            things where the patient only acts on one. Naming the driver and
            giving their number says who is coming and how to reach them,
-           which is what was asked for. */
+           which is what was asked for.
+
+           AND IT SAYS WHAT THE NUMBER IS FOR. "call or text to reschedule"
+           rather than a bare number: the one thing a patient reading this
+           may actually need to do is move the delivery, and a number with
+           no verb on it gets rung to ask what the text was about. */
         template:
-            '{company} has a delivery for you today, arriving by {by}. '
-            + '{driver} is bringing it: {driverPhone}.',
+            '{company} has a delivery for you today, arriving in 2-4 hours. '
+            + '{driver} is bringing it, call or text to reschedule: {driverPhone}',
     },
     picked_up: {
         label: 'On the way',

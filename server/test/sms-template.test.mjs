@@ -15,41 +15,68 @@ import {
 import { DELIVERY_TODAY, noticeFor } from '../src/modules/uh/patient-sms.ts';
 
 describe('the default wording', () => {
-    it('names the driver and quotes the deadline', () => {
-        /* ── THE WINDOW WENT ON 22 NOVEMBER 2026 AND THAT IS THE POINT.
+    it('names the driver, promises a span, and says what the number is for', () => {
+        /* ── THE WINDOW WENT ON 22 NOVEMBER, THE DEADLINE ON 28 NOVEMBER,
+         * AND THE SECOND ONE UNDID PART OF THE FIRST.
          *
-         * It said "between 9:00 AM and 5:00 PM" because the message used to
-         * be sent by a 7am sweep, when the only thing known about a
-         * delivery was that it existed. It is sent when the round is built
-         * now, so the order has a driver and a deadline of its own and the
-         * text can say both. Most of a working day became a time. */
-        expect(DELIVERY_TODAY).toContain('arriving by 2:00 PM');
+         * It said "between 9:00 AM and 5:00 PM" while a 7am sweep sent it,
+         * when the only thing known about a delivery was that it existed.
+         * The trigger moved to the round being built, so the order had a
+         * driver and a due_at, and the text quoted the due_at: most of a
+         * working day became a time.
+         *
+         * Then a patient was texted "arriving by 3:48 AM". due_at is a
+         * contractual deadline, and a STAT order released late in the day
+         * puts it after midnight -- a true sentence about a service-level
+         * target and an alarming one on a lock screen. A span the business
+         * owns replaced it. */
+        expect(DELIVERY_TODAY).toContain('arriving in 2-4 hours');
+        expect(DELIVERY_TODAY).not.toContain('arriving by');
         /* ── AND THE NUMBER REPLACED THE PROMISE TO CALL, 26 November 2026.
            Both would not fit under 160 characters, and of the two, a number
-           the patient can ring is the one they can act on. */
-        expect(DELIVERY_TODAY).toMatch(/Alex is bringing it: \(210\) 555-0143\./);
+           the patient can ring is the one they can act on. Since 28 November
+           it also says what ringing it achieves -- a bare number gets rung
+           to ask what the text was about. */
+        expect(DELIVERY_TODAY).toMatch(
+            /Alex is bringing it, call or text to reschedule: \(210\) 555-0143/,
+        );
         expect(DELIVERY_TODAY).not.toMatch(/will call about/);
         /* And the window is gone rather than merely unused: a template that
-           still carried it would be promising 9-to-5 beside a real time. */
+           still carried it would be promising 9-to-5 beside the span. */
         expect(DELIVERY_TODAY).not.toContain('9:00 AM');
     });
 
-    it('quotes a deadline that exists rather than an arrival it invented', () => {
-        /* WORTH PINNING BECAUSE THE OBVIOUS BUILD IS WRONG. The natural
-           reading of "tell them when the driver is coming" is a window off
-           the stop's position in the round -- and nothing in this system
-           can produce one. run_stops holds a sequence and no clock, and
-           sequencing.ts orders stops by distance without ever turning that
-           into minutes. Any window from a sequence would be a number made
-           up on the spot and texted to a patient.
+    it('invents no arrival time, and no longer quotes the contractual one', () => {
+        /* WORTH PINNING BECAUSE BOTH OBVIOUS BUILDS ARE WRONG.
 
-           {by} is the order's own due_at: already computed, and already the
-           commitment made to University Health. */
+           The natural reading of "tell them when the driver is coming" is a
+           window off the stop's position in the round -- and nothing in this
+           system can produce one. run_stops holds a sequence and no clock,
+           and sequencing.ts orders stops by distance without ever turning
+           that into minutes. Any window from a sequence would be a number
+           made up on the spot and texted to a patient. That is still true
+           and is still not done.
+
+           The second-most natural reading was the one shipped on 22
+           November: quote the order's own due_at, since it is already
+           computed and already the commitment made to University Health.
+           It is a DEADLINE, not an estimate, and a STAT order released late
+           in the afternoon carries one past midnight -- which is how a
+           patient came to be told "arriving by 3:48 AM" on 28 November.
+
+           So: a fixed span, and {by} still OFFERED on the settings screen
+           for anyone who edits it and means it. The placeholder staying
+           available while the default stops using it is the whole shape of
+           this, and is what these assertions hold in place. */
         const spec = STAGES.delivery_today;
         expect(spec.placeholders).toContain('by');
         expect(spec.placeholders).toContain('driver');
-        expect(spec.template).toContain('{by}');
+        expect(spec.template).not.toContain('{by}');
         expect(spec.template).toContain('{driver}');
+        /* The span is a literal, so there is no clock behind it to be
+           wrong: nothing reads a sequence, a due_at or the time of day. */
+        expect(spec.template).toContain('arriving in 2-4 hours');
+        expect(spec.template).not.toMatch(/\{(time|window|callMinutes)\}/);
     });
 
     it('fits in ONE message, which is half of what it used to cost', () => {
