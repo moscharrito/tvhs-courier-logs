@@ -41,7 +41,7 @@ export interface SequenceStop {
     zip: string;
 }
 
-export type SequenceStrategy = 'nearest' | 'due' | 'road';
+export type SequenceStrategy = 'nearest' | 'due' | 'road' | 'outward';
 
 export interface SequenceResult {
     strategy: SequenceStrategy;
@@ -191,7 +191,63 @@ export function sequenceStops(
         );
     }
 
-    const { orderIds, miles } = nearestNeighbour(origin, stops.filter(hasPoint));
+    /* ── OUT TO THE FAR END FIRST, THEN WORK HOME.
+     *
+     * Asked for on 29 November 2026, after a 168-delivery day produced
+     * rounds reaching Boerne and Bulverde: "the drivers given distant
+     * zip/zones from the pharmacy as their first stop, so drivers don't
+     * have to drive in circle ... drive far 1 time and deliver all items
+     * in that zip/zone".
+     *
+     * WHAT NEAREST DOES WRONG ON A WIDE ROUND. Starting at the depot and
+     * always stepping to the closest unvisited stop works outward in rings:
+     * the near stops go first and the far cluster is left for the end of
+     * the shift. Two things follow, and the second is the expensive one.
+     * The driver finishes forty miles from base. And the stops most at risk
+     * of missing their deadline -- the ones an hour's driving away -- are
+     * the ones attempted last, when the day has already slipped.
+     *
+     * OUTWARD STARTS AT THE FURTHEST STOP and then walks nearest-neighbour
+     * from there, which naturally clears that far cluster before drifting
+     * back toward the pharmacy. One long drive at the start instead of one
+     * at the end, the distant postcode delivered in a single visit, and the
+     * round finishing near home.
+     *
+     * IT IS NOT SHORTER, AND THAT IS NOT THE POINT. On a tight round the
+     * two produce nearly the same distance and it does not matter; on a
+     * wide one this can be slightly longer in miles and still be the better
+     * day's work, because what runs out is time, not road.
+     *
+     * STILL NO DEADLINES IN IT, same as nearest. Starting far is a
+     * reasonable PROXY for urgency and is not a substitute for reading the
+     * badges, which is why the note below says so in the same words. */
+    const placed = stops.filter(hasPoint);
+    if (strategy === 'outward' && placed.length > 1) {
+        let furthest = placed[0]!;
+        for (const s of placed) {
+            const d = haversineMiles(origin, s);
+            if (d > haversineMiles(origin, furthest)
+                || (d === haversineMiles(origin, furthest) && s.orderId < furthest.orderId)) {
+                furthest = s;
+            }
+        }
+        const rest = placed.filter((s) => s.orderId !== furthest.orderId);
+        const onward = nearestNeighbour(furthest, rest);
+        const out = Math.round(haversineMiles(origin, furthest) * 10) / 10;
+        notes.push(
+            'Furthest stop first, then nearest-neighbour back toward the pharmacy, in straight-line miles. '
+            + 'One long drive at the start rather than at the end.',
+        );
+        notes.push('It takes no account of deadlines: check the time-remaining badges before starting the run.');
+        return {
+            strategy,
+            orderIds: [furthest.orderId, ...onward.orderIds],
+            estimatedMiles: Math.round((out + onward.miles) * 10) / 10,
+            notes,
+        };
+    }
+
+    const { orderIds, miles } = nearestNeighbour(origin, placed);
     notes.push('Nearest-neighbour from the pickup site, in straight-line miles. It is a starting point, not an optimal route.');
     notes.push('It takes no account of deadlines: check the time-remaining badges before starting the run.');
     return { strategy, orderIds, estimatedMiles: miles, notes };

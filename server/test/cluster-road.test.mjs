@@ -330,3 +330,122 @@ describe('a delivery with no map point', () => {
         expect(o.bodies, 'nothing to ask about').toHaveLength(0);
     });
 });
+
+/* ───────────────── A FLOOR UNDER A ROUND
+ *
+ * Asked for on 29 November 2026, after a 168-delivery day came back as
+ * 24, 24, 23, 22, 22, 19, 19, 9, 6 -- and asked for with the reason spelled
+ * out: "we don't have to care about how much we are paying, goal is to
+ * allow drivers complete their stops in time".
+ *
+ * A solver minimises total driving, and the cheapest fleet route is often
+ * one van doing nearly everything while the others stay near the kerb. The
+ * cap stops that going all the way; nothing stopped the thin end.
+ *
+ * ─────────────────────────────────────────────────────────────────────────
+ * THE CAP ARITHMETIC IS THE WHOLE TEST, so these say it out loud.
+ *
+ * cap = ceil(stops / drivers * 1.25). A thin round can only be folded into
+ * rounds with room UNDER that cap, so whether folding is even possible is
+ * decided by numbers, not by intent. The first draft of these tests used a
+ * stand-in that ignored the cap and produced a receiving round already over
+ * it -- nothing could fold, and the test that was supposed to prove folding
+ * works would have been "fixed" by loosening the thing it was testing.
+ * Every case below states its cap and its split.
+ */
+describe('a round too small to send anybody out for', () => {
+    const DEPOT = { lat: 29.5079, lng: -98.5756 };
+    const roadDeps = (o) => ({ optimizer: o.optimizer, depot: DEPOT, nowMs: Date.parse('2026-11-30T18:00:00Z') });
+
+    /** A stand-in that returns exactly the split asked for, so the test
+     *  controls the shape rather than hoping the even-split helper makes
+     *  one. Sizes must add up to the number of stops. */
+    const splitAs = (sizes) => (body) => {
+        const { shipments, vehicles } = body.model;
+        const all = shipments.map((sh, i) => ({ sh, i }));
+        let at = 0;
+        return {
+            routes: vehicles.map((veh, vi) => {
+                const mine = all.slice(at, at + (sizes[vi] ?? 0));
+                at += sizes[vi] ?? 0;
+                const route = { vehicleLabel: veh.label };
+                if (vi !== 0) route.vehicleIndex = vi;
+                if (mine.length > 0) {
+                    route.visits = mine.map(({ sh, i }) => {
+                        const v = { shipmentLabel: sh.label };
+                        if (i !== 0) v.shipmentIndex = i;
+                        return v;
+                    });
+                    route.transitions = mine.map(() => ({ travelDuration: '300s', travelDistanceMeters: 1609.344 }));
+                    route.metrics = { travelDuration: '600s', travelDistanceMeters: 3218.688 };
+                }
+                return route;
+            }),
+        };
+    };
+
+    const dayOf = (n) => Array.from({ length: n }, () => order({ zip: '78207' }));
+
+    it('folds the thin round away and uses one driver fewer', async () => {
+        /* 24 stops, 4 drivers: cap = ceil(24/4 * 1.25) = 8.
+           Split 8, 8, 6, 2 -- so the six-stop round has two places free and
+           the pair can move into it. */
+        const o = optimizerOf(splitAs([8, 8, 6, 2]));
+        const stops = dayOf(24);
+        const out = await balanceByRoad(
+            stops, { drivers: 4, maxSpreadMiles: 10, minStopsPerRun: 5 }, roadDeps(o),
+        );
+
+        expect(out.rounds, 'the two-stop round should be gone').toHaveLength(3);
+        /* NOTHING IS LOST IN THE FOLDING, which is the half that would be
+           silent if it broke: an order on no round at all. */
+        expect(out.rounds.flatMap((r) => r.run.orderIds).sort((a, b) => a - b))
+            .toEqual(stops.map((x) => x.id).sort((a, b) => a - b));
+        /* AND NOTHING IS ON TWO ROUNDS EITHER, which is how the first
+           implementation of this went wrong: it pushed stops as it went
+           and only emptied the source if every one found a home. */
+        const all = out.rounds.flatMap((r) => r.run.orderIds);
+        expect(new Set(all).size).toBe(all.length);
+
+        const said = out.notes.join(' ');
+        expect(said).toMatch(/under 5 stops/);
+        expect(said).toMatch(/fewer driver/);
+    });
+
+    it('leaves a thin round alone when nothing has room under the cap', async () => {
+        /* THE CASE WHERE FOLDING IS THE WRONG ANSWER, and it is reached by
+           arithmetic rather than by choice. 18 stops, 3 drivers: cap =
+           ceil(18/3 * 1.25) = 8. Split 8, 8, 2 leaves no room anywhere, so
+           the pair stays -- two stops somebody can finish beats a round
+           nobody can, which is the stated goal. */
+        const o = optimizerOf(splitAs([8, 8, 2]));
+        const stops = dayOf(18);
+        const out = await balanceByRoad(
+            stops, { drivers: 3, maxSpreadMiles: 10, minStopsPerRun: 5 }, roadDeps(o),
+        );
+        expect(out.rounds).toHaveLength(3);
+        expect(out.rounds.flatMap((r) => r.run.orderIds).sort((a, b) => a - b))
+            .toEqual(stops.map((x) => x.id).sort((a, b) => a - b));
+        expect(out.notes.join(' ')).not.toMatch(/fewer driver/);
+    });
+
+    it('does nothing at all when the floor is off', async () => {
+        /* ?minStopsPerRun=0, which is how a day is compared both ways. */
+        const o = optimizerOf(splitAs([8, 8, 6, 2]));
+        const out = await balanceByRoad(
+            dayOf(24), { drivers: 4, maxSpreadMiles: 10, minStopsPerRun: 0 }, roadDeps(o),
+        );
+        expect(out.rounds).toHaveLength(4);
+        expect(out.notes.join(' ')).not.toMatch(/fewer driver/);
+    });
+
+    it('never folds the last round away, however small the day', async () => {
+        const o = optimizerOf();
+        const stops = dayOf(3);
+        const out = await balanceByRoad(
+            stops, { drivers: 1, maxSpreadMiles: 10, minStopsPerRun: 10 }, roadDeps(o),
+        );
+        expect(out.rounds).toHaveLength(1);
+        expect(out.rounds[0].run.orderIds).toHaveLength(3);
+    });
+});

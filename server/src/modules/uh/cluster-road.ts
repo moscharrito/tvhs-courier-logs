@@ -65,6 +65,22 @@ import {
 
 export interface SitePoint { lat: number; lng: number }
 
+/**
+ * The fewest stops worth sending a driver out for, when nothing says
+ * otherwise.
+ *
+ * TEN, AND THE NUMBER IS A JUDGEMENT RATHER THAN A MEASUREMENT. On the
+ * 168-delivery day this was asked for, the even share across nine ticked
+ * drivers was 18.7 and the two thin rounds were 9 and 6. Ten sits below
+ * half the even share of any realistic wave, so it folds a genuine tail
+ * without touching a day that is simply small -- a twelve-delivery morning
+ * across two drivers still gets its two rounds.
+ *
+ * Override per request with ?minStopsPerRun=, and 0 turns it off, which is
+ * how you compare a day both ways.
+ */
+export const DEFAULT_MIN_STOPS_PER_RUN = 10;
+
 export class RoadClusterError extends Error {
     constructor(message: string, readonly code: string) {
         super(message);
@@ -284,7 +300,7 @@ export async function clusterByRoad(
  */
 export async function balanceByRoad(
     orders: Clusterable[],
-    settings: { drivers: number; maxSpreadMiles: number },
+    settings: { drivers: number; maxSpreadMiles: number; minStopsPerRun?: number },
     deps: { optimizer: Optimizer; depot: SitePoint; nowMs?: number },
 ): Promise<Balance> {
     if (orders.length === 0) return { rounds: [], notes: ['Nothing to split yet.'] };
@@ -391,25 +407,113 @@ export async function balanceByRoad(
      * Longest-first so the hardest to place -- a ZIP nobody is visiting --
      * is decided while the rounds are still uneven, rather than being left
      * whatever is last. */
-    const unrouted: Clusterable[][] = lists.map(() => []);
-    const sizeOf = (i: number) => lists[i]!.length + unrouted[i]!.length;
+    /* ONE OBJECT PER ROUND rather than two arrays side by side. The first
+       draft kept `unrouted` parallel to `lists` and then filtered one of
+       them, which re-indexes it and silently pairs a round's routed stops
+       with somebody else's blind ones. */
+    const piles = lists.map((members) => ({ members, extra: [] as Clusterable[] }));
+    const sizeOf = (p: { members: unknown[]; extra: unknown[] }) => p.members.length + p.extra.length;
     for (const o of blind) {
-        let target = -1;
-        for (let i = 0; i < lists.length; i += 1) {
-            if (lists[i]!.some((m) => m.zip === o.zip) || unrouted[i]!.some((m) => m.zip === o.zip)) {
-                if (target === -1 || sizeOf(i) < sizeOf(target)) target = i;
+        let target: typeof piles[number] | null = null;
+        for (const p of piles) {
+            if (p.members.some((m) => m.zip === o.zip) || p.extra.some((m) => m.zip === o.zip)) {
+                if (target === null || sizeOf(p) < sizeOf(target)) target = p;
             }
         }
-        if (target === -1) {
-            target = 0;
-            for (let i = 1; i < lists.length; i += 1) if (sizeOf(i) < sizeOf(target)) target = i;
+        if (target === null) {
+            target = piles[0]!;
+            for (const p of piles) if (sizeOf(p) < sizeOf(target)) target = p;
         }
-        unrouted[target]!.push(o);
+        target.extra.push(o);
     }
 
-    const rounds: BalancedRound[] = lists
-        .map((members, i) => {
-            const extra = unrouted[i]!;
+    /* ── A FLOOR UNDER A ROUND, AND IT IS NOT ABOUT FAIRNESS.
+     *
+     * Asked for on 29 November 2026, after a 168-delivery day came back as
+     * 24, 24, 23, 22, 22, 19, 19, 9, 6. The instruction was explicit that
+     * pay was not the reason: "we don't have to care about how much we are
+     * paying, goal is to allow drivers complete their stops in time".
+     *
+     * WHY A SOLVER PRODUCES THAT TAIL. It minimises total driving, and the
+     * cheapest route for a fleet is frequently one van doing nearly
+     * everything while the others stay near the kerb. The cap above stops
+     * that going all the way; nothing stopped the thin end. A six-stop
+     * round is a driver sent out, badged in and back by mid-morning, and
+     * those six stops would have cost a loaded round almost nothing.
+     *
+     * SO A THIN ROUND IS DISSOLVED INTO ITS NEIGHBOURS, which means the day
+     * uses FEWER DRIVERS than were ticked. That is the trade, made on
+     * purpose, and the note below says so in those words -- otherwise a
+     * dispatcher is left wondering why somebody they ticked has nothing.
+     *
+     * NEAREST BY CLOSEST STOP, not by centroid. A centroid can sit between
+     * two clusters and belong to neither; what matters is whether the
+     * receiving driver already passes nearby.
+     *
+     * THE CAP STILL HOLDS, because the goal is finishing on time and a
+     * thirty-stop round does not. A round that cannot be rehoused inside
+     * the cap is LEFT ALONE -- six stops somebody can finish beats a round
+     * nobody can.
+     *
+     * PLANNED IN FULL BEFORE ANYTHING MOVES. The first draft pushed stops
+     * as it went and only emptied the source round if every one of them
+     * found a home; a partial pass left orders on two rounds at once. */
+    const floor = Math.max(0, Math.floor(settings.minStopsPerRun ?? 0));
+    let folded = 0;
+    if (floor > 0) {
+        const alive = new Set(piles);
+        const stuck = new Set<typeof piles[number]>();
+        while (alive.size > 1) {
+            let worst: typeof piles[number] | null = null;
+            for (const p of alive) {
+                if (stuck.has(p) || sizeOf(p) >= floor) continue;
+                if (worst === null || sizeOf(p) < sizeOf(worst)) worst = p;
+            }
+            if (worst === null) break;
+
+            /* Plan: every stop gets a destination, and the running count
+               keeps a receiving round from being filled past the cap by
+               the very stops being planned into it. */
+            const others = [...alive].filter((p) => p !== worst);
+            const taking = new Map(others.map((p) => [p, 0]));
+            const plan: Array<[Clusterable, typeof piles[number]]> = [];
+            for (const o of [...worst.members, ...worst.extra]) {
+                let target: typeof piles[number] | null = null;
+                let best = Number.POSITIVE_INFINITY;
+                for (const p of others) {
+                    if (sizeOf(p) + taking.get(p)! >= cap) continue;
+                    let d = Number.POSITIVE_INFINITY;
+                    if (hasPoint(o)) {
+                        for (const m of p.members) d = Math.min(d, haversineMiles(o, m));
+                    } else if (p.members.some((m) => m.zip === o.zip) || p.extra.some((m) => m.zip === o.zip)) {
+                        d = 0;
+                    }
+                    if (d < best) { best = d; target = p; }
+                }
+                if (target === null) break;
+                taking.set(target, taking.get(target)! + 1);
+                plan.push([o, target]);
+            }
+
+            if (plan.length !== worst.members.length + worst.extra.length) {
+                /* Nowhere with room for all of it. Leave the round whole
+                   and stop considering it, rather than looping on it. */
+                stuck.add(worst);
+                continue;
+            }
+            for (const [o, target] of plan) {
+                if (hasPoint(o)) target.members.push(o); else target.extra.push(o);
+            }
+            worst.members = [];
+            worst.extra = [];
+            alive.delete(worst);
+            folded += 1;
+        }
+    }
+
+    const rounds: BalancedRound[] = piles
+        .filter((p) => p.members.length + p.extra.length > 0)
+        .map(({ members, extra }) => {
             const run = runFromOrders('standard', [...members, ...extra]);
             /* ── NULL WHEN A ROUND CARRIES A STOP NOBODY CAN MEASURE.
              *
@@ -452,6 +556,13 @@ export async function balanceByRoad(
             + `${blind.length === 1 ? 'it' : 'them'}. ${blind.length === 1 ? 'It was' : 'They were'} added to a `
             + `round already going to that postcode. Look the ${blind.length === 1 ? 'address' : 'addresses'} up `
             + 'and cluster again to place them properly.',
+        );
+    }
+    if (folded > 0) {
+        notes.push(
+            `${folded} ${folded === 1 ? 'round was' : 'rounds were'} under ${floor} stops and `
+            + `${folded === 1 ? 'was' : 'were'} folded into the nearest rounds, so the day uses `
+            + `${folded} fewer ${folded === 1 ? 'driver' : 'drivers'} carrying fuller rounds.`,
         );
     }
     if (rounds.length < seats) {

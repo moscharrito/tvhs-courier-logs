@@ -364,10 +364,25 @@ describe('the order each round is driven in', () => {
         expect(r.body.notes.join(' ')).toMatch(/deadline order instead of driving order/i);
     });
 
-    it('puts the stops in nearest-neighbour order from the pharmacy', async () => {
-        /* Three stops due north of the counter at increasing distance, made
-           in an order that is NOT the driving order, so a pass-through
-           cannot pass by accident. */
+    it('drives to the furthest stop first, then works back toward the pharmacy', async () => {
+        /* ── THIS ASSERTED NEAREST-FIRST UNTIL 29 NOVEMBER 2026.
+         *
+         * Nearest-neighbour from the counter works a round outward in
+         * rings: the close stops first, the far cluster last. Two things
+         * follow and the second is what changed it. The driver finishes
+         * furthest from base; and the stops most at risk of missing a
+         * deadline -- the ones an hour away -- are attempted at the end of
+         * the shift, when the day has already slipped.
+         *
+         * Asked for after a 168-delivery day produced rounds reaching
+         * Boerne and Bulverde: "the drivers given distant zip/zones from
+         * the pharmacy as their first stop, so drivers don't have to drive
+         * in circle ... drive far 1 time and deliver all items in that
+         * zip/zone".
+         *
+         * Three stops due north at increasing distance, created in an
+         * order that is NEITHER the old answer nor the new one, so a
+         * pass-through cannot pass by accident. */
         await originAt(29.50, -98.50);
         const [far, near, middle] = await orders(siteId, '78207', 3);
         await pointAt(far, 29.60, -98.50);
@@ -377,8 +392,12 @@ describe('the order each round is driven in', () => {
         const r = await split(`serviceDate=${DAY}&site=discharge&couriers=split.ana`);
         expect(r.status, r.text).toBe(200);
         expect(r.body.rounds).toHaveLength(1);
-        expect(r.body.rounds[0].ordering).toBe('nearest');
-        expect(r.body.rounds[0].orderIds).toEqual([near, middle, far]);
+        expect(r.body.rounds[0].ordering).toBe('outward');
+        expect(r.body.rounds[0].orderIds).toEqual([far, middle, near]);
+        /* AND IT IS THE REVERSE OF THE OLD ANSWER, said out loud: on three
+           collinear stops the two strategies are exact opposites, so this
+           cannot quietly become nearest-first again. */
+        expect(r.body.rounds[0].orderIds).not.toEqual([near, middle, far]);
         expect(r.body.rounds[0].driveMiles).toBeGreaterThan(0);
         expect(r.body.notes.join(' ')).toMatch(/takes no account of deadlines/i);
     });
@@ -437,7 +456,7 @@ describe('the order each round is driven in', () => {
             'SELECT order_id FROM run_stops WHERE run_id = ? ORDER BY sequence',
             [out.body.runs[0].id],
         );
-        expect(stops.rows.map((x) => Number(x.order_id))).toEqual([near, middle, far]);
+        expect(stops.rows.map((x) => Number(x.order_id))).toEqual([far, middle, near]);
     });
 });
 

@@ -194,7 +194,7 @@ describe('the order each round is driven in', () => {
     const clusteredBy = (engine: string, notes: string[] = []) => mockFetch({
         'GET /api/projects/uh/uh/runs/split*': (url: string) => (
             url.includes('couriers=')
-                ? { serviceDate: DAY, site, rounds: [round()], urgent: [], notes, engine }
+                ? { serviceDate: DAY, site, rounds: [round({ ordering: 'outward' })], urgent: [], notes, engine }
                 : {
                     serviceDate: DAY, site, rounds: [], urgent: [], notes: [], engine,
                     drivers: [driver('ana', 'Ana Driver'), driver('ben', 'Ben Driver')],
@@ -210,6 +210,24 @@ describe('the order each round is driven in', () => {
         await clusterNow();
         await screen.findByRole('heading', { name: /round/ });
     };
+
+    it('names the ordering, because far-first and nearest-first are opposites', async () => {
+        /* ── 29 NOVEMBER 2026: THE SPLIT ORDERS A ROUND FURTHEST-FIRST.
+         *
+         * Nearest-neighbour from the counter leaves the far cluster for
+         * the end of the shift -- the drive home AND the deliveries most
+         * likely to be late. Outward makes that long drive once, at the
+         * start, so a round reaching Boerne clears it in a single visit.
+         *
+         * On three collinear stops the two strategies produce exactly
+         * reversed routes, which is why the column names which one ran
+         * rather than saying "Driving" for both. A driver handed one while
+         * dispatch pictured the other is the whole problem. */
+        clusteredBy('road');
+        await clusteredAndShown();
+        expect(screen.getByText('Far first')).toBeInTheDocument();
+        expect(screen.queryByText('Driving')).toBeNull();
+    });
 
     it('says when the split came from driving distance', async () => {
         clusteredBy('road');

@@ -38,7 +38,9 @@ import { unavailableOptimizer, type Optimizer } from '../../core/routing/google-
 import { sendSpreadsheet, tooManyRows, EXPORT_MAX_ROWS } from '../../core/http/spreadsheet';
 import { presentHandling, signingInstruction, handlingFlags, handlingColumns, type HandlingRow } from './handling';
 import { proposeRuns, staffProposal, balanceAcross, DEFAULT_CLUSTER_SETTINGS, type Clusterable, type RosterDriver } from './cluster';
-import { clusterByRoad, balanceByRoad, RoadClusterError, type SitePoint } from './cluster-road';
+import {
+    clusterByRoad, balanceByRoad, RoadClusterError, DEFAULT_MIN_STOPS_PER_RUN, type SitePoint,
+} from './cluster-road';
 import { coverList } from './roster';
 import { zipPointMap } from './zones';
 import { paidBandFor } from './driver-pay';
@@ -1550,6 +1552,12 @@ export function createRunsRouter(
                 && Number(q['maxSpreadMiles']) > 0 && Number(q['maxSpreadMiles']) <= 200
                 ? Number(q['maxSpreadMiles']) : DEFAULT_CLUSTER_SETTINGS.maxSpreadMiles,
             maxSitesPerRun: DEFAULT_CLUSTER_SETTINGS.maxSitesPerRun,
+            /* ── THE FLOOR UNDER A ROUND. See balanceByRoad, which does the
+               folding and explains why this is not about pay.
+               ?minStopsPerRun=0 turns it off for a comparison. */
+            minStopsPerRun: Number.isFinite(Number(q['minStopsPerRun']))
+                && Number(q['minStopsPerRun']) >= 0 && Number(q['minStopsPerRun']) <= 100
+                ? Math.floor(Number(q['minStopsPerRun'])) : DEFAULT_MIN_STOPS_PER_RUN,
         };
 
         /* THE PHARMACY'S OWN POINT, READ BEFORE THE SPLIT RATHER THAN
@@ -1619,7 +1627,11 @@ export function createRunsRouter(
             try {
                 balance = await balanceByRoad(
                     standard,
-                    { drivers: settings.drivers, maxSpreadMiles: settings.maxSpreadMiles },
+                    {
+                        drivers: settings.drivers,
+                        maxSpreadMiles: settings.maxSpreadMiles,
+                        minStopsPerRun: settings.minStopsPerRun,
+                    },
                     { optimizer, depot: origin },
                 );
                 engine = 'road';
@@ -1683,9 +1695,22 @@ export function createRunsRouter(
                 .map((id) => stopOf.get(id))
                 .filter((x): x is SequenceStop => x !== undefined);
             try {
-                const out = sequenceStops(stops, origin, 'nearest');
+                /* ── OUTWARD, NOT NEAREST, SINCE 29 NOVEMBER 2026.
+                 *
+                 * Nearest-neighbour from the counter works the round
+                 * outward in rings: the close stops go first and the far
+                 * cluster is left for the end of the shift, which is both
+                 * the drive home and the deliveries most likely to be late.
+                 * Outward starts at the furthest stop and walks back, so a
+                 * round reaching Boerne makes that drive once, at the
+                 * start, and clears the far postcode in a single visit.
+                 *
+                 * On a tight round the two orders barely differ, so this
+                 * costs the dense rounds nothing. sequencing.ts has the
+                 * full argument. */
+                const out = sequenceStops(stops, origin, 'outward');
                 droveBy += 1;
-                return { orderIds: out.orderIds, ordering: 'nearest' as const, driveMiles: out.estimatedMiles };
+                return { orderIds: out.orderIds, ordering: 'outward' as const, driveMiles: out.estimatedMiles };
             } catch (err) {
                 if (!(err instanceof SequencingError)) throw err;
                 /* The first refusal, not a list of identical ones: every

@@ -56,7 +56,9 @@ interface Round {
     orderIds: number[];
     stops: number;
     /** 'nearest' = driving order from the pharmacy. 'due' = by deadline. */
-    ordering?: 'nearest' | 'due';
+    /* 'outward' since 29 November 2026: furthest stop first, then back
+       toward the pharmacy. 'nearest' is still produced by other callers. */
+    ordering?: 'nearest' | 'due' | 'outward';
     /** Straight-line miles for the whole round. Null in deadline order. */
     driveMiles?: number | null;
     zips: string[];
@@ -450,9 +452,13 @@ export function ClusterDialog({ projectCode, site, serviceDate, onClose, onDone 
                                                         reading "driving order" at the top and getting a
                                                         zig-zag on one driver would stop believing it. */}
                                                     <td style={{ fontVariantNumeric: 'tabular-nums' }}>
-                                                        {r.ordering === 'nearest' ? (
+                                                        {r.ordering === 'outward' || r.ordering === 'nearest' ? (
                                                             <>
-                                                                Driving
+                                                                {/* NAMED, because the two are opposite
+                                                                    answers on a wide round and a driver
+                                                                    handed one while dispatch pictured the
+                                                                    other is the whole problem. */}
+                                                                {r.ordering === 'outward' ? 'Far first' : 'Driving'}
                                                                 {typeof r.driveMiles === 'number' && (
                                                                     <span className="izy-muted"> · {r.driveMiles} mi</span>
                                                                 )}
