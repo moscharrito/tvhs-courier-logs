@@ -216,3 +216,92 @@ describe('when the solver cannot be used', () => {
         expect(res.body.rounds.length).toBeGreaterThan(0);
     });
 });
+
+/* ───────────────── WHICH ENGINE ANSWERED, AND SAYING SO
+ *
+ * 29 November 2026, and it cost most of an evening. Routing was configured
+ * on production -- /health said so -- a dispatcher pressed Cluster, and
+ * /health still read "nothing routed yet". The ZIP engine had answered
+ * because the pharmacy had no map point.
+ *
+ * THREE THINGS HAD TO BE WRONG AT ONCE for that to be invisible, and each
+ * of them looked reasonable on its own:
+ *
+ *   the engine choice is an `if` with no `else`, so the two ways of not
+ *   running it produced no note while the catch arm had said why all along;
+ *
+ *   `engine` was computed into a local variable and never put on the
+ *   response, although the handler's own comment says a split should come
+ *   "with a sentence saying which engine produced it";
+ *
+ *   and the Cluster dialog draws no notes, deliberately and correctly --
+ *   every sentence it refuses to draw restates a column of its table. This
+ *   one does not, and went out with the rest.
+ *
+ * The dispatcher saw rounds and had every reason to believe they were
+ * driving-distance rounds.
+ */
+describe('saying which engine produced the split', () => {
+    it('reports road when Google answered', async () => {
+        sent.length = 0;
+        await orders(4);
+        const res = await split();
+        expect(res.status, res.text).toBe(200);
+        expect(sent.length).toBeGreaterThan(0);
+        expect(res.body.engine).toBe('road');
+    });
+
+    it('reports zip, and says why, when the pharmacy has no map point', async () => {
+        /* THE BRANCH THAT SAID NOTHING AT ALL, which is the one production
+           was actually in. Everything else about the request is right --
+           credentials present, drivers ticked, every stop with a point --
+           and the depot is the one measurement the solver cannot do
+           without, because every distance is from where the driver
+           collects. */
+        sent.length = 0;
+        const before = (await sql('SELECT lat, lng FROM sites WHERE id = ?', [siteId])).rows[0];
+        await sql('UPDATE sites SET lat = NULL, lng = NULL WHERE id = ?', [siteId]);
+        try {
+            await orders(4);
+            const res = await split();
+            expect(res.status, res.text).toBe(200);
+            expect(sent, 'nothing can be asked without a depot').toHaveLength(0);
+            expect(res.body.engine).toBe('zip');
+            /* AND IT NAMES THE FIX. "Split by ZIP" is not actionable; "the
+               pharmacy has no map point" is a minute's work for somebody. */
+            const said = res.body.notes.join(' ');
+            expect(said).toMatch(/not by driving distance/);
+            expect(said).toMatch(/no map point/);
+            expect(said).toMatch(/Look the pharmacy up/);
+            /* The rounds still arrive: this is a fallback, not a failure. */
+            expect(res.body.rounds.length).toBeGreaterThan(0);
+        } finally {
+            await sql('UPDATE sites SET lat = ?, lng = ? WHERE id = ?',
+                [before.lat, before.lng, siteId]);
+        }
+    });
+
+    it('reports zip when the ZIP engine was asked for, without calling it a fault', async () => {
+        sent.length = 0;
+        await orders(4);
+        const res = await split('&clustering=zip');
+        expect(res.body.engine).toBe('zip');
+        const said = res.body.notes.join(' ');
+        expect(said).toMatch(/turned off for this request/);
+        /* Not dressed up as a problem: somebody asked for this one. */
+        expect(said).not.toMatch(/no map point|did not answer|not configured/);
+    });
+
+    it('reports zip when Google refused, which the catch arm already explained', async () => {
+        sent.length = 0;
+        solve = () => { throw new Error('Google is down'); };
+        try {
+            await orders(4);
+            const res = await split();
+            expect(res.body.engine).toBe('zip');
+            expect(res.body.notes.join(' ')).toMatch(/instead of by driving distance/);
+        } finally {
+            solve = evenSolve;
+        }
+    });
+});

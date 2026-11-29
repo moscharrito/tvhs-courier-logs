@@ -1587,6 +1587,34 @@ export function createRunsRouter(
         const points = await zipPointMap(client, project.id, serviceDate);
         let balance = balanceAcross(standard, settings, points);
         let engine: 'zip' | 'road' = 'zip';
+        /* ── THE SILENT SKIP, WHICH WAS THE WORST OF THE THREE.
+         *
+         * 29 November 2026. Routing was configured, a dispatcher pressed
+         * Cluster, and /health still read "nothing routed yet" -- because
+         * the condition below is an `if` with no `else`, so the two ways
+         * of not running it produced a ZIP split and no explanation
+         * anywhere. The catch arm has said why since it was written; the
+         * arms that never reach it had nothing.
+         *
+         * Both are ordinary states, not faults: a pharmacy whose address
+         * has not been looked up yet, and a server with no Google
+         * credentials. Neither is a reason to fail, and both are a reason
+         * to say so -- otherwise the button looks like it worked. */
+        if (q['clustering'] === 'zip') {
+            balance.notes.unshift(
+                'Split by ZIP because driving-distance clustering was turned off for this request.',
+            );
+        } else if (!optimizer.available) {
+            balance.notes.unshift(
+                `Split by ZIP, not by driving distance. ${optimizer.reason ?? 'Routing is not configured.'}`,
+            );
+        } else if (origin === null) {
+            balance.notes.unshift(
+                `Split by ZIP, not by driving distance: ${site.name} has no map point, and every `
+                + 'distance here is measured from the pharmacy the list was collected at. '
+                + 'Look the pharmacy up and the same list splits by road.',
+            );
+        }
         if (q['clustering'] !== 'zip' && optimizer.available && origin !== null) {
             try {
                 balance = await balanceByRoad(
@@ -1746,6 +1774,20 @@ export function createRunsRouter(
             })),
             /** Held back on purpose. See the note in the handler. */
             urgent: urgent.map((o) => o.id),
+            /**
+             * WHICH ENGINE PRODUCED THIS SPLIT: 'road' is Google, seeing
+             * every doorstep; 'zip' groups by postcode and places the
+             * groups by distance between ZIP centres.
+             *
+             * COMPUTED SINCE THE ROAD ENGINE SHIPPED AND NOT SENT UNTIL
+             * NOW, which is most of why 29 November went the way it did.
+             * The handler's own comment says a split should come "with a
+             * sentence saying which engine produced it, because two
+             * differently-arrived-at answers that look identical on screen
+             * are worse than one" -- and then the value stayed in a local
+             * variable and the screen showed neither.
+             */
+            engine,
             notes,
         });
     }));

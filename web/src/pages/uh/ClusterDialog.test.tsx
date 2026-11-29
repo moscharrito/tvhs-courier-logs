@@ -24,8 +24,8 @@ function stub(roster: Record<string, unknown>) {
     return mockFetch({
         'GET /api/projects/uh/uh/runs/split*': (url: string) => (
             url.includes('couriers=')
-                ? { serviceDate: DAY, site, rounds: [], urgent: [], notes: [] }
-                : { serviceDate: DAY, site, rounds: [], urgent: [], notes: [], ...roster }
+                ? { serviceDate: DAY, site, rounds: [], urgent: [], notes: [], engine: 'road' }
+                : { serviceDate: DAY, site, rounds: [], urgent: [], notes: [], engine: 'road', ...roster }
         ),
     });
 }
@@ -177,16 +177,86 @@ describe('the order each round is driven in', () => {
         ...over,
     });
 
+    /* ── WHICH ENGINE ANSWERED, WHICH THIS SCREEN DID NOT SAY
+     *
+     * 29 November 2026. Routing was configured, Cluster was pressed, and
+     * /health still read "nothing routed yet": the ZIP engine had answered
+     * because the pharmacy had no map point. Three things had to be wrong
+     * at once for that to be invisible -- the server added no note on that
+     * branch, it never sent `engine` at all, and this dialog draws no
+     * notes by design. The dispatcher saw rounds and had every reason to
+     * believe they were driving-distance rounds.
+     *
+     * The no-notes decision below is still right: everything it refuses to
+     * draw restates a column. This does not. Two splits arrived at
+     * completely differently look identical in that table.
+     */
+    const clusteredBy = (engine: string, notes: string[] = []) => mockFetch({
+        'GET /api/projects/uh/uh/runs/split*': (url: string) => (
+            url.includes('couriers=')
+                ? { serviceDate: DAY, site, rounds: [round()], urgent: [], notes, engine }
+                : {
+                    serviceDate: DAY, site, rounds: [], urgent: [], notes: [], engine,
+                    drivers: [driver('ana', 'Ana Driver'), driver('ben', 'Ben Driver')],
+                    unmapped: false, restingHere: 0,
+                }
+        ),
+    });
+
+    /* Uses the clusterNow defined further down with the other cluster
+       tests: one way of pressing the button, so a change to the dialog's
+       wiring does not have to be made twice. */
+    const clusteredAndShown = async () => {
+        await clusterNow();
+        await screen.findByRole('heading', { name: /round/ });
+    };
+
+    it('says when the split came from driving distance', async () => {
+        clusteredBy('road');
+        await clusteredAndShown();
+        expect(screen.getByText('Split by driving distance.')).toBeInTheDocument();
+        expect(screen.queryByText(/not by driving distance/)).toBeNull();
+    });
+
+    it('says when it did not, and gives the server\'s reason', async () => {
+        /* The reason matters more than the fact. "Split by ZIP" tells a
+           dispatcher nothing they can act on; "the pharmacy has no map
+           point" is a thing somebody can go and fix in a minute. */
+        clusteredBy('zip', [
+            'Split by ZIP, not by driving distance: Wheatley has no map point, and every distance '
+            + 'here is measured from the pharmacy the list was collected at. '
+            + 'Look the pharmacy up and the same list splits by road.',
+        ]);
+        await clusteredAndShown();
+        const said = screen.getByText(/not by driving distance/).closest('.izy-alert');
+        expect(said).toHaveTextContent('has no map point');
+        expect(said).toHaveTextContent('Look the pharmacy up');
+        /* Not repeated: the bold lead already says it once. */
+        expect(said?.textContent?.match(/not by driving distance/g)).toHaveLength(1);
+    });
+
+    it('still says something when the server sent no reason at all', async () => {
+        /* The fallback has to stand on its own: `notes` is a free-text
+           array and nothing guarantees a sentence that starts the way the
+           parser expects. Silence here would put us back where 29 November
+           started. */
+        clusteredBy('zip', ['Rounds run from 8 to 19 stops.']);
+        await clusteredAndShown();
+        expect(screen.getByText(/not by driving distance/)).toBeInTheDocument();
+        expect(screen.getByText(/grouped by postcode rather than by road/)).toBeInTheDocument();
+    });
+
     const clusterInto = (rounds: unknown[]) => mockFetch({
         'GET /api/projects/uh/uh/runs/split*': (url: string) => (
             url.includes('couriers=')
-                ? { serviceDate: DAY, site, rounds, urgent: [], notes: [] }
+                ? { serviceDate: DAY, site, rounds, urgent: [], notes: [], engine: 'road' }
                 : {
                     serviceDate: DAY,
                     site,
                     rounds: [],
                     urgent: [],
                     notes: [],
+                    engine: 'road',
                     drivers: [driver('ana', 'Ana Driver'), driver('ben', 'Ben Driver')],
                     unmapped: false,
                     restingHere: 0,
@@ -261,7 +331,7 @@ describe('the spreadsheet each driver gets', () => {
     const ready = (runs: Array<{ id: number; courierUsername: string }>) => mockFetch({
         'GET /api/projects/uh/uh/runs/split*': (url: string) => (
             url.includes('couriers=')
-                ? { serviceDate: DAY, site, rounds: [round()], urgent: [], notes: [] }
+                ? { serviceDate: DAY, site, rounds: [round()], urgent: [], notes: [], engine: 'road' }
                 : {
                     serviceDate: DAY,
                     site,
@@ -465,7 +535,7 @@ describe('the picture each driver can be sent', () => {
     const ready = (over: Record<string, unknown> = {}) => mockFetch({
         'GET /api/projects/uh/uh/runs/split*': (url: string) => (
             url.includes('couriers=')
-                ? { serviceDate: DAY, site, rounds: [round()], urgent: [], notes: [] }
+                ? { serviceDate: DAY, site, rounds: [round()], urgent: [], notes: [], engine: 'road' }
                 : {
                     serviceDate: DAY,
                     site,
@@ -564,7 +634,7 @@ describe('the picture each driver can be sent', () => {
         mockFetch({
             'GET /api/projects/uh/uh/runs/split*': (url: string) => (
                 url.includes('couriers=')
-                    ? { serviceDate: DAY, site, rounds: [round()], urgent: [], notes: [] }
+                    ? { serviceDate: DAY, site, rounds: [round()], urgent: [], notes: [], engine: 'road' }
                     : {
                         serviceDate: DAY,
                         site,

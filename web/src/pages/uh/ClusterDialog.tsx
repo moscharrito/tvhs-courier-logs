@@ -73,6 +73,9 @@ interface Split {
     rounds: Round[];
     urgent: number[];
     notes: string[];
+    /** Which engine produced this split: 'road' is Google seeing every
+     *  doorstep, 'zip' groups by postcode. Drawn, unlike `notes`. */
+    engine: 'zip' | 'road';
 }
 
 export function ClusterDialog({ projectCode, site, serviceDate, onClose, onDone }: {
@@ -357,6 +360,37 @@ export function ClusterDialog({ projectCode, site, serviceDate, onClose, onDone 
                         {split !== null && (
                             <div className="izy-cluster-out">
                                 <h3>{split.rounds.length} {split.rounds.length === 1 ? 'round' : 'rounds'}</h3>
+
+                                {/* ── ONE LINE, AND IT IS THE EXCEPTION THE NOTE
+                                    BELOW EARNED RATHER THAN A HOLE IN IT.
+
+                                    Everything that comment refuses to draw is a
+                                    sentence restating a column of the table. This
+                                    is not in the table and cannot be read off it:
+                                    two splits arrived at completely differently
+                                    look identical here, which is the server's own
+                                    stated reason for tracking which engine ran.
+
+                                    29 November 2026 is what it costs to leave out.
+                                    Routing was configured, Cluster was pressed, the
+                                    ZIP engine answered because the pharmacy had no
+                                    map point, and there was no way to tell from this
+                                    screen -- the dispatcher saw rounds and believed
+                                    they were driving-distance rounds. The reason was
+                                    known on the server the whole time.
+
+                                    Still one line. The moment it becomes four it is
+                                    the wall again. */}
+                                {split.engine === 'road' ? (
+                                    <p className="izy-muted">Split by driving distance.</p>
+                                ) : (
+                                    <div className="izy-alert warn" role="status">
+                                        <b>Split by ZIP, not by driving distance.</b>{' '}
+                                        {split.notes.find((n) => n.startsWith('Split by ZIP'))
+                                            ?.replace(/^Split by ZIP[^.:]*[.:]\s*/, '')
+                                            ?? 'Rounds are grouped by postcode rather than by road.'}
+                                    </div>
+                                )}
 
                                 {/* ── THE NOTES ARE NOT DRAWN, AND THAT IS THE POINT
                                     (21 November)
