@@ -69,17 +69,32 @@ export interface SitePoint { lat: number; lng: number }
  * The fewest stops worth sending a driver out for, when nothing says
  * otherwise.
  *
- * TEN, AND THE NUMBER IS A JUDGEMENT RATHER THAN A MEASUREMENT. On the
- * 168-delivery day this was asked for, the even share across nine ticked
- * drivers was 18.7 and the two thin rounds were 9 and 6. Ten sits below
- * half the even share of any realistic wave, so it folds a genuine tail
- * without touching a day that is simply small -- a twelve-delivery morning
- * across two drivers still gets its two rounds.
+ * SIX, LOWERED FROM TEN ON 29 NOVEMBER 2026 BECAUSE TEN WAS MEASURED AND
+ * FOUND TOO BLUNT.
+ *
+ * Ten was a judgement: on the 168-delivery day this was built for, the
+ * even share across nine ticked drivers was 18.7 and the thin rounds were
+ * 9 and 6, so ten looked like it would clip a tail and nothing else.
+ *
+ * It clipped far more than a tail. Nine drivers became six, and because
+ * the cap scales with the seat count -- ceil(stops / drivers * 1.25) -- the
+ * rounds that remained grew with it. The longest came back at 35 stops and
+ * SEVEN HOURS THIRTY-FIVE MINUTES against a measured thirteen minutes a
+ * stop, which is past a shift before anything goes wrong. Removing a
+ * six-stop round had created a seven-and-a-half-hour one.
+ *
+ * Six removes only what nobody would send a driver out for while leaving
+ * the seat count close to what the dispatcher ticked, which is what keeps
+ * the cap -- and therefore the longest day -- down.
+ *
+ * THE NUMBER TO WATCH WHEN CHANGING THIS IS THE HOURS COLUMN, not the
+ * round count. The floor's whole purpose is finishing on time, and the
+ * dialog now says in hours what each round costs.
  *
  * Override per request with ?minStopsPerRun=, and 0 turns it off, which is
  * how you compare a day both ways.
  */
-export const DEFAULT_MIN_STOPS_PER_RUN = 10;
+export const DEFAULT_MIN_STOPS_PER_RUN = 6;
 
 /**
  * How many times the split may be asked again with fewer drivers.
