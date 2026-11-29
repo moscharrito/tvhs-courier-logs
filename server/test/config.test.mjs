@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import path from 'node:path';
-import { loadConfig, describeConfig, ConfigError } from '../src/config.ts';
+import { loadConfig, describeConfig, describeKeyShape, ConfigError } from '../src/config.ts';
 
 const SERVER_DIR = path.resolve(import.meta.dirname, '..');
 
@@ -184,5 +184,85 @@ describe('describeConfig', () => {
         expect(text).not.toMatch(/tok-/);
         expect(text).toMatch(/Turso \(remote\)/);
         expect(text).toMatch(/S3 izy-pod \(us-east-2\)/);
+    });
+});
+
+/* ───────────────── WHAT IS IN THAT VARIABLE, WHEN IT IS NOT A KEY
+ *
+ * Two dead ends in a row got us here, and the shape of the mistake is the
+ * same one twice. `routing: off` covered four situations and named none of
+ * them. Replacing it with "is not a PEM private key" was better and still
+ * not actionable: the value was set twice from a dashboard this process
+ * cannot read, and both times production answered with that same sentence.
+ *
+ * A status nobody can act on is not a status. See Config['routing'].off and
+ * the note on describeKeyShape itself.
+ */
+describe('describing a private key that is not one, without quoting it', () => {
+    it('spots the whole service-account JSON', () => {
+        const json = JSON.stringify({ type: 'service_account', private_key: 'secret-material' });
+        const said = describeKeyShape(json);
+        expect(said).toContain('whole service-account JSON');
+        expect(said).toContain('private_key');
+        /* AND NOT THE KEY INSIDE IT. The JSON branch is the one where the
+           real key is actually present in the input, so it is the branch
+           where echoing the input would publish it. */
+        expect(said).not.toContain('secret-material');
+    });
+
+    it('spots a key id pasted instead of a key, which is the likely one', () => {
+        /* THE TWO FIELDS ARE ADJACENT IN THAT FILE and the id looks
+           plausibly like a key: 40 hex characters. This is a made-up one. */
+        const said = describeKeyShape('a1b2c3d4e5f60718293a4b5c6d7e8f9012345678');
+        expect(said).toContain('private_key_id');
+        expect(said).toContain('40 hex characters');
+    });
+
+    it('says so when there is no BEGIN line, and counts rather than quotes', () => {
+        /* INVENTED, NOT A PREFIX OFF A REAL KEY. The first draft used the
+           opening characters of a genuine PKCS#8 key, on the reasoning that
+           they are structural and identical for every 2048-bit key. That
+           reasoning is correct and was still the wrong call: this is a
+           PUBLIC repository, the fragment came from a real service
+           account's key, and "the first forty characters are fixed anyway"
+           is a judgement nobody reviewing this file should have to re-make. */
+        const body = 'bm90LWEtcmVhbC1rZXktanVzdC1iYXNlNjQtc2hhcGVkLXRleHQ';
+        const said = describeKeyShape(body);
+        expect(said).toContain('no BEGIN line');
+        expect(said).toContain(`${body.length} characters`);
+        /* The base64 IS the key. A count is a property of RSA; a fragment
+           is key material, and the obvious "helpful" edit is to show the
+           first few characters so somebody can recognise it. */
+        expect(said).not.toContain('bm90LWEt');
+    });
+
+    it('tells a public half or a certificate from a private key', () => {
+        const said = describeKeyShape('-----BEGIN PUBLIC KEY-----\nAAAA\n-----END PUBLIC KEY-----');
+        expect(said).toContain('BEGIN line');
+        expect(said).toContain('PRIVATE KEY');
+        expect(said).not.toContain('AAAA');
+    });
+
+    it('says empty rather than "0 characters with no BEGIN line"', () => {
+        /* Reachable only through a caller that checked truthiness first, so
+           it should not happen -- which is exactly why it should read as a
+           sentence rather than as a measurement of nothing. */
+        expect(describeKeyShape('   ')).toBe('it is empty');
+    });
+
+    it('carries no fragment of any input, whatever the input', () => {
+        /* THE PROPERTY, ASSERTED OVER ALL THE BRANCHES AT ONCE rather than
+           one at a time, because the risk is a branch added later. /health
+           is unauthenticated: this string reaches anybody who asks. */
+        const inputs = [
+            '{"private_key":"ZZZQQQ"}',
+            'deadbeefdeadbeefdeadbeefdeadbeef0123',
+            'ZZZQQQnotbase64atall',
+            '-----BEGIN CERTIFICATE-----ZZZQQQ-----END CERTIFICATE-----',
+        ];
+        for (const input of inputs) {
+            expect(describeKeyShape(input), input).not.toContain('ZZZQQQ');
+            expect(describeKeyShape(input), input).not.toContain('deadbeef');
+        }
     });
 });

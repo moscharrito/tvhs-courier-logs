@@ -240,6 +240,45 @@ export class ConfigError extends Error {
 
 const SERVER_DIR = path.resolve(__dirname, '..');
 
+/**
+ * What a rejected private key LOOKS like, in words, carrying none of it.
+ *
+ * ─────────────────────────────────────────────────────────────────────────
+ * BECAUSE "is not a PEM private key" WAS THE SECOND DEAD END IN A ROW.
+ *
+ * The first was `routing: off`, which covered four situations and named
+ * none; that is written up on Config['routing'].off. Replacing it said the
+ * key was not a PEM, which is better and still not actionable: it was set
+ * twice, from a dashboard this process cannot read, and both times the
+ * answer was the same sentence. Somebody has to be told what is THERE.
+ *
+ * SHAPE, NEVER CONTENT. Every branch below reports a category and at most a
+ * character count, and the test next to it asserts that no fragment of the
+ * input comes back out. A PEM's length is a property of RSA and gives away
+ * nothing; its base64 is the key itself.
+ *
+ * The two guesses it exists to settle, in the order they are likely:
+ * `private_key_id` copied instead of `private_key` -- they are adjacent in
+ * the service account JSON and the id looks plausibly like a key -- and the
+ * key pasted without its BEGIN and END lines.
+ */
+export function describeKeyShape(raw: string): string {
+    const v = raw.trim();
+    if (v === '') return 'it is empty';
+    if (v.startsWith('{')) {
+        return 'it is the whole service-account JSON; the value is only its "private_key" field';
+    }
+    if (/^[0-9a-f]{20,}$/i.test(v)) {
+        return `it is ${v.length} hex characters, which is the "private_key_id" field rather than the key`;
+    }
+    if (!v.includes('BEGIN')) {
+        return `it is ${v.length} characters with no BEGIN line at all`;
+    }
+    /* Has BEGIN, so it is PEM-shaped, but not a private key: the commonest
+       is the certificate or the public half, pasted from the wrong file. */
+    return `it has a BEGIN line but does not say PRIVATE KEY (${v.length} characters)`;
+}
+
 const optionalString = z.string().trim().min(1).optional();
 const boolish = z
     .string()
@@ -678,9 +717,11 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
            newlines passes through unchanged. */
         const pem = (e.GOOGLE_ROUTE_OPTIMIZATION_PRIVATE_KEY as string).replace(/\\n/g, '\n');
         if (!pem.includes('BEGIN') || !pem.includes('PRIVATE KEY')) {
-            routingOff = 'GOOGLE_ROUTE_OPTIMIZATION_PRIVATE_KEY is not a PEM private key';
+            const shape = describeKeyShape(pem);
+            routingOff = `GOOGLE_ROUTE_OPTIMIZATION_PRIVATE_KEY is not a PEM private key: ${shape}`;
             warnings.push(
                 'GOOGLE_ROUTE_OPTIMIZATION_PRIVATE_KEY does not look like a PEM private key, so routing is OFF. '
+                + `What is set: ${shape}. `
                 + 'It is the "private_key" field of the service account JSON, including the BEGIN and END lines.',
             );
         } else {
