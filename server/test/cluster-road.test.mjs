@@ -15,7 +15,7 @@
  */
 
 import { describe, it, expect } from 'vitest';
-import { clusterByRoad, RoadClusterError } from '../src/modules/uh/cluster-road';
+import { clusterByRoad, balanceByRoad, RoadClusterError } from '../src/modules/uh/cluster-road';
 import { unavailableOptimizer } from '../src/core/routing/google-route-optimization';
 
 const SETTINGS = {
@@ -219,5 +219,114 @@ describe('when it cannot run at all', () => {
         expect(out.runs).toHaveLength(0);
         expect(out.notes).toEqual(['Nothing to route yet.']);
         expect(o.bodies).toHaveLength(0);
+    });
+});
+
+/* ───────────────── THE STOP THE SOLVER CANNOT SEE
+ *
+ * Until 29 November 2026 one of these refused the whole list: balanceByRoad
+ * threw, the endpoint caught it, and every delivery that day was split by
+ * postcode instead. The reasoning was sound as far as it went -- a solver
+ * cannot place a stop it has no point for, and quietly omitting one would
+ * create the runs and strand that patient in the pool looking un-clustered.
+ *
+ * What it missed is the arithmetic. Addresses are looked up per day and
+ * some always fail: a flat number, a new build, a typo at the counter. On a
+ * 241-row list "refuse on one" is a feature that works on test data and
+ * almost never on a real morning, with one bad address buying a worse split
+ * for the other two hundred and forty.
+ */
+describe('a delivery with no map point', () => {
+    const DEPOT = { lat: 29.5079, lng: -98.5756 };
+    const roadDeps = (o) => ({ optimizer: o.optimizer, depot: DEPOT, nowMs: Date.parse('2026-11-30T18:00:00Z') });
+    const carried = (out) => out.rounds.flatMap((r) => r.run.orderIds).sort((a, b) => a - b);
+
+    it('is carried, while everything with a point is still routed', async () => {
+        const o = optimizerOf();
+        const placed = Array.from({ length: 4 }, () => order({ zip: '78207' }));
+        const blind = order({ zip: '78207', lat: null, lng: null });
+        const out = await balanceByRoad([...placed, blind], { drivers: 2, maxSpreadMiles: 10 }, roadDeps(o));
+
+        expect(carried(out)).toEqual([...placed, blind].map((x) => x.id).sort((a, b) => a - b));
+        /* Only the four went to Google: a request is nothing but coordinates. */
+        expect(o.bodies).toHaveLength(1);
+        expect(o.bodies[0].model.shipments).toHaveLength(4);
+        expect(out.notes.join(' ')).toMatch(/no map point/);
+    });
+
+    it('joins a round already going to its postcode, not just any round', async () => {
+        /* The only thing known about this stop is its ZIP, so the best
+           available answer is the driver who is passing anyway. */
+        /* ── THE TWO RULES HAVE TO DISAGREE OR THIS PROVES NOTHING.
+           Two stops in 78207 and FOUR in 78250, so the round going to the
+           blind stop's postcode is the BIGGER one. "Join the round already
+           going there" puts it with the four; "join the lightest round",
+           which is the tie-break when no round matches, puts it with the
+           two. The first draft had these the other way round and both
+           rules gave the same answer. */
+        const near = Array.from({ length: 2 }, () => order({ zip: '78207' }));
+        const far = Array.from({ length: 4 }, () => order({ zip: '78250', lat: 29.55, lng: -98.70 }));
+        const blind = order({ zip: '78250', lat: null, lng: null });
+
+        const o2 = optimizerOf((body) => {
+            const { shipments, vehicles } = body.model;
+            const farIds = new Set(far.map((x) => String(x.id)));
+            const pick = (want) => shipments
+                .map((sh, i) => ({ sh, i }))
+                .filter(({ sh }) => farIds.has(String(sh.label).split('/').pop()) === want);
+            const make = (list, vi) => {
+                const route = { vehicleLabel: vehicles[vi].label };
+                if (vi !== 0) route.vehicleIndex = vi;
+                if (list.length > 0) {
+                    route.visits = list.map(({ sh, i }) => {
+                        const v = { shipmentLabel: sh.label };
+                        if (i !== 0) v.shipmentIndex = i;
+                        return v;
+                    });
+                    route.transitions = list.map(() => ({ travelDuration: '300s', travelDistanceMeters: 1609.344 }));
+                    route.metrics = { travelDuration: '600s', travelDistanceMeters: 3218.688 };
+                }
+                return route;
+            };
+            return { routes: [make(pick(false), 0), make(pick(true), 1)] };
+        });
+
+        const out = await balanceByRoad(
+            [...near, ...far, blind], { drivers: 2, maxSpreadMiles: 10 }, roadDeps(o2),
+        );
+        const mine = out.rounds.find((r) => r.run.orderIds.includes(blind.id));
+        expect(mine, 'the blind stop is on no round at all').toBeTruthy();
+        for (const id of far.map((x) => x.id)) {
+            expect(mine.run.orderIds, 'placed away from the round already visiting 78250').toContain(id);
+        }
+        /* And say out loud that this was the heavier round, so a later
+           change to the tie-break cannot quietly make this pass again. */
+        const other = out.rounds.find((r) => r !== mine);
+        expect(other.run.orderIds.length, 'the postcode round must be the heavier one')
+            .toBeLessThan(mine.run.orderIds.length);
+    });
+
+    it('reports no width for a round carrying one, rather than a width that looks real', async () => {
+        /* The same rule as spreadOf in cluster.ts: a stop nobody can
+           measure could be anywhere, so a number computed around it would
+           read as a real one and keep the Wide pill off. */
+        const o = optimizerOf();
+        const placed = Array.from({ length: 3 }, () => order({ zip: '78207' }));
+        const blind = order({ zip: '78207', lat: null, lng: null });
+        const out = await balanceByRoad([...placed, blind], { drivers: 1, maxSpreadMiles: 10 }, roadDeps(o));
+        const mine = out.rounds.find((r) => r.run.orderIds.includes(blind.id));
+        expect(mine.spreadMiles).toBeNull();
+        expect(mine.stretched).toBe(false);
+    });
+
+    it('refuses only when NOT ONE of them has a point', async () => {
+        /* The line between the two behaviours. With nothing placed there is
+           no road answer to attach the rest to, so the caller falls back to
+           the engine that can carry a stop with no point. */
+        const o = optimizerOf();
+        const blind = Array.from({ length: 3 }, () => order({ lat: null, lng: null }));
+        await expect(balanceByRoad(blind, { drivers: 2, maxSpreadMiles: 10 }, roadDeps(o)))
+            .rejects.toBeInstanceOf(RoadClusterError);
+        expect(o.bodies, 'nothing to ask about').toHaveLength(0);
     });
 });

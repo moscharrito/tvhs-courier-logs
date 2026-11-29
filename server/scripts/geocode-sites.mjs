@@ -151,6 +151,38 @@ async function main() {
     }
     say('');
 
+    /* ── AND THE OTHER END OF EVERY DISTANCE.
+     *
+     * 29 November 2026. Cluster fell back to the ZIP engine, this script
+     * was run to find out why, and it answered "9 of 9, provider
+     * available" -- which was true, complete as far as it went, and the
+     * wrong half of the question. A road split needs a point at BOTH ends:
+     * the pharmacy it leaves from and every doorstep it visits. One
+     * missing doorstep refuses the whole list.
+     *
+     * The endpoint has returned `patientAddresses` all along, saying
+     * whether delivery addresses may be looked up at all and how many
+     * have been. This printed the pharmacies and dropped it, so the run
+     * that was meant to settle the question could not. */
+    const patients = before.body.patientAddresses ?? {};
+    say('  DELIVERY ADDRESSES');
+    if (patients.lookedUp) {
+        say(`    Allowed, and ${Number(patients.located ?? 0)} orders have a point.`);
+        say('    Look up a day of them from the Sites screen, or');
+        say(`    POST /api/projects/${project}/uh/geocode/orders?serviceDate=YYYY-MM-DD`);
+    } else {
+        say('    NOT LOOKED UP. Deliveries will have no coordinates, so clustering');
+        say('    by driving distance refuses the list and falls back to the ZIP');
+        say('    split -- one doorstep without a point is enough to do it.');
+        if (patients.why) say(`    ${String(patients.why)}`);
+        say('');
+        say('    GEO_BAA_COVERS_PATIENT_ADDRESSES turns it on, and ONLY against a');
+        say('    countersigned agreement naming the provider above. The server');
+        say('    refuses to boot if it is set while Google is the only geocoder,');
+        say('    so check that line says aws-location first.');
+    }
+    say('');
+
     if (missing.length === 0) {
         say('  Nothing to do: every active pharmacy is already located.');
         say('  Next:  npm run measure:zones -w server -- --effective-from 2026-11-01');

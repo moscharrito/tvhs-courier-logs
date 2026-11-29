@@ -192,19 +192,64 @@ describe('when the solver cannot be used', () => {
         }
     });
 
-    it('falls back when one delivery has no map point, rather than leaving it out', async () => {
-        /* THE FAILURE THAT WOULD HAVE BEEN INVISIBLE. A solver cannot place
-           a stop it has no point for; a split that quietly omitted it would
-           be applied, the runs created, and that patient left in the pool
-           looking like nobody had clustered yet. */
+    it('still routes the rest when one delivery has no map point', async () => {
+        /* ── ONE BAD ADDRESS USED TO COST THE WHOLE LIST.
+         *
+         * This test asserted the opposite until 29 November 2026: any stop
+         * without coordinates threw, and the endpoint fell back to the ZIP
+         * engine for everybody. The reasoning was sound as far as it went
+         * -- a solver cannot place a stop it cannot see, and quietly
+         * omitting it would strand that patient in the pool looking
+         * un-clustered.
+         *
+         * What it missed is the arithmetic. Addresses are looked up per day
+         * and some always fail: a flat number, a new build, a typo at the
+         * counter. On a 241-row list, "refuse on one" is a feature that
+         * works on test data and almost never on a real morning -- one bad
+         * address buying a worse split for the other two hundred and forty.
+         *
+         * So the engine stays on the road and the blind stop is placed
+         * after, by postcode, which is all that is known about it. Nothing
+         * is dropped, which was the original point and still holds. */
         sent.length = 0;
         const good = await orders(3);
         const blind = await orders(1, { withPoints: false });
         const res = await split();
         expect(res.status, res.text).toBe(200);
+
+        /* THE ROAD ENGINE RAN. That is the change. */
+        expect(res.body.engine).toBe('road');
+        expect(sent.length, 'the three with points were sent to Google').toBeGreaterThan(0);
+        /* And only those three: a stop with no coordinates cannot be in a
+           request that is nothing but coordinates. */
+        expect(sent[0].model.shipments).toHaveLength(good.length);
+
+        /* NOTHING IS DROPPED, which is what the old test was protecting. */
         const carried = res.body.rounds.flatMap((r) => r.orderIds).sort((a, b) => a - b);
         expect(carried).toEqual([...good, ...blind].sort((a, b) => a - b));
-        expect(res.body.notes.join(' ')).toMatch(/no map point/);
+
+        /* AND IT IS SAID OUT LOUD. A round carrying one of these is not the
+           round the solver designed, and the fix -- look the address up --
+           belongs in the sentence. */
+        const said = res.body.notes.join(' ');
+        expect(said).toMatch(/no map point/);
+        expect(said).toMatch(/Look the address(es)? up/);
+        expect(said).not.toMatch(/instead of by driving distance/);
+    });
+
+    it('falls back only when NOT ONE of them has a point', async () => {
+        /* The line between the two behaviours. With nothing placed there is
+           no road answer to attach the rest to, so the ZIP engine -- which
+           can carry a stop with no point -- takes the whole list. */
+        sent.length = 0;
+        const ids = await orders(3, { withPoints: false });
+        const res = await split();
+        expect(res.status, res.text).toBe(200);
+        expect(res.body.engine).toBe('zip');
+        expect(sent, 'nothing to ask about').toHaveLength(0);
+        const carried = res.body.rounds.flatMap((r) => r.orderIds).sort((a, b) => a - b);
+        expect(carried).toEqual(ids.sort((a, b) => a - b));
+        expect(res.body.notes.join(' ')).toMatch(/instead of by driving distance/);
     });
 
     it('uses the ZIP engine when asked to, so the two can be compared', async () => {

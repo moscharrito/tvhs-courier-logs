@@ -298,16 +298,38 @@ export async function balanceByRoad(
     const notes: string[] = [];
     const placed = orders.filter(hasPoint);
     const blind = orders.filter((o) => !hasPoint(o));
-    if (blind.length > 0) {
-        /* REFUSED RATHER THAN SPLIT AROUND. A split that silently left some
-           of the list out would be applied, the runs would be created, and
-           the missing stops would sit in the pool looking like nobody had
-           clustered yet. The endpoint falls back to the ZIP engine, which
-           can carry a stop with no point, and says so. */
+
+    /* ── A STOP WITH NO POINT NO LONGER COSTS THE WHOLE LIST.
+     *
+     * IT USED TO. Any order without coordinates threw, the endpoint caught
+     * it and fell back to the ZIP engine, and the reasoning was sound as
+     * far as it went: a solver cannot place a stop it cannot see, and a
+     * split that quietly left one out would be applied, the runs created,
+     * and that patient stranded in the pool looking un-clustered.
+     *
+     * WHAT THAT REASONING MISSED IS THE ARITHMETIC. Addresses are looked
+     * up per day and some always fail -- a flat number, a new build, a
+     * typo at the counter. On a 241-row list the chance of all 241
+     * resolving is small, so "refuse on one" means a feature that works
+     * on test data and almost never in a real morning. One bad address
+     * was buying a worse split for the other two hundred and forty.
+     *
+     * SO THE LIST IS SPLIT BY ROAD AND THE BLIND STOPS ARE PLACED AFTER,
+     * each onto a round already visiting its ZIP, or the lightest round
+     * when none is. That is exactly what the ZIP engine would have done
+     * with it and no worse -- a stop with no point has no better answer
+     * available -- while everything that CAN be routed still is.
+     *
+     * NOTHING IS DROPPED, which was the original point and still holds:
+     * every order is on a round, and the note says how many arrived this
+     * way so a dispatcher can look at them.
+     *
+     * The one case still refused is below: none of them has a point, so
+     * there is no road answer to attach anything to. */
+    if (placed.length === 0) {
         throw new RoadClusterError(
-            `${blind.length} of ${orders.length} deliveries have no map point, so the list cannot be split by `
-            + 'driving distance. Addresses are looked up automatically, so this is a bad address or a lookup '
-            + 'that is not answering.',
+            `None of the ${orders.length} deliveries has a map point, so there is nothing to split by `
+            + 'driving distance. Look the addresses up for this day and cluster again.',
             'cluster.missingPoints',
         );
     }
@@ -349,17 +371,60 @@ export async function balanceByRoad(
     }
 
     const byId = new Map(placed.map((o) => [String(o.id), o]));
-    const rounds: BalancedRound[] = solved.routes
+    /* The routed membership of each round, before the blind stops join it.
+       Kept as lists rather than finished rounds because runFromOrders reads
+       the ZIPs, the sites and the earliest deadline off the members, and
+       all three change when a stop is added. */
+    const lists: Array<Array<Clusterable & { lat: number; lng: number }>> = solved.routes
         .filter((r) => r.stops.length > 0)
-        .map((r) => {
-            const members = r.stops
-                .map((x) => byId.get(x.stopId))
-                .filter((o): o is Clusterable & { lat: number; lng: number } => o !== undefined);
-            const run = runFromOrders('standard', members);
+        .map((r) => r.stops
+            .map((x) => byId.get(x.stopId))
+            .filter((o): o is Clusterable & { lat: number; lng: number } => o !== undefined));
+
+    /* ── AND THE ONES THE SOLVER NEVER SAW.
+     *
+     * Onto a round that is already going to that postcode, because the
+     * driver is passing anyway and the ZIP is the only thing known about
+     * where this stop is. Failing that, the shortest round, which is the
+     * same tie-break balanceAcross uses.
+     *
+     * Longest-first so the hardest to place -- a ZIP nobody is visiting --
+     * is decided while the rounds are still uneven, rather than being left
+     * whatever is last. */
+    const unrouted: Clusterable[][] = lists.map(() => []);
+    const sizeOf = (i: number) => lists[i]!.length + unrouted[i]!.length;
+    for (const o of blind) {
+        let target = -1;
+        for (let i = 0; i < lists.length; i += 1) {
+            if (lists[i]!.some((m) => m.zip === o.zip) || unrouted[i]!.some((m) => m.zip === o.zip)) {
+                if (target === -1 || sizeOf(i) < sizeOf(target)) target = i;
+            }
+        }
+        if (target === -1) {
+            target = 0;
+            for (let i = 1; i < lists.length; i += 1) if (sizeOf(i) < sizeOf(target)) target = i;
+        }
+        unrouted[target]!.push(o);
+    }
+
+    const rounds: BalancedRound[] = lists
+        .map((members, i) => {
+            const extra = unrouted[i]!;
+            const run = runFromOrders('standard', [...members, ...extra]);
+            /* ── NULL WHEN A ROUND CARRIES A STOP NOBODY CAN MEASURE.
+             *
+             * The same rule as spreadOf in cluster.ts, and for the reason
+             * written there: a partial answer here reads as a real one. A
+             * width computed over only the routed stops would say a round
+             * is four miles wide while an unmeasurable stop on it could be
+             * anywhere, and the Wide pill would stay off. */
+            if (extra.length > 0) {
+                return { run, spreadMiles: null, stretched: false };
+            }
             let spreadMiles = 0;
-            for (let i = 0; i < members.length; i += 1) {
-                for (let j = i + 1; j < members.length; j += 1) {
-                    const d = haversineMiles(members[i]!, members[j]!);
+            for (let a = 0; a < members.length; a += 1) {
+                for (let b = a + 1; b < members.length; b += 1) {
+                    const d = haversineMiles(members[a]!, members[b]!);
                     if (d > spreadMiles) spreadMiles = d;
                 }
             }
@@ -375,6 +440,20 @@ export async function balanceByRoad(
         `Split by driving distance between the actual addresses: ${rounds.length} `
         + `${rounds.length === 1 ? 'round' : 'rounds'} of ${counts.join(', ')}.`,
     );
+    if (blind.length > 0) {
+        /* NAMED AS AN EXCEPTION, NOT BURIED. These stops were placed by
+           postcode while everything else was placed by road, so a round
+           carrying one is not the round the solver designed. Worth a
+           dispatcher's eye, and worth looking the addresses up before the
+           next wave. */
+        notes.push(
+            `${blind.length} of ${orders.length} ${blind.length === 1 ? 'delivery has' : 'deliveries have'} `
+            + 'no map point, so driving distance could not be used for '
+            + `${blind.length === 1 ? 'it' : 'them'}. ${blind.length === 1 ? 'It was' : 'They were'} added to a `
+            + `round already going to that postcode. Look the ${blind.length === 1 ? 'address' : 'addresses'} up `
+            + 'and cluster again to place them properly.',
+        );
+    }
     if (rounds.length < seats) {
         notes.push(
             `${seats - rounds.length} of the ${seats} drivers ticked have no stops, because the list does not `
