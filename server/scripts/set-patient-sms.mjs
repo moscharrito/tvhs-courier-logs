@@ -225,7 +225,13 @@ async function main() {
        number is the thing you do BEFORE unpausing -- returned here and
        wrote nothing, while printing a line that read like success.
        Found by running the sequence against a local server first. */
-    if (!settingPhone && current === !wanted) {
+    /* AND --stage FOR THE SAME REASON, which this missed. A wording
+       change on a PAUSED project returned here and wrote nothing while
+       printing a line that reads like success -- the identical fault the
+       dispatch number had, one flag along. Found by running it against a
+       paused project rather than by reading it: production happens to be
+       live, so every real run so far slipped past this guard. */
+    if (!settingPhone && !settingStage && current === !wanted) {
         say(`  Already ${wanted ? 'live' : 'paused'}. Nothing to do.`);
         return 0;
     }
@@ -304,7 +310,29 @@ async function main() {
         say();
     }
 
-    say(`  Would set: ${describe(!wanted)}`);
+    /* ── ONLY WHEN THE PAUSE IS ACTUALLY MOVING.
+     *
+     * This printed "Would set: PAUSED — nothing is queued and nothing is
+     * sent" above the confirmation prompt for a run that changed only the
+     * WORDING, because `wanted` is has('on') and a --stage run passes
+     * neither flag. An operator editing a template on a live project was
+     * asked to type yes under a sentence saying their patients were about
+     * to stop being texted. It did not pause -- the write below is skipped
+     * -- so the line was false as well as frightening.
+     *
+     * That is the same fault as the 8,905 count two commits ago: a
+     * confirmation prompt is the one place in this script that has to be
+     * exactly right, and it was describing a change it was not making. */
+    if (has('on') || has('off')) {
+        say(`  Would set: ${describe(!wanted)}`);
+    } else if (settingStage || settingPhone) {
+        const bits = [];
+        if (settingTemplate) bits.push(`the wording of ${stage}`);
+        if (settingSwitch) bits.push(`${stage} ${enabling ? 'ON' : 'off'}`);
+        if (settingPhone) bits.push('the dispatch number');
+        say(`  Would set: ${bits.join(', ')}.`);
+        say(`  Patient texts stay ${describe(current)}`);
+    }
     say();
     if (!isLocal) {
         const rl = readline.createInterface({ input: process.stdin, output: process.stdout });
