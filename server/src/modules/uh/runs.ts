@@ -41,7 +41,7 @@ import { proposeRuns, staffProposal, balanceAcross, DEFAULT_CLUSTER_SETTINGS, ty
 import {
     clusterByRoad, balanceByRoad, RoadClusterError, DEFAULT_MIN_STOPS_PER_RUN, type SitePoint,
 } from './cluster-road';
-import { cachedMinutesPerStop } from './eta';
+import { cachedMinutesPerStop, roundCost, roundMinutes } from './eta';
 import { coverList } from './roster';
 import { zipPointMap } from './zones';
 import { paidBandFor } from './driver-pay';
@@ -1675,13 +1675,31 @@ export function createRunsRouter(
          * so does this: a dispatcher reading "not known" is better served
          * than one reading a confident figure derived from nothing.
          *
-         * WHAT IT DOES NOT KNOW, said plainly because the column will be
-         * believed: it is stops x median, so it treats a tight round and a
-         * spread-out one alike. Nineteen stops across twenty-three miles
-         * of width read shorter than they drive; twenty-five inside one
-         * postcode read longer. Narrowing that needs a median per mile as
-         * well as per stop, which is a bigger measurement than this. */
-        const perStopMinutes = await cachedMinutesPerStop(client, project.id, new Date());
+         * ── AND IT LEARNED THE MILES ON 29 NOVEMBER 2026, SAME DAY.
+         *
+         * The first version was stops x median and nothing else, which is
+         * blind to how spread a round is. On a ten-driver split of the
+         * same 168 deliveries it read 2h 49m against a round of 13 stops
+         * covering 57.7 straight-line miles -- perhaps seventy by road,
+         * two and a half hours of driving before a doorstep. Wrong by
+         * half, and wrong on the one round where somebody misses a
+         * deadline.
+         *
+         * roundCost reads the same history as two numbers instead of one:
+         * what a stop costs with no distance in it (the median over legs
+         * under four tenths of a mile) and how fast the miles go (the
+         * median speed over legs above a mile and a half). A round is then
+         * its stops times the first plus its miles over the second. Both
+         * straight-line, like the round being measured, so the road's
+         * detours are already inside the speed rather than applied as a
+         * made-up factor.
+         *
+         * STOPS x MEDIAN IS STILL THE FALLBACK and the response says which
+         * was used. A new project has no legs to learn from, and a figure
+         * nobody can source is how the last version came to be believed. */
+        const now = new Date();
+        const cost = await roundCost(client, project.id, now);
+        const perStopMinutes = await cachedMinutesPerStop(client, project.id, now);
 
         /* Names onto rounds through the same function the board planner
            uses, so "whose pharmacy is this" is decided in one place. */
@@ -1819,12 +1837,16 @@ export function createRunsRouter(
                 ordering: ordered[i]!.ordering,
                 /** Straight-line miles for the whole round, nearest only. */
                 driveMiles: ordered[i]!.driveMiles,
-                /** Minutes the whole round is likely to take, from the
-                 *  project's own median stop time. Null when there is not
-                 *  enough history to measure one. */
-                estimatedMinutes: perStopMinutes === null
-                    ? null
-                    : Math.round(ordered[i]!.orderIds.length * perStopMinutes),
+                /** Minutes the whole round is likely to take: the stops
+                 *  at this project's measured service time plus its own
+                 *  miles at the measured speed, or stops x median where
+                 *  there is not enough history to separate the two. Null
+                 *  when there is neither. */
+                estimatedMinutes: cost !== null
+                    ? roundMinutes(cost, ordered[i]!.orderIds.length, ordered[i]!.driveMiles)
+                    : (perStopMinutes === null
+                        ? null
+                        : Math.round(ordered[i]!.orderIds.length * perStopMinutes)),
                 zips: r.run.zips,
                 siteIds: r.run.siteIds,
                 earliestDueAt: r.run.earliestDueAt,
@@ -1838,6 +1860,16 @@ export function createRunsRouter(
              *  screen can say what the estimate rests on rather than
              *  presenting it as arithmetic from nowhere. */
             minutesPerStop: perStopMinutes,
+            /** What the hours were actually built from. 'measured' counts
+             *  the round's own miles; 'per-stop' is the older stops x
+             *  median, used where there is too little history to separate
+             *  a doorstep from a drive; 'none' is no estimate at all. */
+            hoursBasis: cost !== null
+                ? 'measured' as const
+                : (perStopMinutes === null ? 'none' as const : 'per-stop' as const),
+            /** Only for the screen's explanation, never a promise. */
+            stopMinutes: cost?.serviceMinutes ?? null,
+            milesPerHour: cost === null ? null : Math.round(cost.milesPerHour * 10) / 10,
             /**
              * WHICH ENGINE PRODUCED THIS SPLIT: 'road' is Google, seeing
              * every doorstep; 'zip' groups by postcode and places the

@@ -191,7 +191,12 @@ describe('the order each round is driven in', () => {
      * draw restates a column. This does not. Two splits arrived at
      * completely differently look identical in that table.
      */
-    const clusteredBy = (engine: string, notes: string[] = [], over: Record<string, unknown> = {}) => mockFetch({
+    const clusteredBy = (
+        engine: string,
+        notes: string[] = [],
+        over: Record<string, unknown> = {},
+        top: Record<string, unknown> = {},
+    ) => mockFetch({
         'GET /api/projects/uh/uh/runs/split*': (url: string) => (
             url.includes('couriers=')
                 ? {
@@ -201,6 +206,7 @@ describe('the order each round is driven in', () => {
                     urgent: [],
                     notes,
                     engine,
+                    ...top,
                 }
                 : {
                     serviceDate: DAY, site, rounds: [], urgent: [], notes: [], engine,
@@ -232,6 +238,23 @@ describe('the order each round is driven in', () => {
         clusteredBy('road', [], { estimatedMinutes: 370 });
         await clusteredAndShown();
         expect(screen.getByText('6h 10m')).toBeInTheDocument();
+    });
+
+    it('warns when the hours cannot see the miles', async () => {
+        /* On the per-stop basis the column is stops x median, so a round
+           of long legs reads short -- which is the one direction an
+           estimate must not be wrong in. A dispatcher told that can plan
+           around it; one who is not, cannot. */
+        clusteredBy('road', [], { estimatedMinutes: 130 }, { hoursBasis: 'per-stop', minutesPerStop: 13 });
+        await clusteredAndShown();
+        expect(screen.getByText(/Hours are stops x 13 min/)).toBeInTheDocument();
+        expect(screen.getByText(/will read short/)).toBeInTheDocument();
+    });
+
+    it('says nothing of the kind once the miles are measured', async () => {
+        clusteredBy('road', [], { estimatedMinutes: 130 }, { hoursBasis: 'measured' });
+        await clusteredAndShown();
+        expect(screen.queryByText(/Hours are stops x/)).toBeNull();
     });
 
     it('says the hours are not known rather than showing a made-up figure', async () => {

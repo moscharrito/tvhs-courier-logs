@@ -39,6 +39,7 @@
  */
 
 import type { Client } from '@libsql/client';
+import { haversineMiles } from './sequencing';
 
 /** Below this many completed stops, the median is noise wearing a suit. */
 export const MIN_SAMPLES = 8;
@@ -126,6 +127,141 @@ export async function minutesPerStop(client: Client, projectId: number, now: Dat
     /* Nearest rank, like the turnaround report: an invented value between two
        real ones is not more accurate, only harder to explain. */
     return gaps[Math.ceil(0.5 * gaps.length) - 1] ?? null;
+}
+
+/* ─────────────────────────────────────────────────────────────────────────
+ * HOW LONG A WHOLE ROUND TAKES, WHICH IS NOT STOPS TIMES A MEDIAN.
+ *
+ * The Cluster dialog quoted stops x minutesPerStop from 29 November 2026,
+ * and on a 168-delivery day the arithmetic was visibly wrong in one place:
+ * a round of 13 stops covering 57.7 straight-line miles read 2h 49m. That
+ * is perhaps seventy miles by road -- two and a half hours of driving
+ * before a single doorstep. The estimate was most wrong exactly where a
+ * deadline gets missed, which makes it worse than no estimate.
+ *
+ * minutesPerStop cannot see it, by construction. It is one median over all
+ * legs, so a round of short hops and a round of long ones get the same
+ * number per stop. For a PATIENT's "how far down the queue am I" that is
+ * fine -- the stops ahead of them are typical stops. For "can this driver
+ * finish by five" it is not.
+ *
+ * SO THE SAME HISTORY IS READ AS TWO NUMBERS INSTEAD OF ONE.
+ *
+ *   serviceMinutes  what a stop costs with no distance in it: the median
+ *                   over legs SHORTER THAN SHORT_LEG_MILES, where the
+ *                   driving is a rounding error and what is left is
+ *                   parking, the walk, the door and the signature.
+ *
+ *   milesPerHour    the median of miles / (minutes - serviceMinutes) over
+ *                   the legs long enough for travel to dominate.
+ *
+ * Then a round is stops x serviceMinutes + its miles / milesPerHour.
+ *
+ * STRAIGHT-LINE THROUGHOUT, DELIBERATELY. The legs are measured between
+ * stored coordinates and so is the round being estimated, so the speed
+ * that comes out is an effective straight-line speed with the road's
+ * detours already inside it. Converting to road miles with a made-up
+ * factor and then applying a made-up speed would be two guesses where this
+ * has none.
+ *
+ * MEDIANS, NOT MEANS, at every step. One courier who forgot to mark a stop
+ * until lunchtime would drag a mean badly, and this is a number a
+ * dispatcher will plan somebody's day around.
+ *
+ * IT REFUSES, like everything else here. Too few short legs and there is
+ * no service time; too few long ones and there is no speed. The caller
+ * falls back to stops x minutesPerStop and says which it used -- a round
+ * figure nobody can source is how the last version got believed.
+ */
+
+/** Under this, the drive is a rounding error and the leg is mostly doorstep. */
+export const SHORT_LEG_MILES = 0.4;
+/** Over this, travel dominates and the leg can price a speed. */
+export const LONG_LEG_MILES = 1.5;
+/** Below this many usable legs on either side, say so rather than divide. */
+export const MIN_LEG_SAMPLES = 8;
+
+export interface RoundCost {
+    /** Minutes a stop costs before any driving. */
+    serviceMinutes: number;
+    /** Effective straight-line miles per hour, detours already in it. */
+    milesPerHour: number;
+    shortLegs: number;
+    longLegs: number;
+}
+
+const median = (xs: number[]): number => {
+    const sorted = [...xs].sort((a, b) => a - b);
+    return sorted[Math.ceil(0.5 * sorted.length) - 1] ?? 0;
+};
+
+/**
+ * Measure what a stop costs and how fast the miles between them go.
+ *
+ * Null when either half has too few samples. See the note above.
+ */
+export async function roundCost(client: Client, projectId: number, now: Date): Promise<RoundCost | null> {
+    const since = new Date(now.getTime() - LEARN_DAYS * 86400000).toISOString();
+    const rs = await client.execute({
+        /* Coordinates as well as times: the leg's LENGTH is what separates
+           a doorstep from a drive, and without it this is minutesPerStop
+           again under another name. Stops with no point are skipped rather
+           than counted as zero miles, which would pull the service median
+           up with somebody's forty-mile leg. */
+        sql: `SELECT rs.run_id, o.delivered_at, o.lat, o.lng
+              FROM run_stops rs JOIN orders o ON o.id = rs.order_id
+              WHERE rs.project_id = ? AND o.delivered_at IS NOT NULL AND o.delivered_at >= ?
+                AND o.lat IS NOT NULL AND o.lng IS NOT NULL
+              ORDER BY rs.run_id, o.delivered_at`,
+        args: [projectId, since],
+    });
+
+    const short: number[] = [];
+    const long: Array<{ miles: number; minutes: number }> = [];
+    let lastRun: number | null = null;
+    let lastAt = 0;
+    let lastPoint: { lat: number; lng: number } | null = null;
+
+    for (const row of rs.rows) {
+        const runId = Number(row['run_id']);
+        const at = Date.parse(String(row['delivered_at']));
+        const point = { lat: Number(row['lat']), lng: Number(row['lng']) };
+        if (Number.isFinite(at) && runId === lastRun && lastAt > 0 && lastPoint !== null) {
+            const minutes = Math.round((at - lastAt) / 60000);
+            /* The same two cuts minutesPerStop makes, for the same reasons:
+               zero is two stops typed together, over two hours is lunch. */
+            if (minutes > 0 && minutes <= 120) {
+                const miles = haversineMiles(lastPoint, point);
+                if (miles < SHORT_LEG_MILES) short.push(minutes);
+                else if (miles >= LONG_LEG_MILES) long.push({ miles, minutes });
+            }
+        }
+        lastRun = runId;
+        lastAt = Number.isFinite(at) ? at : 0;
+        lastPoint = Number.isFinite(point.lat) && Number.isFinite(point.lng) ? point : null;
+    }
+
+    if (short.length < MIN_LEG_SAMPLES || long.length < MIN_LEG_SAMPLES) return null;
+
+    const serviceMinutes = median(short);
+    /* Only legs where there is travel time left to price. A leg that took
+       less than the service median is somebody catching up on paperwork,
+       not a car going infinitely fast. */
+    const speeds = long
+        .filter((l) => l.minutes > serviceMinutes)
+        .map((l) => l.miles / ((l.minutes - serviceMinutes) / 60));
+    if (speeds.length < MIN_LEG_SAMPLES) return null;
+
+    const milesPerHour = median(speeds);
+    if (!(milesPerHour > 0)) return null;
+
+    return { serviceMinutes, milesPerHour, shortLegs: short.length, longLegs: long.length };
+}
+
+/** Minutes a round of `stops` covering `miles` is likely to take. */
+export function roundMinutes(cost: RoundCost, stops: number, miles: number | null): number {
+    const driving = miles === null ? 0 : (miles / cost.milesPerHour) * 60;
+    return Math.round(stops * cost.serviceMinutes + driving);
 }
 
 export interface EtaInput {

@@ -7,7 +7,10 @@
 
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
 import { startServer } from './helpers/server.mjs';
-import { minutesPerStop, etaFor, etasFor, forgetMedians, MIN_SAMPLES, MAX_USEFUL_MINUTES } from '../src/modules/uh/eta.ts';
+import {
+    minutesPerStop, etaFor, etasFor, forgetMedians, MIN_SAMPLES, MAX_USEFUL_MINUTES,
+    roundCost, roundMinutes, MIN_LEG_SAMPLES,
+} from '../src/modules/uh/eta.ts';
 
 const UH = '/api/projects/uh/uh';
 const ORDERS = `${UH}/orders`;
@@ -377,4 +380,97 @@ describe('the list the pharmacy actually reads', () => {
 
     /* Whether it stays off the spreadsheet is asserted in
        uh-client-export.test.mjs, where the workbook is actually opened. */
+});
+
+/* ───────────────── WHAT A ROUND COSTS, AS TWO NUMBERS
+ *
+ * minutesPerStop is one median over every leg, so a round of short hops
+ * and a round of long ones get the same minutes per stop. For a patient
+ * asking how far down the queue they are that is right -- the stops ahead
+ * of them are typical stops. For "can this driver finish by five" it is
+ * not, and on 29 November 2026 it said 2h 49m about a round of 13 stops
+ * covering 57.7 straight-line miles. That is around seventy by road: two
+ * and a half hours of driving before a single doorstep.
+ *
+ * roundCost reads the same history as a doorstep cost and a speed.
+ */
+describe('what a round costs', () => {
+    const PHARMACY = { lat: 29.5079, lng: -98.5756 };
+    /* 0.1 degrees of latitude is about 6.9 miles; 0.001 is about 365 feet. */
+    const north = (deg) => ({ lat: PHARMACY.lat + deg, lng: PHARMACY.lng });
+
+    /** A run of completed stops at the given points, `gaps` minutes apart. */
+    async function legs(points, gaps) {
+        const runRes = await admin.post(RUNS).send({ courierUsername: 'ada.courier', label: 'Legs', orderIds: [] });
+        const runId = runRes.body?.id;
+        let at = Date.now() - 3 * 24 * 60 * 60 * 1000;
+        for (let i = 0; i < points.length; i += 1) {
+            const o = await order();
+            await client.execute({
+                sql: 'UPDATE orders SET status = ?, delivered_at = ?, lat = ?, lng = ? WHERE id = ?',
+                args: ['delivered', new Date(at).toISOString(), points[i].lat, points[i].lng, o.id],
+            });
+            await client.execute({
+                sql: 'INSERT INTO run_stops (project_id, run_id, order_id, sequence) VALUES (?, ?, ?, ?)',
+                args: [projectId, runId, o.id, i + 1],
+            });
+            at += (gaps[i] ?? 0) * 60000;
+        }
+    }
+
+    it('refuses when there are not enough legs of either kind', async () => {
+        /* Too few short legs and there is no doorstep cost; too few long
+           ones and there is no speed. The caller falls back rather than
+           dividing by something it has not measured. */
+        expect(await roundCost(client, projectId, new Date())).toBeNull();
+        expect(MIN_LEG_SAMPLES).toBeGreaterThanOrEqual(5);
+    });
+
+    it('separates the doorstep from the drive', async () => {
+        /* TEN SHORT LEGS at 6 minutes: next door, so the 6 is parking, the
+           walk, the door and the signature with no real driving in it.
+           TEN LONG LEGS of ~6.9 miles taking 20 minutes: 6 of doorstep
+           leaves 14 minutes of driving for 6.9 miles, which is 29.6 mph.
+
+           Asserted as that arithmetic rather than against constants read
+           from the same place the code reads them, so a wrong measurement
+           cannot agree with itself. */
+        const shortPts = [];
+        for (let i = 0; i < 11; i += 1) shortPts.push(north(0.0005 * i));
+        await legs(shortPts, Array(11).fill(6));
+
+        const longPts = [];
+        for (let i = 0; i < 11; i += 1) longPts.push(north(0.1 * i));
+        await legs(longPts, Array(11).fill(20));
+
+        const cost = await roundCost(client, projectId, new Date());
+        expect(cost, 'both kinds of leg were supplied').not.toBeNull();
+        expect(cost.serviceMinutes).toBe(6);
+        expect(cost.milesPerHour).toBeGreaterThan(26);
+        expect(cost.milesPerHour).toBeLessThan(33);
+    });
+
+    it('charges a spread-out round for its miles, which stops x median cannot', async () => {
+        /* THE WHOLE POINT, in one comparison. Two rounds of the same 13
+           stops: one covering 3 miles, one covering 57.7. stops x median
+           gives them the same answer; this does not. */
+        const cost = await roundCost(client, projectId, new Date());
+        expect(cost).not.toBeNull();
+        const tight = roundMinutes(cost, 13, 3);
+        const spread = roundMinutes(cost, 13, 57.7);
+        expect(spread).toBeGreaterThan(tight);
+        /* And by about the driving: 54.7 extra miles at the measured
+           speed, give or take the rounding. */
+        const expected = ((57.7 - 3) / cost.milesPerHour) * 60;
+        expect(spread - tight).toBeGreaterThan(expected * 0.9);
+        expect(spread - tight).toBeLessThan(expected * 1.1);
+    });
+
+    it('counts no driving when a round has no measured miles', async () => {
+        /* driveMiles is null when the round fell back to deadline order,
+           and a null must read as "no driving measured" rather than
+           turning the whole estimate into NaN on a dispatcher's screen. */
+        const cost = await roundCost(client, projectId, new Date());
+        expect(roundMinutes(cost, 10, null)).toBe(10 * cost.serviceMinutes);
+    });
 });

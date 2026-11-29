@@ -81,6 +81,10 @@ interface Split {
     notes: string[];
     /** The median minutes per stop the hours column is built from. */
     minutesPerStop?: number | null;
+    /** What the Hours column was actually built from. 'measured' prices
+     *  the round's own miles; 'per-stop' is stops x median and cannot see
+     *  how spread a round is. */
+    hoursBasis?: 'measured' | 'per-stop' | 'none';
     /** Which engine produced this split: 'road' is Google seeing every
      *  doorstep, 'zip' groups by postcode. Drawn, unlike `notes`. */
     engine: 'zip' | 'road';
@@ -405,6 +409,20 @@ export function ClusterDialog({ projectCode, site, serviceDate, onClose, onDone 
 
                                     Still one line. The moment it becomes four it is
                                     the wall again. */}
+                                {split.hoursBasis === 'per-stop' && (
+                                    /* ── SAY WHEN THE HOURS CANNOT SEE THE MILES.
+                                       The column is stops x median on this
+                                       path, so a round of long legs reads
+                                       short -- which is the one place an
+                                       estimate must not be optimistic. A
+                                       dispatcher told that plans around it;
+                                       one who is not, does not. */
+                                    <p className="izy-muted">
+                                        Hours are stops x {split.minutesPerStop} min. Not enough recent
+                                        deliveries with map points to price the driving separately,
+                                        so a round with long legs will read short.
+                                    </p>
+                                )}
                                 {split.engine === 'road' ? (
                                     <p className="izy-muted">Split by driving distance.</p>
                                 ) : (
