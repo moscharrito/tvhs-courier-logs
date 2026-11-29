@@ -60,6 +60,9 @@ interface Round {
        postcode before moving to the next closest one. 'nearest' is still
        produced by other callers. */
     ordering?: 'nearest' | 'due' | 'grouped';
+    /** Minutes the round is likely to take, from the project's own median
+     *  stop time. Null when there is too little history to measure one. */
+    estimatedMinutes?: number | null;
     /** Straight-line miles for the whole round. Null in deadline order. */
     driveMiles?: number | null;
     zips: string[];
@@ -76,9 +79,27 @@ interface Split {
     rounds: Round[];
     urgent: number[];
     notes: string[];
+    /** The median minutes per stop the hours column is built from. */
+    minutesPerStop?: number | null;
     /** Which engine produced this split: 'road' is Google seeing every
      *  doorstep, 'zip' groups by postcode. Drawn, unlike `notes`. */
     engine: 'zip' | 'road';
+}
+
+/** "6h 10m", or "45m" under the hour.
+ *
+ *  HOURS AND MINUTES RATHER THAN "6.2 h", because the question a
+ *  dispatcher is answering is "can this person be back by five", and
+ *  nobody converts a decimal in their head at half past six in the
+ *  morning. Rounded to the minute: the estimate is a median over four
+ *  weeks and a figure like "6h 11.4m" would claim a precision it has not
+ *  got. */
+function hoursOf(minutes: number): string {
+    const whole = Math.max(0, Math.round(minutes));
+    const h = Math.floor(whole / 60);
+    const m = whole % 60;
+    if (h === 0) return `${m}m`;
+    return m === 0 ? `${h}h` : `${h}h ${m}m`;
 }
 
 export function ClusterDialog({ projectCode, site, serviceDate, onClose, onDone }: {
@@ -428,7 +449,22 @@ export function ClusterDialog({ projectCode, site, serviceDate, onClose, onDone 
                                     <table>
                                         <thead>
                                             <tr>
-                                                <th>Driver</th><th>Stops</th><th>Order</th><th>ZIPs</th>
+                                                <th>Driver</th><th>Stops</th><th>Order</th>
+                                                {/* ── HOURS, AND IT IS MEASURED RATHER THAN
+                                                    ASSUMED. The figure is the round's stop
+                                                    count times this project's median gap
+                                                    between completed stops over the last 28
+                                                    days, which already contains the driving,
+                                                    the parking and the doorstep. It is the
+                                                    same median the client portal quotes
+                                                    patients -- one answer to "how long does a
+                                                    stop take", not two that agree today.
+
+                                                    Asked for on 29 November 2026 after a
+                                                    split put 35 stops on one driver: whether
+                                                    that is a nine-hour day belongs in front
+                                                    of the dispatcher BEFORE Assign. */}
+                                                <th>Hours</th><th>ZIPs</th>
                                                 {/* "Download" and not "Spreadsheet": there are two
                                                     files behind this column now, and only one of
                                                     them is a spreadsheet. */}
@@ -465,6 +501,11 @@ export function ClusterDialog({ projectCode, site, serviceDate, onClose, onDone 
                                                                 )}
                                                             </>
                                                         ) : <span className="izy-muted">By deadline</span>}
+                                                    </td>
+                                                    <td style={{ fontVariantNumeric: 'tabular-nums' }}>
+                                                        {typeof r.estimatedMinutes === 'number'
+                                                            ? hoursOf(r.estimatedMinutes)
+                                                            : <span className="izy-muted">not known</span>}
                                                     </td>
                                                     <td className="izy-cluster-zips">{r.zips.join(', ')}</td>
                                                     <td style={{ fontVariantNumeric: 'tabular-nums' }}>

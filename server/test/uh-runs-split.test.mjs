@@ -18,6 +18,7 @@
 import { describe, it, expect, beforeAll, afterAll, beforeEach } from 'vitest';
 import ExcelJS from 'exceljs';
 import { startServer } from './helpers/server.mjs';
+import { forgetMedians } from '../src/modules/uh/eta.ts';
 
 const UH = '/api/projects/uh/uh';
 
@@ -867,5 +868,82 @@ describe('the texts a round sends when it is built', () => {
         expect(out.status, out.text).toBe(201);
         expect(out.body.texted.queued).toBe(0);
         expect((await queued()).length).toBe(before);
+    });
+});
+
+/* ───────────────── HOW LONG EACH ROUND WILL TAKE
+ *
+ * Asked for on 29 November 2026 after a split put 35 stops on one driver:
+ * whether that is a nine-hour day belongs in front of the dispatcher
+ * BEFORE they press Assign, not in the afternoon when it does not finish.
+ *
+ * MEASURED, NOT ASSUMED, and that is the whole design. The obvious build
+ * is an average speed and a minutes-per-drop, both invented, and a column
+ * of hours is believed whatever it rests on. This reuses eta.ts: the
+ * median gap between one completed stop and the next over the last 28 days
+ * of this project's own deliveries, which already contains the driving,
+ * the parking, the walk and the signature -- measured on these roads by
+ * these drivers. It is also the identical median the client portal quotes
+ * patients, so dispatch and the pharmacy cannot disagree about one round.
+ */
+describe('the hours a round is likely to take', () => {
+    /* Local copies: the other blocks define these inside their own
+       describe, and sharing them would mean moving somebody else's
+       fixture to module scope for the sake of this one. */
+    const originAt = (lat, lng) => sql('UPDATE sites SET lat = ?, lng = ? WHERE id = ?', [lat, lng, siteId]);
+    const pointAt = (orderId, lat, lng) => sql('UPDATE orders SET lat = ?, lng = ? WHERE id = ?', [lat, lng, orderId]);
+
+    beforeEach(() => { forgetMedians(); });
+
+    it('says nothing rather than inventing a figure with no history', async () => {
+        /* eta.ts refuses below MIN_SAMPLES completed stops because a median
+           over two is noise wearing a suit, and this column must not be
+           the place that quietly invents one. */
+        await originAt(29.50, -98.50);
+        const made = await orders(siteId, '78207', 3);
+        for (const id of made) await pointAt(id, 29.51, -98.50);
+
+        const r = await split(`serviceDate=${DAY}&site=discharge&couriers=split.ana`);
+        expect(r.status, r.text).toBe(200);
+        expect(r.body.minutesPerStop).toBeNull();
+        expect(r.body.rounds[0].estimatedMinutes).toBeNull();
+    });
+
+    it('is the stop count times what a stop has actually been taking', async () => {
+        /* Twelve minutes a stop, taught from completed deliveries, so a
+           three-stop round reads 36 minutes. Asserted as the arithmetic
+           rather than against a constant read from the same place the code
+           reads it -- a wrong median must not be able to agree with
+           itself. */
+        const runRes = await admin.post(`${UH}/runs`)
+            .send({ courierUsername: 'split.ana', serviceDate: DAY, label: 'History', orderIds: [] });
+        const runId = runRes.body?.id;
+        /* WITHIN THE LEARNING WINDOW, which is the whole trick here.
+           eta.ts learns from the last 28 days measured against the clock
+           the caller passes, and this endpoint passes the real one -- so a
+           fixed date in September teaches nothing and the median comes
+           back null. Three days ago, and the gaps stay under the two-hour
+           cut that filters out lunch breaks. */
+        let at = Date.now() - 3 * 24 * 60 * 60 * 1000;
+        for (let i = 0; i < 12; i += 1) {
+            const [id] = await orders(siteId, '78207', 1);
+            await sql('UPDATE orders SET status = ?, delivered_at = ? WHERE id = ?',
+                ['delivered', new Date(at).toISOString(), id]);
+            await sql('INSERT INTO run_stops (project_id, run_id, order_id, sequence) VALUES (?, ?, ?, ?)',
+                [projectId, runId, id, i + 1]);
+            at += 12 * 60000;
+        }
+        forgetMedians();
+
+        await originAt(29.50, -98.50);
+        const made = await orders(siteId, '78207', 3);
+        for (const id of made) await pointAt(id, 29.51, -98.50);
+
+        const r = await split(`serviceDate=${DAY}&site=discharge&couriers=split.ana`);
+        expect(r.status, r.text).toBe(200);
+        expect(r.body.minutesPerStop).toBe(12);
+        const round = r.body.rounds.find((x) => x.orderIds.length === 3);
+        expect(round, 'the three unassigned stops should be one round').toBeTruthy();
+        expect(round.estimatedMinutes).toBe(3 * 12);
     });
 });

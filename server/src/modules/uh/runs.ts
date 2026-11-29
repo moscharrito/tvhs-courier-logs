@@ -41,6 +41,7 @@ import { proposeRuns, staffProposal, balanceAcross, DEFAULT_CLUSTER_SETTINGS, ty
 import {
     clusterByRoad, balanceByRoad, RoadClusterError, DEFAULT_MIN_STOPS_PER_RUN, type SitePoint,
 } from './cluster-road';
+import { cachedMinutesPerStop } from './eta';
 import { coverList } from './roster';
 import { zipPointMap } from './zones';
 import { paidBandFor } from './driver-pay';
@@ -1649,6 +1650,39 @@ export function createRunsRouter(
             }
         }
 
+        /* ── HOW LONG EACH ROUND WILL TAKE, FROM WHAT ROUNDS ACTUALLY TAKE.
+         *
+         * Asked for on 29 November 2026 after a split put 35 stops on one
+         * driver: a dispatcher looking at that column needs to know it is
+         * a nine-hour day before they press Assign, not afterwards.
+         *
+         * MEASURED, NOT ASSUMED, and that distinction is the whole reason
+         * this reuses eta.ts rather than inventing an average speed and a
+         * minutes-per-drop. minutesPerStop is the MEDIAN GAP between one
+         * completed stop and the next over the last 28 days of this
+         * project's real deliveries -- so the driving between stops, the
+         * parking, the walk to the door and the signature are all already
+         * inside it, measured on these roads by these drivers.
+         *
+         * THE SAME NUMBER THE PORTAL QUOTES PATIENTS. Two different
+         * answers to "how long does a stop take" in one system is how a
+         * dispatcher and a pharmacist end up disagreeing about the same
+         * round, so this is the identical cached median, not a second
+         * calculation that happens to agree today.
+         *
+         * NULL RATHER THAN A GUESS when there are fewer than eight
+         * completed stops to learn from. eta.ts refuses in that case and
+         * so does this: a dispatcher reading "not known" is better served
+         * than one reading a confident figure derived from nothing.
+         *
+         * WHAT IT DOES NOT KNOW, said plainly because the column will be
+         * believed: it is stops x median, so it treats a tight round and a
+         * spread-out one alike. Nineteen stops across twenty-three miles
+         * of width read shorter than they drive; twenty-five inside one
+         * postcode read longer. Narrowing that needs a median per mile as
+         * well as per stop, which is a bigger measurement than this. */
+        const perStopMinutes = await cachedMinutesPerStop(client, project.id, new Date());
+
         /* Names onto rounds through the same function the board planner
            uses, so "whose pharmacy is this" is decided in one place. */
         const staffing = staffProposal(balance.rounds.map((r) => r.run), drivers);
@@ -1785,6 +1819,12 @@ export function createRunsRouter(
                 ordering: ordered[i]!.ordering,
                 /** Straight-line miles for the whole round, nearest only. */
                 driveMiles: ordered[i]!.driveMiles,
+                /** Minutes the whole round is likely to take, from the
+                 *  project's own median stop time. Null when there is not
+                 *  enough history to measure one. */
+                estimatedMinutes: perStopMinutes === null
+                    ? null
+                    : Math.round(ordered[i]!.orderIds.length * perStopMinutes),
                 zips: r.run.zips,
                 siteIds: r.run.siteIds,
                 earliestDueAt: r.run.earliestDueAt,
@@ -1794,6 +1834,10 @@ export function createRunsRouter(
             })),
             /** Held back on purpose. See the note in the handler. */
             urgent: urgent.map((o) => o.id),
+            /** The median that the hours above are built from, so the
+             *  screen can say what the estimate rests on rather than
+             *  presenting it as arithmetic from nowhere. */
+            minutesPerStop: perStopMinutes,
             /**
              * WHICH ENGINE PRODUCED THIS SPLIT: 'road' is Google, seeing
              * every doorstep; 'zip' groups by postcode and places the

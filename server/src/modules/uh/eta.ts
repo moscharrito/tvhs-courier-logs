@@ -230,8 +230,14 @@ const IN_CHUNK = 400;
 const MEDIAN_TTL_MS = 10 * 60 * 1000;
 const medians = new Map<number, { at: number; minutes: number }>();
 
-/** The median, from this process if it was asked recently enough. */
-async function cachedMinutesPerStop(client: Client, projectId: number, now: Date): Promise<number | null> {
+/** The median, from this process if it was asked recently enough.
+ *
+ *  EXPORTED SINCE 29 NOVEMBER 2026 for the Cluster dialog's hours column.
+ *  A round's estimated length is its stop count times this, and the figure
+ *  has to be the one the portal already quotes patients -- two different
+ *  "how long does a stop take" in one system is how a dispatcher and a
+ *  pharmacist end up disagreeing about the same round. */
+export async function cachedMinutesPerStop(client: Client, projectId: number, now: Date): Promise<number | null> {
     const hit = medians.get(projectId);
     if (hit && Math.abs(now.getTime() - hit.at) < MEDIAN_TTL_MS) return hit.minutes;
     const fresh = await minutesPerStop(client, projectId, now);

@@ -191,10 +191,17 @@ describe('the order each round is driven in', () => {
      * draw restates a column. This does not. Two splits arrived at
      * completely differently look identical in that table.
      */
-    const clusteredBy = (engine: string, notes: string[] = []) => mockFetch({
+    const clusteredBy = (engine: string, notes: string[] = [], over: Record<string, unknown> = {}) => mockFetch({
         'GET /api/projects/uh/uh/runs/split*': (url: string) => (
             url.includes('couriers=')
-                ? { serviceDate: DAY, site, rounds: [round({ ordering: 'grouped' })], urgent: [], notes, engine }
+                ? {
+                    serviceDate: DAY,
+                    site,
+                    rounds: [round({ ordering: 'grouped', ...over })],
+                    urgent: [],
+                    notes,
+                    engine,
+                }
                 : {
                     serviceDate: DAY, site, rounds: [], urgent: [], notes: [], engine,
                     drivers: [driver('ana', 'Ana Driver'), driver('ben', 'Ben Driver')],
@@ -210,6 +217,33 @@ describe('the order each round is driven in', () => {
         await clusterNow();
         await screen.findByRole('heading', { name: /round/ });
     };
+
+    it('shows how long each round is likely to take, in hours and minutes', async () => {
+        /* ── MEASURED, NOT ASSUMED.
+         *
+         * Asked for on 29 November 2026 after a split put 35 stops on one
+         * driver. The figure is the round's stop count times the project's
+         * median gap between completed stops over the last 28 days -- the
+         * same median the client portal quotes patients -- so the driving,
+         * the parking and the doorstep are already inside it.
+         *
+         * Hours and minutes rather than a decimal, because the question is
+         * "can this person be back by five". */
+        clusteredBy('road', [], { estimatedMinutes: 370 });
+        await clusteredAndShown();
+        expect(screen.getByText('6h 10m')).toBeInTheDocument();
+    });
+
+    it('says the hours are not known rather than showing a made-up figure', async () => {
+        /* eta.ts refuses below eight completed stops, because a median
+           over two is noise wearing a suit. A dispatcher reading "not
+           known" is better served than one reading a confident number
+           derived from nothing, and this column must not be the place
+           that invents one. */
+        clusteredBy('road', [], { estimatedMinutes: null });
+        await clusteredAndShown();
+        expect(screen.getByText('not known')).toBeInTheDocument();
+    });
 
     it('names the ordering, so the sheet and the screen agree', async () => {
         /* ── 29 NOVEMBER 2026: THE SPLIT CLEARS A POSTCODE BEFORE LEAVING
