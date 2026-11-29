@@ -41,7 +41,7 @@ export interface SequenceStop {
     zip: string;
 }
 
-export type SequenceStrategy = 'nearest' | 'due' | 'road' | 'outward';
+export type SequenceStrategy = 'nearest' | 'due' | 'road' | 'grouped';
 
 export interface SequenceResult {
     strategy: SequenceStrategy;
@@ -191,60 +191,82 @@ export function sequenceStops(
         );
     }
 
-    /* ── OUT TO THE FAR END FIRST, THEN WORK HOME.
+    /* ── NEAREST FIRST, BUT FINISH A POSTCODE BEFORE LEAVING IT.
      *
-     * Asked for on 29 November 2026, after a 168-delivery day produced
-     * rounds reaching Boerne and Bulverde: "the drivers given distant
-     * zip/zones from the pharmacy as their first stop, so drivers don't
-     * have to drive in circle ... drive far 1 time and deliver all items
-     * in that zip/zone".
+     * Asked for on 29 November 2026: "nearest first is the goal, near
+     * first, then next near stop all within same zip and next closest zip.
+     * pretty much letting drivers complete their deliveries in record
+     * time".
      *
-     * WHAT NEAREST DOES WRONG ON A WIDE ROUND. Starting at the depot and
-     * always stepping to the closest unvisited stop works outward in rings:
-     * the near stops go first and the far cluster is left for the end of
-     * the shift. Two things follow, and the second is the expensive one.
-     * The driver finishes forty miles from base. And the stops most at risk
-     * of missing their deadline -- the ones an hour's driving away -- are
-     * the ones attempted last, when the day has already slipped.
+     * WHAT PLAIN NEAREST-NEIGHBOUR DOES WRONG, and it is not distance.
+     * Greedy stepping measures one stop at a time, so where two postcodes
+     * interleave along a road it crosses between them repeatedly -- three
+     * in 78207, one in 78202, two more in 78207 -- and each crossing is a
+     * driver re-entering a neighbourhood they had finished with. The
+     * mileage barely moves. The TIME does: parking again, finding the
+     * block again, and the small constant cost of every stop paid in a
+     * worse order.
      *
-     * OUTWARD STARTS AT THE FURTHEST STOP and then walks nearest-neighbour
-     * from there, which naturally clears that far cluster before drifting
-     * back toward the pharmacy. One long drive at the start instead of one
-     * at the end, the distant postcode delivered in a single visit, and the
-     * round finishing near home.
+     * So the walk is the same greedy walk, taken over POSTCODES rather
+     * than over stops: go to the nearest group, clear it, then go to the
+     * nearest group from where that left you. Within a group it is
+     * nearest-neighbour as before.
      *
-     * IT IS NOT SHORTER, AND THAT IS NOT THE POINT. On a tight round the
-     * two produce nearly the same distance and it does not matter; on a
-     * wide one this can be slightly longer in miles and still be the better
-     * day's work, because what runs out is time, not road.
+     * THIS CAN BE VERY SLIGHTLY LONGER IN MILES than the pure greedy walk,
+     * and that is the trade being made deliberately. What runs out on a
+     * round is time, not road.
      *
-     * STILL NO DEADLINES IN IT, same as nearest. Starting far is a
-     * reasonable PROXY for urgency and is not a substitute for reading the
-     * badges, which is why the note below says so in the same words. */
+     * (A FAR-FIRST ORDERING LIVED HERE FOR ABOUT AN HOUR, built from an
+     * earlier instruction that the distant postcode should be the first
+     * stop. It was reversed the same day -- "no, nearest first is the
+     * goal" -- and is recorded here only so the idea is not re-proposed as
+     * new. Its argument was that the far stops carry the deadline risk and
+     * are attempted last; if that ever matters again, it is a strategy of
+     * its own and not a change to this one.) */
     const placed = stops.filter(hasPoint);
-    if (strategy === 'outward' && placed.length > 1) {
-        let furthest = placed[0]!;
-        for (const s of placed) {
-            const d = haversineMiles(origin, s);
-            if (d > haversineMiles(origin, furthest)
-                || (d === haversineMiles(origin, furthest) && s.orderId < furthest.orderId)) {
-                furthest = s;
-            }
+    if (strategy === 'grouped' && placed.length > 1) {
+        const groups = new Map<string, Array<SequenceStop & Point>>();
+        for (const stop of placed) {
+            const key = stop.zip.trim().slice(0, 5);
+            const found = groups.get(key);
+            if (found) found.push(stop); else groups.set(key, [stop]);
         }
-        const rest = placed.filter((s) => s.orderId !== furthest.orderId);
-        const onward = nearestNeighbour(furthest, rest);
-        const out = Math.round(haversineMiles(origin, furthest) * 10) / 10;
+
+        const orderIds: number[] = [];
+        let at: Point = origin;
+        let miles = 0;
+        while (groups.size > 0) {
+            /* The nearest group is the one holding the nearest stop: a
+               centroid would put a group's "position" somewhere none of
+               its deliveries are, which on a long thin postcode beside the
+               motorway is simply wrong. Ties by postcode so the answer
+               does not depend on insertion order. */
+            let bestKey: string | null = null;
+            let bestDistance = Number.POSITIVE_INFINITY;
+            for (const [key, members] of groups) {
+                for (const m of members) {
+                    const d = haversineMiles(at, m);
+                    if (d < bestDistance || (d === bestDistance && (bestKey === null || key < bestKey))) {
+                        bestDistance = d;
+                        bestKey = key;
+                    }
+                }
+            }
+            const members = groups.get(bestKey!)!;
+            groups.delete(bestKey!);
+            const walk = nearestNeighbour(at, members);
+            orderIds.push(...walk.orderIds);
+            miles += walk.miles;
+            const last = members.find((m) => m.orderId === walk.orderIds[walk.orderIds.length - 1]);
+            if (last) at = last;
+        }
+
         notes.push(
-            'Furthest stop first, then nearest-neighbour back toward the pharmacy, in straight-line miles. '
-            + 'One long drive at the start rather than at the end.',
+            'Nearest first, finishing each postcode before moving to the next closest one, '
+            + 'in straight-line miles. It is a starting point, not an optimal route.',
         );
         notes.push('It takes no account of deadlines: check the time-remaining badges before starting the run.');
-        return {
-            strategy,
-            orderIds: [furthest.orderId, ...onward.orderIds],
-            estimatedMiles: Math.round((out + onward.miles) * 10) / 10,
-            notes,
-        };
+        return { strategy, orderIds, estimatedMiles: Math.round(miles * 10) / 10, notes };
     }
 
     const { orderIds, miles } = nearestNeighbour(origin, placed);

@@ -364,25 +364,18 @@ describe('the order each round is driven in', () => {
         expect(r.body.notes.join(' ')).toMatch(/deadline order instead of driving order/i);
     });
 
-    it('drives to the furthest stop first, then works back toward the pharmacy', async () => {
-        /* ── THIS ASSERTED NEAREST-FIRST UNTIL 29 NOVEMBER 2026.
-         *
-         * Nearest-neighbour from the counter works a round outward in
-         * rings: the close stops first, the far cluster last. Two things
-         * follow and the second is what changed it. The driver finishes
-         * furthest from base; and the stops most at risk of missing a
-         * deadline -- the ones an hour away -- are attempted at the end of
-         * the shift, when the day has already slipped.
-         *
-         * Asked for after a 168-delivery day produced rounds reaching
-         * Boerne and Bulverde: "the drivers given distant zip/zones from
-         * the pharmacy as their first stop, so drivers don't have to drive
-         * in circle ... drive far 1 time and deliver all items in that
-         * zip/zone".
-         *
-         * Three stops due north at increasing distance, created in an
-         * order that is NEITHER the old answer nor the new one, so a
-         * pass-through cannot pass by accident. */
+    it('puts the stops in nearest-first order from the pharmacy', async () => {
+        /* Three stops due north of the counter at increasing distance,
+           made in an order that is NOT the driving order, so a
+           pass-through cannot pass by accident.
+
+           ── A FAR-FIRST ORDERING REPLACED THIS FOR ABOUT AN HOUR on 29
+           November 2026, built from an instruction that the distant
+           postcode should be the first stop, and reversed the same day:
+           "nearest first is the goal". Noted so the idea is not
+           re-proposed as new. All three stops share a postcode, so the
+           grouping below changes nothing here -- which is the point of
+           keeping this case unchanged. */
         await originAt(29.50, -98.50);
         const [far, near, middle] = await orders(siteId, '78207', 3);
         await pointAt(far, 29.60, -98.50);
@@ -392,14 +385,48 @@ describe('the order each round is driven in', () => {
         const r = await split(`serviceDate=${DAY}&site=discharge&couriers=split.ana`);
         expect(r.status, r.text).toBe(200);
         expect(r.body.rounds).toHaveLength(1);
-        expect(r.body.rounds[0].ordering).toBe('outward');
-        expect(r.body.rounds[0].orderIds).toEqual([far, middle, near]);
-        /* AND IT IS THE REVERSE OF THE OLD ANSWER, said out loud: on three
-           collinear stops the two strategies are exact opposites, so this
-           cannot quietly become nearest-first again. */
-        expect(r.body.rounds[0].orderIds).not.toEqual([near, middle, far]);
+        expect(r.body.rounds[0].ordering).toBe('grouped');
+        expect(r.body.rounds[0].orderIds).toEqual([near, middle, far]);
         expect(r.body.rounds[0].driveMiles).toBeGreaterThan(0);
         expect(r.body.notes.join(' ')).toMatch(/takes no account of deadlines/i);
+    });
+
+    it('finishes a postcode before moving to the next closest one', async () => {
+        /* ── THE CASE PLAIN NEAREST-NEIGHBOUR GETS WRONG, and it is not
+         * about distance.
+         *
+         * Asked for on 29 November 2026: "near first, then next near stop
+         * all within same zip and next closest zip. pretty much letting
+         * drivers complete their deliveries in record time".
+         *
+         * Two postcodes INTERLEAVED along one road north of the counter:
+         *
+         *   78207 at 29.510        A
+         *   78202 at 29.515        B
+         *   78207 at 29.520        C
+         *   78202 at 29.525        D
+         *
+         * Greedy stepping walks A, B, C, D and crosses between the two
+         * postcodes three times -- each crossing a driver re-entering a
+         * neighbourhood they had finished with. Grouped clears 78207
+         * first (A, C) and then 78202 (B, D). Barely any difference in
+         * miles; a real one in time. */
+        await originAt(29.50, -98.50);
+        const [a, b, c, d] = await orders(siteId, '78207', 4);
+        await sql('UPDATE orders SET zip = ? WHERE id IN (?, ?)', ['78202', b, d]);
+        await pointAt(a, 29.510, -98.50);
+        await pointAt(b, 29.515, -98.50);
+        await pointAt(c, 29.520, -98.50);
+        await pointAt(d, 29.525, -98.50);
+
+        const r = await split(`serviceDate=${DAY}&site=discharge&couriers=split.ana`);
+        expect(r.status, r.text).toBe(200);
+        expect(r.body.rounds[0].ordering).toBe('grouped');
+        expect(r.body.rounds[0].orderIds).toEqual([a, c, b, d]);
+        /* AND NOT THE GREEDY ANSWER, said out loud: these two orderings
+           differ only here, so without this the grouping could be removed
+           and every other test would still pass. */
+        expect(r.body.rounds[0].orderIds).not.toEqual([a, b, c, d]);
     });
 
     it('sends a whole round back to deadline order if one stop has no coordinates', async () => {
@@ -456,7 +483,7 @@ describe('the order each round is driven in', () => {
             'SELECT order_id FROM run_stops WHERE run_id = ? ORDER BY sequence',
             [out.body.runs[0].id],
         );
-        expect(stops.rows.map((x) => Number(x.order_id))).toEqual([far, middle, near]);
+        expect(stops.rows.map((x) => Number(x.order_id))).toEqual([near, middle, far]);
     });
 });
 
