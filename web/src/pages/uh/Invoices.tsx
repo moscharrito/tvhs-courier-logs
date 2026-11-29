@@ -33,6 +33,10 @@ interface Invoice {
     id: number; number: string; status: string;
     periodFrom: string; periodTo: string;
     lines: Line[]; exceptions: Exception[]; adjustments: Adjustment[];
+    /* Out of area and nobody at UH approved it. Billed since 28 November
+       2026, at the BAFO per-mile rate, and said out loud here because a
+       line they can refuse should not reach them unannounced. */
+    unauthorisedOutOfArea: { count: number; cents: number };
     byZone: Array<{ zone: string; count: number; cents: number }>;
     byServiceType: Array<{ serviceType: string; count: number; cents: number }>;
     dryRuns: { count: number; items: number; cents: number };
@@ -343,6 +347,27 @@ export function Invoices() {
                                 ))}
                             </ul>
                             <Pager of={pagedExceptions} noun="unpriced deliveries" />
+                        </div>
+                    )}
+                    {/* ── BEFORE THE TOTAL AS WELL, and for the same reason the
+                        exceptions are: it changes what the number means.
+                        These lines ARE in the subtotal -- that is the change
+                        of 28 November 2026 -- and University Health may
+                        refuse them under Addendum 2 clause 9, so whoever
+                        issues this should know the size of that before they
+                        press the button rather than after the reply. */}
+                    {open.unauthorisedOutOfArea.count > 0 && (
+                        <div className="izy-alert warn" role="status">
+                            <b>
+                                {open.unauthorisedOutOfArea.count}{' '}
+                                {open.unauthorisedOutOfArea.count === 1 ? 'delivery is' : 'deliveries are'}{' '}
+                                out of area with no University Health authorisation on record,
+                                billed per mile at the BAFO rate: {money(open.unauthorisedOutOfArea.cents / 100)}.
+                            </b>{' '}
+                            {open.unauthorisedOutOfArea.count === 1 ? 'It is' : 'They are'} included in the
+                            total below. Addendum 2 clause 9 asks for prior approval, so{' '}
+                            {open.unauthorisedOutOfArea.count === 1 ? 'this line' : 'these lines'} can be
+                            queried. Record the approval against the order to clear this.
                         </div>
                     )}
                     {open.excludedCount > 0 && !open.recomputes && (

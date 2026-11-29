@@ -27,6 +27,10 @@ const invoice = (over = {}) => ({
     periodFrom: '2026-08-24', periodTo: '2026-08-30',
     lines: [line(), line({ orderId: 42, reference: 'RX-7002', dryRun: true, items: 2, amountCents: 1500 })],
     exceptions: [], adjustments: [],
+    /* Out of area with nobody at UH having approved it. Zero on an ordinary
+       invoice, which is the point: the warning it drives must not appear on
+       the nineteen hundred deliveries that are inside a zone. */
+    unauthorisedOutOfArea: { count: 0, cents: 0 },
     byZone: [{ zone: 'zone 1', count: 2, cents: 2750 }],
     byServiceType: [{ serviceType: 'scheduled', count: 2, cents: 2750 }],
     dryRuns: { count: 1, items: 2, cents: 1500 },
@@ -102,6 +106,50 @@ describe('Invoices', () => {
         // Above the total in the document order, which is what a reader follows.
         const html = panel.innerHTML;
         expect(html.indexOf('cannot be priced')).toBeLessThan(html.indexOf('subtotal'));
+    });
+
+    it('warns above the total about out-of-area lines nobody approved', async () => {
+        /* ── THESE ARE IN THE TOTAL, WHICH IS WHY THE WARNING IS BESIDE IT.
+         *
+         * Until 28 November 2026 an out-of-area delivery with no University
+         * Health approval was held off the invoice as an exception -- thirty
+         * of them on the November draft, all driven, all paid for by us,
+         * billed to nobody. They are billed now, at the BAFO per-mile rate.
+         *
+         * Addendum 2 clause 9 asks for prior approval, so UH can query
+         * these lines. That is a decision for the person issuing the
+         * invoice, and they can only make it if the screen tells them the
+         * size of it BEFORE the button rather than after the reply. A note
+         * on one line in nineteen hundred is not telling anybody. */
+        renderInvoices(routes({
+            [`GET ${BASE}/3`]: invoice({ unauthorisedOutOfArea: { count: 3, cents: 7020 } }),
+        }));
+        const panel = await openFirst();
+        /* The whole box, not the <b> inside it: the count and the money are
+           bold and the contractual sentence that follows them is not. */
+        const warning = within(panel)
+            .getByText(/no University Health authorisation on record/)
+            .closest('.izy-alert');
+        expect(warning).toHaveTextContent('3 deliveries are out of area');
+        /* The money, because "3 deliveries" is not a size. */
+        expect(warning).toHaveTextContent('$70.20');
+        expect(warning).toHaveTextContent('clause 9');
+        /* NOT an alert: these are billed and the invoice is issuable. The
+           red box above it means something different -- those lines are
+           NOT in the total -- and two red boxes saying opposite things is
+           how somebody stops reading either. */
+        expect(warning).toHaveAttribute('role', 'status');
+
+        const html = panel.innerHTML;
+        expect(html.indexOf('no University Health authorisation')).toBeLessThan(html.indexOf('subtotal'));
+    });
+
+    it('says nothing when every delivery is inside a zone, which is almost all of them', async () => {
+        /* The control. A warning that appears on every invoice is furniture,
+           and furniture does not get read on the one invoice that matters. */
+        renderInvoices(routes({ [`GET ${BASE}/3`]: invoice() }));
+        const panel = await openFirst();
+        expect(within(panel).queryByText(/no University Health authorisation/)).toBeNull();
     });
 
     it('asks before issuing an invoice with deliveries left off it', async () => {

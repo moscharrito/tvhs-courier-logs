@@ -110,6 +110,25 @@ export interface Exception {
 }
 
 /** What a period bills, before any adjustment. */
+/**
+ * Put on every out-of-area line that has no recorded approval, and counted
+ * by looking for it again afterwards.
+ *
+ * ─────────────────────────────────────────────────────────────────────────
+ * A MARKER IN PROSE, WHICH IS NOT THE OBVIOUS DESIGN. The obvious one is a
+ * column on invoice_lines and a migration. This is deliberately not that,
+ * for one reason: the note is ALREADY stored verbatim when an invoice is
+ * issued, so a marker inside it survives issuing with no schema change and
+ * no backfill, and an invoice issued months ago can still be asked the
+ * question. The cost is that two places have to agree on a string, which is
+ * why there is only one string and both import it.
+ *
+ * If this ever needs to be queried rather than counted in memory, that is
+ * the point at which it earns a column.
+ */
+export const NO_UH_AUTHORISATION_NOTE = 'Out of area with no University Health authorisation '
+    + 'on record (Addendum 2 clause 9); billed at the BAFO per-mile rate.';
+
 export interface Draft {
     lines: DraftLine[];
     exceptions: Exception[];
@@ -118,6 +137,21 @@ export interface Draft {
     byOutcome: OutcomeSplit;
     byServiceType: Array<{ serviceType: string; count: number; cents: number }>;
     dryRuns: { count: number; items: number; cents: number };
+    /**
+     * Out-of-area deliveries on this invoice with no approval recorded
+     * against them. Billed, and said out loud.
+     *
+     * NOT AN EXCEPTION ANY MORE, AND THAT IS A DECISION ABOUT MONEY, not a
+     * tidy-up. See the note at the gate in buildDraft.
+     */
+    unauthorisedOutOfArea: { count: number; cents: number };
+}
+
+/** Count the lines carrying the marker. Works on a draft's lines and on the
+ *  stored lines of an invoice issued at any time since this shipped. */
+export function unauthorisedOutOfAreaIn(lines: DraftLine[]): { count: number; cents: number } {
+    const hits = lines.filter((l) => l.note.includes(NO_UH_AUTHORISATION_NOTE));
+    return { count: hits.length, cents: hits.reduce((n, l) => n + l.amountCents, 0) };
 }
 
 /**
@@ -199,22 +233,38 @@ export async function buildDraft(
          * invoice into notes: a missing mileage is the one that matters, and
          * billing it as zero would quietly under-charge us while looking
          * settled. */
-        /* ADDENDUM 2 CLAUSE 9. Out of area and nobody at University Health
-         * said yes to it, so it does not go on an invoice as though they had.
-         * An exception rather than a silent drop: the delivery happened and
-         * somebody has to decide whether to chase the approval after the fact
-         * or write it off, and a line that vanishes gets neither. */
-        if (pricing.zone === null && order.out_of_area_authorised_at === null) {
-            exceptions.push({
-                orderId: Number(order.id),
-                serviceDate: order.service_date,
-                reference,
-                reason: 'Out of area with no University Health authorisation on record. '
-                    + 'Addendum 2 clause 9 requires one before it can be billed at the out-of-area rate. '
-                    + 'Record their approval against the order, or leave it off this invoice.',
-            });
-            continue;
-        }
+        /* ── ADDENDUM 2 CLAUSE 9, AND IT IS BILLED NOW. Changed 28 November
+         * 2026 at the business owner's instruction: "we need to be able to
+         * bill these out of area items, make it bill every mile based on
+         * what we submitted in the BAFO."
+         *
+         * WHAT IT USED TO DO. Out of area with no recorded approval was an
+         * EXCEPTION: left off the invoice entirely, listed in red, with the
+         * delivery done and unpaid until somebody chased the authorisation
+         * after the fact. On the November draft that was thirty deliveries.
+         *
+         * WHY THAT WAS BUILT THAT WAY, since it is about to be overridden
+         * and the reasoning does not stop being true. Clause 9 requires
+         * PRIOR authorisation for a destination outside every zone, and only
+         * an approved one may be billed at the out-of-area rate. Invoicing
+         * one anyway is a line University Health can refuse, and a refused
+         * line costs more to argue than it is worth -- $1.95 a mile.
+         *
+         * WHY IT IS NOW BILLED ANYWAY. The work was done. A courier drove
+         * those miles and was paid for them. Dropping the line silently
+         * turns a contractual question -- did you approve this -- into an
+         * unconditional write-off of our own money, decided by a piece of
+         * code at midnight rather than by anybody. Billing it puts the
+         * question where it belongs, in front of the person who signs the
+         * invoice and the person who receives it.
+         *
+         * SO IT IS BILLED AND FLAGGED, not billed quietly. The line carries
+         * NO_UH_AUTHORISATION_NOTE, the draft totals them, and the screen
+         * says how many and how much before the subtotal. Nobody issues this
+         * invoice without being told which lines UH may come back on. The
+         * flag is the whole point of the change; billing without it would be
+         * the version of this that causes an argument. */
+        const unauthorised = pricing.zone === null && order.out_of_area_authorised_at === null;
         if (pricing.zone === null && pricing.outOfArea.miles === 0) {
             exceptions.push({
                 orderId: Number(order.id),
@@ -248,7 +298,11 @@ export async function buildDraft(
             outOfAreaMiles: pricing.outOfArea.miles === 0 ? null : pricing.outOfArea.miles,
             outOfAreaCents: toCents(pricing.outOfArea.amount),
             amountCents: toCents(pricing.total),
-            note: pricing.notes.join(' '),
+            /* The marker LAST, so the sentence a reader sees first is still
+               the pricing basis. unauthorisedOutOfAreaIn finds it anywhere. */
+            note: unauthorised
+                ? [...pricing.notes, NO_UH_AUTHORISATION_NOTE].join(' ')
+                : pricing.notes.join(' '),
             performedAt: pricing.measuredAt,
             requestedAt: String(row.received_at ?? ''),
         });
@@ -270,6 +324,7 @@ export async function buildDraft(
     return {
         lines,
         exceptions,
+        unauthorisedOutOfArea: unauthorisedOutOfAreaIn(lines),
         subtotalCents,
         byZone: zoneBreakdown(lines),
         byOutcome: outcomeSplit(lines),
@@ -522,6 +577,13 @@ export function createInvoicesRouter({ client }: { client: Client }): Router {
             currency: String(invoice['currency']),
             lines,
             exceptions,
+            /* ── COMPUTED FROM THE LINES, NOT FROM THE ORDERS, which is what
+               makes it work on an issued invoice too. The marker is inside
+               the note, the note is stored when the invoice is issued, so
+               this answers "which lines might UH refuse" months later --
+               when it is actually asked -- and not only while the draft can
+               still be rebuilt from live orders. */
+            unauthorisedOutOfArea: unauthorisedOutOfAreaIn(lines),
             adjustments,
             ...groups,
             subtotal: toDollars(subtotalCents),
