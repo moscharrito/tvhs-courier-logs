@@ -233,6 +233,11 @@ export function bootLegacy(config: Config, database: Database, logger: Logger = 
         : unavailableOptimizer(
             'Google Route Optimization is not configured on this server '
             + '(GOOGLE_ROUTE_OPTIMIZATION_PROJECT_ID, _CLIENT_EMAIL, _PRIVATE_KEY).',
+            /* AND THE SHORT FORM GOES TO /health, which is the only place
+               anybody looks when the Cluster button has quietly gone back
+               to splitting by postcode. config.ts knows which of the four
+               ways this can be off actually happened. */
+            `off -- ${config.routing.off ?? 'reason unknown'}`,
         );
 
     legacy.app.use(createHealthRouter({

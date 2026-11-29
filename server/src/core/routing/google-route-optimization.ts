@@ -119,12 +119,25 @@ export function signJwt(
 }
 
 /** Refuses everything, and says why. Mirrors unavailableProvider in core/geo. */
-export function unavailableOptimizer(reason: string): Optimizer {
+/**
+ * The stand-in used when routing is not configured.
+ *
+ * `reason` is the sentence a dispatcher sees when they press the button, and
+ * is as long as it needs to be. `summary` is the few words /health prints,
+ * and defaults to a bare "off" only so that a caller with nothing useful to
+ * say is not forced to invent something: legacy.ts always passes one, built
+ * by config.ts, because "off" alone describes four different situations and
+ * tells you which of them you are in. Config['routing'].off has that story.
+ *
+ * NEITHER MAY CARRY A VALUE. /health needs no login, so variable names are
+ * as far as this goes -- never a key, a project id or an account.
+ */
+export function unavailableOptimizer(reason: string, summary = 'off'): Optimizer {
     return {
         available: false,
         reason,
         optimize: () => Promise.reject(new RouteOptimizationError(reason, 0, '')),
-        describe: () => 'off',
+        describe: () => summary,
     };
 }
 

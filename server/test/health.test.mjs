@@ -486,7 +486,19 @@ describe('what /health says about driving-distance routing', () => {
            it and prove nothing about that. */
         const res = await srv.agent().get('/health');
         expect(res.status).toBe(200);
-        expect(res.body.routing).toBe('off');
+        /* ── AND IT SAYS WHICH WAY IT IS OFF, SINCE 28 NOVEMBER 2026.
+         *
+         * It read exactly "off" before, which is true of four different
+         * situations and distinguishes none of them -- and the one that
+         * actually happened in production, a variable name that did not
+         * match so nothing was set at all, is also the one the config
+         * warning stays silent about. An evening went into reading logs
+         * that had nothing in them. */
+        expect(res.body.routing).toMatch(/^off -- /);
+        /* The names, so somebody can compare them against the dashboard
+           without holding this repository open. */
+        expect(res.body.routing).toContain('GOOGLE_ROUTE_OPTIMIZATION_PROJECT_ID');
+        expect(res.body.routing).toContain('GOOGLE_ROUTE_OPTIMIZATION_PRIVATE_KEY');
     });
 
     it('puts no credential on an endpoint that needs no login', async () => {
@@ -497,5 +509,14 @@ describe('what /health says about driving-distance routing', () => {
         for (const leak of ['PRIVATE KEY', 'iam.gserviceaccount', 'oauth2.googleapis']) {
             expect(body, `${leak} reached an unauthenticated endpoint`).not.toContain(leak);
         }
+        /* THE NAMES ARE PUBLIC AND THE VALUES ARE NOT, which is the whole
+           line this endpoint walks now that it names variables. render.yaml
+           is in a public repository, so the names below give nothing away;
+           a project id, a service account or a key would. Asserted rather
+           than trusted, because the obvious next edit to that message is to
+           name the project or the service account alongside the variable
+           and be helpful. */
+        expect(body).not.toMatch(/BEGIN [A-Z ]*PRIVATE/);
+        expect(body).not.toMatch(/"routing":"[^"]*@/);
     });
 });

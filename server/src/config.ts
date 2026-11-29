@@ -179,6 +179,34 @@ export interface Config {
             /** PEM. Never logged. */
             privateKey: string;
         } | undefined;
+        /**
+         * WHY IT IS OFF, IN A FEW WORDS, OR NULL WHEN IT IS ON.
+         *
+         * ──────────────────────────────────────────────────────────────
+         * BECAUSE "off" WAS A DEAD END, AND IT COST AN EVENING.
+         *
+         * On 28 November 2026 the three variables were set in the Render
+         * dashboard and /health still read `routing: off`. That single word
+         * is true of four different situations -- none of the three set, one
+         * of them set, two of them set, and all three set with a private key
+         * that is not a PEM -- and it distinguishes none of them. Worse, the
+         * warning below only fires when SOME are present, so the commonest
+         * case of all, a name that does not match and therefore nothing set
+         * at all, produces no log line either. There was nothing to read.
+         *
+         * So the reason travels with the decision, reaches describe(), and
+         * comes out of /health. It is the same lesson as `files` saying
+         * "configured" against a bucket that refused every upload and `sms`
+         * saying "configured" while a paused flag stopped every message,
+         * both written up in core/http/health.ts: a status that cannot be
+         * acted on is not a status.
+         *
+         * NAMES ONLY, NEVER VALUES. /health is unauthenticated. The variable
+         * names are already public -- they are in render.yaml in a public
+         * repository -- and the key, the project id and the service account
+         * are not, so none of them appears here.
+         */
+        off: string | null;
     };
     /** Server-side session lifetimes, in minutes. Staff = admin, ops manager,
      *  dispatcher, client viewer. Courier = drivers on the road all day. */
@@ -630,8 +658,13 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
         'GOOGLE_ROUTE_OPTIMIZATION_CLIENT_EMAIL',
         'GOOGLE_ROUTE_OPTIMIZATION_PRIVATE_KEY',
     ] as const;
+    /* A FEW WORDS FOR /health, SET ON EVERY PATH OUT OF THIS BLOCK. See
+       Config['routing'].off for why a bare "off" was not enough. */
+    let routingOff: string | null = 'not configured: none of '
+        + `${routingKeys.join(', ')} is set`;
     const routingSet = routingKeys.filter((k) => e[k]);
     if (routingSet.length > 0 && routingSet.length < routingKeys.length) {
+        routingOff = `partly configured, missing ${routingKeys.filter((k) => !e[k]).join(', ')}`;
         warnings.push(
             'Google Route Optimization is partly configured and is therefore OFF. '
             + `Missing: ${routingKeys.filter((k) => !e[k]).join(', ')}`,
@@ -645,11 +678,13 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
            newlines passes through unchanged. */
         const pem = (e.GOOGLE_ROUTE_OPTIMIZATION_PRIVATE_KEY as string).replace(/\\n/g, '\n');
         if (!pem.includes('BEGIN') || !pem.includes('PRIVATE KEY')) {
+            routingOff = 'GOOGLE_ROUTE_OPTIMIZATION_PRIVATE_KEY is not a PEM private key';
             warnings.push(
                 'GOOGLE_ROUTE_OPTIMIZATION_PRIVATE_KEY does not look like a PEM private key, so routing is OFF. '
                 + 'It is the "private_key" field of the service account JSON, including the BEGIN and END lines.',
             );
         } else {
+            routingOff = null;
             googleRouting = {
                 projectId: e.GOOGLE_ROUTE_OPTIMIZATION_PROJECT_ID as string,
                 clientEmail: e.GOOGLE_ROUTE_OPTIMIZATION_CLIENT_EMAIL as string,
@@ -697,7 +732,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
             patientGeocodeAllowed: patientGeocode.allowed,
             patientGeocodeBasis: patientGeocode.basis as 'baa' | 'temporary grant' | 'none',
         },
-        routing: { google: googleRouting },
+        routing: { google: googleRouting, off: routingOff },
         retention: { locationTraceDays: e.RETENTION_LOCATION_TRACE_DAYS },
         sweepIntervalSeconds: e.SWEEP_INTERVAL_SECONDS,
         db: { url: dbUrl, authToken: e.TURSO_AUTH_TOKEN, kind: dbKind },

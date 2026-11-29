@@ -336,6 +336,57 @@ services:
       - key: PUBLIC_BASE_URL
         value: https://logs.izyglobalservices.com
 
+      # --- Clustering and sequencing by driving distance (Google Route
+      #     Optimization) ---
+      #
+      # DECLARED HERE FOR THE RECORD, AND RENDER WILL NOT ACT ON IT.
+      #
+      # Say that plainly, because the obvious reading of these three lines is
+      # that adding them does something. It does not. Render prompts for
+      # `sync: false` keys ONLY when a blueprint first creates a service; on
+      # every later sync of an existing blueprint it ignores them. This
+      # service was created long ago, so these three must be typed into the
+      # Environment tab by hand, exactly as the Twilio and SES credentials
+      # above were.
+      #
+      # What they are for, then: this file is the list of what the service
+      # needs, and routing was missing from it. On 28 November 2026 the
+      # values were set in the dashboard, /health still read `routing: off`,
+      # and the first guess was that a blueprint sync had deleted them --
+      # it had not, and Render's documentation is explicit that variables
+      # omitted from a blueprint are preserved. The real candidates are a
+      # name that does not match these three, or a private key that did not
+      # survive being pasted. /health now says which.
+      #
+      # ALL THREE OR NONE, AND NEVER A BOOT FAILURE. config.ts warns and
+      # carries on, unlike MAIL_ENABLED and FILES_ENABLED, which refuse to
+      # boot half-configured. The difference is what is lost: a dispatcher
+      # can still order a round by hand and the Cluster button still splits
+      # by postcode, so routing is a convenience and nothing optional may
+      # stop this service starting with live drivers filing against it.
+      #
+      # OPTIMIZATION, with a z, and the full word. Not OPTIMISATION, not
+      # ROUTING, not ROUTE_OPT. A name that does not match reads here as
+      # "not configured" and is the likeliest reason for an unexplained
+      # `routing: off`.
+      #
+      # THE PRIVATE KEY IS THE `private_key` FIELD OF THE SERVICE ACCOUNT
+      # JSON, including its BEGIN and END lines. Render stores the newlines
+      # escaped as \n, which config.ts undoes; a key pasted without the
+      # BEGIN line is refused with a sentence saying so rather than failing
+      # later inside a signature.
+      #
+      # The service account needs roleViewer plus the Route Optimization
+      # editor role on its own project, and the Route Optimization API
+      # enabled on that project. A missing role surfaces as Google's own
+      # refusal text in /health rather than as silence.
+      - key: GOOGLE_ROUTE_OPTIMIZATION_PROJECT_ID
+        sync: false
+      - key: GOOGLE_ROUTE_OPTIMIZATION_CLIENT_EMAIL
+        sync: false
+      - key: GOOGLE_ROUTE_OPTIMIZATION_PRIVATE_KEY
+        sync: false
+
       # --- Address lookup, and the test-phase exemption ---
       #
       # The key geocodes PHARMACY addresses, which are business addresses.

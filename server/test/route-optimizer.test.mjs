@@ -253,6 +253,28 @@ describe('what /health is told about routing', () => {
         expect(unavailableOptimizer('not configured').describe()).toBe('off');
     });
 
+    it('says WHICH way it is off when the caller knows, and it did not', () => {
+        /* ── WHY THE SECOND ARGUMENT EXISTS, AND IT COST AN EVENING.
+         *
+         * On 28 November 2026 the three variables were set in the Render
+         * dashboard and /health still read `routing: off`. One word, four
+         * possible situations: nothing set, one set, two set, or all three
+         * set with a private key that is not a PEM. And the config warning
+         * only fires when SOME are present, so the commonest case of all --
+         * a variable name that does not match, therefore nothing set --
+         * wrote no log line either. There was nothing anywhere to read.
+         *
+         * config.ts knows which of the four happened at the moment it
+         * decides, so it says so and the words come out of /health. */
+        expect(unavailableOptimizer('long sentence for the dispatcher', 'off -- partly configured, missing X')
+            .describe()).toBe('off -- partly configured, missing X');
+        /* The long form is still the long form: it is what a dispatcher
+           pressing the button is shown, and it is not the health line. */
+        const opt = unavailableOptimizer('long sentence for the dispatcher', 'off -- short');
+        expect(opt.reason).toBe('long sentence for the dispatcher');
+        expect(opt.describe()).not.toBe(opt.reason);
+    });
+
     it('does not claim to be working before anything has been routed', async () => {
         /* THE LESSON THIS ENDPOINT KEEPS RELEARNING. `files` read
            "configured" for weeks against a bucket that refused every
