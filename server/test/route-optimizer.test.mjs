@@ -247,3 +247,43 @@ describe('when it is not configured, which is most deployments', () => {
         expect(g.calls.optimize, 'nothing was sent for a round it could not route').toHaveLength(0);
     });
 });
+
+describe('what /health is told about routing', () => {
+    it('says off when nothing is configured, which is most deployments', () => {
+        expect(unavailableOptimizer('not configured').describe()).toBe('off');
+    });
+
+    it('does not claim to be working before anything has been routed', async () => {
+        /* THE LESSON THIS ENDPOINT KEEPS RELEARNING. `files` read
+           "configured" for weeks against a bucket that refused every
+           upload; `sms` read "configured" through a test that sent
+           nothing. Three variables being present is a weaker fact than
+           anybody reads it as, so it says so in words. */
+        const g = fakeGoogle({ solve: nearestSolve });
+        const opt = createOptimizer(CONFIG, { logger, fetchImpl: g.fetchImpl, sleep: async () => {} });
+        expect(opt.describe()).toBe('configured, nothing routed yet');
+
+        await sequenceByRoad(STOPS, ORIGIN, opt);
+        expect(opt.describe()).toBe('working: 1 routed');
+    });
+
+    it('says it is failing, and what Google said, after a refusal', async () => {
+        const g = fakeGoogle({ solve: nearestSolve, optimizeStatus: 403 });
+        const opt = createOptimizer(CONFIG, { logger, fetchImpl: g.fetchImpl, sleep: async () => {} });
+        await expect(sequenceByRoad(STOPS, ORIGIN, opt)).rejects.toThrow();
+        expect(opt.describe()).toMatch(/^FAILING: 1 refused -- last: HTTP 403/);
+        expect(opt.describe(), 'Google names the fault better than we could')
+            .toMatch(/Permission denied on project/);
+    });
+
+    it('carries NOTHING about the request, which held patient coordinates', async () => {
+        const g = fakeGoogle({ solve: nearestSolve, optimizeStatus: 403 });
+        const opt = createOptimizer(CONFIG, { logger, fetchImpl: g.fetchImpl, sleep: async () => {} });
+        await expect(sequenceByRoad(STOPS, ORIGIN, opt)).rejects.toThrow();
+        const line = opt.describe();
+        /* /health is unauthenticated. */
+        for (const leak of ['29.5', '-98.5', 'tag-test', 'robot@', 'BEGIN']) {
+            expect(line, `${leak} reached an unauthenticated endpoint`).not.toContain(leak);
+        }
+    });
+});

@@ -476,3 +476,26 @@ describe('structured request log', () => {
         expect(lines.find((l) => l.path === '/health').level).toBe('debug');
     });
 });
+
+describe('what /health says about driving-distance routing', () => {
+    it('reports it off on a server with no credentials, which is this one', async () => {
+        /* THROUGH THE BOOTED SERVER, not a router assembled here, because
+           what could break is the wiring: the optimizer is built in
+           legacy.ts and had to move ABOVE the health router to be reported
+           by it. A hand-built router would pass whatever this test handed
+           it and prove nothing about that. */
+        const res = await srv.agent().get('/health');
+        expect(res.status).toBe(200);
+        expect(res.body.routing).toBe('off');
+    });
+
+    it('puts no credential on an endpoint that needs no login', async () => {
+        /* /health is unauthenticated. The routing line can carry Google's
+           own refusal text, which is why it is worth saying out loud that
+           nothing from the service account may travel with it. */
+        const body = JSON.stringify((await srv.agent().get('/health')).body);
+        for (const leak of ['PRIVATE KEY', 'iam.gserviceaccount', 'oauth2.googleapis']) {
+            expect(body, `${leak} reached an unauthenticated endpoint`).not.toContain(leak);
+        }
+    });
+});

@@ -69,6 +69,23 @@ export interface Optimizer {
     readonly available: boolean;
     readonly reason: string | null;
     optimize(body: OptimizeToursBody): Promise<unknown>;
+    /**
+     * One line for /health, and it reports what has HAPPENED rather than
+     * what is configured.
+     *
+     * The distinction is this codebase's most expensive lesson, learned
+     * twice. `files` said "configured" for weeks against a bucket that
+     * refused every upload. `sms` said "configured" throughout the first
+     * real test, meaning only that three Twilio values were present while
+     * a paused flag in the database stopped every message. Both are
+     * written up in core/http/health.ts. "Three environment variables are
+     * filled in" is a weaker fact than anybody reads it as, so this says
+     * whether a request has actually been answered.
+     *
+     * Never a key, a project id, a coordinate or an order id: this
+     * endpoint is unauthenticated.
+     */
+    describe(): string;
 }
 
 type FetchLike = (url: string, init: RequestInit) => Promise<Response>;
@@ -107,6 +124,7 @@ export function unavailableOptimizer(reason: string): Optimizer {
         available: false,
         reason,
         optimize: () => Promise.reject(new RouteOptimizationError(reason, 0, '')),
+        describe: () => 'off',
     };
 }
 
@@ -121,6 +139,14 @@ export function createOptimizer(
 
     let token: string | null = null;
     let tokenExpiresMs = 0;
+
+    /* WHAT HAS ACTUALLY HAPPENED, for describe() below. Counters rather
+       than a log scrape, because the question "is routing working" is
+       asked by somebody who cannot see the logs -- which is everybody not
+       holding the Render dashboard. */
+    let answered = 0;
+    let failed = 0;
+    let lastFailure = '';
 
     async function accessToken(): Promise<string> {
         if (token !== null && now() < tokenExpiresMs - TOKEN_SKEW_MS) return token;
@@ -164,6 +190,13 @@ export function createOptimizer(
     return {
         available: true,
         reason: null,
+        describe(): string {
+            if (failed === 0 && answered === 0) return 'configured, nothing routed yet';
+            if (failed === 0) return `working: ${answered} routed`;
+            if (answered === 0) return `FAILING: ${failed} refused -- last: ${lastFailure}`;
+            return `working: ${answered} routed, ${failed} refused -- last: ${lastFailure}`;
+        },
+
         async optimize(body: OptimizeToursBody): Promise<unknown> {
             const url = `${ENDPOINT}/projects/${encodeURIComponent(config.projectId)}:optimizeTours`;
             /* Google is told how long it may spend; this is that plus slack,
@@ -184,8 +217,12 @@ export function createOptimizer(
 
                 if (res.ok) {
                     try {
-                        return JSON.parse(text) as unknown;
+                        const parsed = JSON.parse(text) as unknown;
+                        answered += 1;
+                        return parsed;
                     } catch {
+                        failed += 1;
+                        lastFailure = 'a response that is not JSON';
                         throw new RouteOptimizationError('Google returned a response that is not JSON', res.status, '');
                     }
                 }
@@ -204,6 +241,11 @@ export function createOptimizer(
                    patient coordinates; the status and Google's own sentence
                    do not, and they are what a person needs. */
                 logger.error('route optimization: refused', { status: res.status, message });
+                failed += 1;
+                /* Google's own sentence, trimmed. It names the fault -- the
+                   API not enabled, the role missing -- and contains nothing
+                   about the request, which held patient coordinates. */
+                lastFailure = `HTTP ${res.status}: ${message.slice(0, 120)}`;
                 throw new RouteOptimizationError(
                     res.status === 403
                         ? 'Google refused the routing request (403). Usually the Route Optimization API is not '

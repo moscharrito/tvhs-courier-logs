@@ -131,6 +131,11 @@ interface Deps {
      *  See recentSmsState in modules/uh/patient-sms.ts for what it reports
      *  and why none of it is a phone number. */
     smsRecent?: (() => Promise<string>) | undefined;
+    /** Driving-distance routing: 'off' when it is not configured, and
+     *  otherwise what the last requests to Google actually did. A function
+     *  because it changes after boot. See the Optimizer interface for why
+     *  this reports outcomes rather than whether three values are set. */
+    routing?: (() => string) | undefined;
     /** The planner's statistics, as of the last optimise. A function rather
      *  than a value because it changes after boot, and because asking the
      *  database on every health check would add five queries to an endpoint
@@ -157,7 +162,7 @@ export const STALE_AFTER_MINUTES = 10;
 
 export function createHealthRouter({
     client, version, commit, sweepIntervalSeconds, mailConfigured, mailRecent, mailAttempts, filesConfigured,
-    smsConfigured, smsRecent, statistics, filesHealth, trackingRetentionDays,
+    smsConfigured, smsRecent, statistics, filesHealth, trackingRetentionDays, routing,
 }: Deps): Router {
     const router = Router();
     const started = Date.now();
@@ -305,6 +310,12 @@ export function createHealthRouter({
                    way to answer "are the messages going out?" at all. */
                 sms: smsConfigured ? await smsState() : 'off',
             },
+            /* NOT UNDER `scheduler`, because nothing here is scheduled: a
+               routing request happens when a dispatcher presses Cluster or
+               Sequence. It sits with files and tracking, which are the
+               other things that either work or do not when somebody tries
+               them. */
+            routing: routing ? routing() : 'off',
             /* Off means a doorstep delivery is refused outright rather than
                recorded without its photograph, so this is an operational
                fact somebody needs, not a configuration detail.

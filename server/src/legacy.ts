@@ -217,6 +217,24 @@ export function bootLegacy(config: Config, database: Database, logger: Logger = 
      * few seconds, to answer a question whose answer changes twice a day. */
     let statisticsState: StatisticsState = 'unknown';
 
+    /* DRIVING ORDER AND DRIVING-DISTANCE CLUSTERING, WHEN THEY ARE
+       CONFIGURED, AND REFUSING CLEARLY WHEN THEY ARE NOT.
+       config.routing.google is undefined unless all three values are
+       present, so a deployment without them keeps the ZIP split and the
+       straight-line sequencing, and each button says why rather than
+       erroring.
+
+       BUILT HERE, ABOVE THE HEALTH ROUTER, because /health reports what it
+       has actually done. It was created down beside the runs router, which
+       is where it is used, and that is the wrong side of the one endpoint
+       that answers "is this working" for anybody without the dashboard. */
+    const routeOptimizer = config.routing.google
+        ? createOptimizer(config.routing.google, { logger })
+        : unavailableOptimizer(
+            'Google Route Optimization is not configured on this server '
+            + '(GOOGLE_ROUTE_OPTIMIZATION_PROJECT_ID, _CLIENT_EMAIL, _PRIVATE_KEY).',
+        );
+
     legacy.app.use(createHealthRouter({
         client: database.client,
         version: VERSION,
@@ -239,6 +257,7 @@ export function bootLegacy(config: Config, database: Database, logger: Logger = 
         filesHealth: filesProbe.state,
         smsConfigured: texter.available,
         smsRecent: () => recentSmsState(database.client),
+        routing: () => routeOptimizer.describe(),
         /* So "is tracking actually on in production" is a curl rather than a
            line in a boot log nobody outside the Render dashboard can read. */
         trackingRetentionDays: config.retention.locationTraceDays,
@@ -498,17 +517,6 @@ export function bootLegacy(config: Config, database: Database, logger: Logger = 
        deployment permission the button on Pickup locations needs, so that
        a round is in driving order without anybody having to remember a
        step beforehand. */
-    /* DRIVING ORDER, WHEN IT IS CONFIGURED AND REFUSING CLEARLY WHEN IT IS
-       NOT. config.routing.google is undefined unless all three values are
-       present, so a deployment without them keeps nearest and deadline
-       order and the road button says why rather than erroring. */
-    const routeOptimizer = config.routing.google
-        ? createOptimizer(config.routing.google, { logger })
-        : unavailableOptimizer(
-            'Google Route Optimization is not configured on this server '
-            + '(GOOGLE_ROUTE_OPTIMIZATION_PROJECT_ID, _CLIENT_EMAIL, _PRIVATE_KEY).',
-        );
-
     legacy.app.use('/api/projects/:pid/uh/runs', requireProject, createRunsRouter({
         client: database.client,
         lookup: geoLookup,
