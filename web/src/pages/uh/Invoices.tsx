@@ -322,8 +322,26 @@ export function Invoices() {
                         <h2>{open.number}</h2>
                         <span className={`izy-pill ${STATUS_TONE[open.status] ?? 'muted'}`}>{open.status}</span>
                     </div>
+                    {/* ── "4044 DELIVERIES" WAS THE LINE COUNT, WHICH CANNOT
+                        ANSWER THE QUESTION PEOPLE ASK IT. 29 November 2026,
+                        from "confirm we have priced every delivery in this
+                        cycle": this is the number anybody reaches for to
+                        check that, and an UNPRICED delivery is not in it. A
+                        draft with seventeen deliveries missing read 4,027
+                        and looked complete; priced, the same draft read
+                        4,044. The gap was only visible by noticing a red box
+                        further down and doing the addition.
+
+                        So the coverage is stated rather than implied. Every
+                        delivery in the period is a line or an exception, so
+                        the two add up to the whole, and the sentence says
+                        which case this is instead of leaving a reader to
+                        work it out from a box below the fold. */}
                     <p className="izy-muted">
-                        {open.periodFrom} to {open.periodTo} · {open.lineCount} {open.lineCount === 1 ? 'delivery' : 'deliveries'}
+                        {open.periodFrom} to {open.periodTo} ·{' '}
+                        {open.exceptions.length === 0
+                            ? <>{open.lineCount} {open.lineCount === 1 ? 'delivery' : 'deliveries'}, all priced</>
+                            : <>{open.lineCount} of {open.lineCount + open.exceptions.length} deliveries priced</>}
                         {open.issuedAt && <> · issued {issuedDate(open.issuedAt)}</>}
                         {open.paidAt && <> · paid {open.paidAt.slice(0, 10)}</>}
                     </p>
@@ -349,27 +367,29 @@ export function Invoices() {
                             <Pager of={pagedExceptions} noun="unpriced deliveries" />
                         </div>
                     )}
-                    {/* ── BEFORE THE TOTAL AS WELL, and for the same reason the
-                        exceptions are: it changes what the number means.
-                        These lines ARE in the subtotal -- that is the change
-                        of 28 November 2026 -- and University Health may
-                        refuse them under Addendum 2 clause 9, so whoever
-                        issues this should know the size of that before they
-                        press the button rather than after the reply. */}
-                    {open.unauthorisedOutOfArea.count > 0 && (
-                        <div className="izy-alert warn" role="status">
-                            <b>
-                                {open.unauthorisedOutOfArea.count}{' '}
-                                {open.unauthorisedOutOfArea.count === 1 ? 'delivery is' : 'deliveries are'}{' '}
-                                out of area with no University Health authorisation on record,
-                                billed per mile at the BAFO rate: {money(open.unauthorisedOutOfArea.cents / 100)}.
-                            </b>{' '}
-                            {open.unauthorisedOutOfArea.count === 1 ? 'It is' : 'They are'} included in the
-                            total below. Addendum 2 clause 9 asks for prior approval, so{' '}
-                            {open.unauthorisedOutOfArea.count === 1 ? 'this line' : 'these lines'} can be
-                            queried. Record the approval against the order to clear this.
-                        </div>
-                    )}
+                    {/* ── THE CLAUSE-9 BANNER WAS HERE AND IS GONE, 29 November
+                        2026, at the business owner's instruction: "remove the
+                        warning message, totally unnecessary".
+
+                        IT STOOD FOR A DAY. Added on the 28th alongside the
+                        decision to bill unapproved out-of-area work rather
+                        than drop it, on the argument that a line University
+                        Health can refuse should not reach them unannounced.
+                        What that argument missed is who was reading it: on
+                        this contract nearly every out-of-area delivery is
+                        unapproved, so the banner fired on almost every draft
+                        and said the same thing every time. A warning that is
+                        always on is furniture, and furniture in a warning
+                        colour trains people past the warnings that are not.
+
+                        THE RECORD IS NOT LOST. Every one of those lines still
+                        carries NO_UH_AUTHORISATION_NOTE in its note, stored
+                        verbatim when the invoice is issued, and
+                        unauthorisedOutOfArea is still computed and returned.
+                        So "which of these might they query" is still
+                        answerable in March -- from the line, where the answer
+                        belongs, rather than from a banner nobody reads. Put
+                        it back only with something that makes it rare. */}
                     {open.excludedCount > 0 && !open.recomputes && (
                         <div className="izy-alert warn" role="status">{open.excludedNote}</div>
                     )}

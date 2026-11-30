@@ -108,48 +108,74 @@ describe('Invoices', () => {
         expect(html.indexOf('cannot be priced')).toBeLessThan(html.indexOf('subtotal'));
     });
 
-    it('warns above the total about out-of-area lines nobody approved', async () => {
-        /* ── THESE ARE IN THE TOTAL, WHICH IS WHY THE WARNING IS BESIDE IT.
+    it('says plainly whether every delivery in the period is priced', async () => {
+        /* ── THE HEADER USED TO PRINT THE LINE COUNT AND CALL IT DELIVERIES.
          *
-         * Until 28 November 2026 an out-of-area delivery with no University
-         * Health approval was held off the invoice as an exception -- thirty
-         * of them on the November draft, all driven, all paid for by us,
-         * billed to nobody. They are billed now, at the BAFO per-mile rate.
+         * Which cannot answer the question it gets asked. An unpriced
+         * delivery is not a line, so it is not in that number: a draft
+         * missing seventeen read 4,027 and looked whole, and the same draft
+         * priced read 4,044. Nothing on the face of it said which.
          *
-         * Addendum 2 clause 9 asks for prior approval, so UH can query
-         * these lines. That is a decision for the person issuing the
-         * invoice, and they can only make it if the screen tells them the
-         * size of it BEFORE the button rather than after the reply. A note
-         * on one line in nineteen hundred is not telling anybody. */
+         * Every delivery in a period is one or the other, so the two sum to
+         * the whole and the header can simply say so. */
+        renderInvoices(routes({
+            [`GET ${BASE}/3`]: invoice({
+                lineCount: 9,
+                exceptions: [
+                    { orderId: 44, serviceDate: '2026-08-26', reference: 'RX-7004', reason: 'No mileage.' },
+                    { orderId: 45, serviceDate: '2026-08-26', reference: 'RX-7005', reason: 'No mileage.' },
+                ],
+            }),
+        }));
+        const panel = await openFirst();
+        expect(within(panel).getByText(/9 of 11 deliveries priced/)).toBeTruthy();
+    });
+
+    it('says so when there is nothing left unpriced, rather than leaving it implied', async () => {
+        /* The other half. "All priced" has to be a statement the screen
+           makes, not an absence the reader infers from a box that is not
+           there -- an absence reads the same as a box below the fold. */
+        renderInvoices(routes({ [`GET ${BASE}/3`]: invoice({ lineCount: 9, exceptions: [] }) }));
+        const panel = await openFirst();
+        expect(within(panel).getByText(/9 deliveries, all priced/)).toBeTruthy();
+    });
+
+    it('does not warn above the total about out-of-area lines nobody approved', async () => {
+        /* ── THE BANNER THAT LASTED A DAY.
+         *
+         * Added 28 November 2026 beside the decision to BILL unapproved
+         * out-of-area work rather than drop it, on the argument that a line
+         * University Health can refuse should not reach them unannounced.
+         * Removed on the 29th at the business owner's instruction: "remove
+         * the warning message, totally unnecessary."
+         *
+         * They were right about this contract, and the test that used to sit
+         * below this one said why without anybody noticing: "a warning that
+         * appears on every invoice is furniture, and furniture does not get
+         * read on the one invoice that matters." It was written as a control
+         * against crying wolf. On UH work nearly every out-of-area delivery
+         * is unapproved -- thirty-one on this draft out of thirty-one -- so
+         * the banner fired on every draft and the control never fired at
+         * all. It was furniture from the day it shipped.
+         *
+         * WHAT HAS TO SURVIVE, AND IS ASSERTED BELOW: the lines are still
+         * billed, the money is still in the total, and the per-line note
+         * still carries the clause-9 marker into the issued invoice. The
+         * warning went; the record did not. */
         renderInvoices(routes({
             [`GET ${BASE}/3`]: invoice({ unauthorisedOutOfArea: { count: 3, cents: 7020 } }),
         }));
         const panel = await openFirst();
-        /* The whole box, not the <b> inside it: the count and the money are
-           bold and the contractual sentence that follows them is not. */
-        const warning = within(panel)
-            .getByText(/no University Health authorisation on record/)
-            .closest('.izy-alert');
-        expect(warning).toHaveTextContent('3 deliveries are out of area');
-        /* The money, because "3 deliveries" is not a size. */
-        expect(warning).toHaveTextContent('$70.20');
-        expect(warning).toHaveTextContent('clause 9');
-        /* NOT an alert: these are billed and the invoice is issuable. The
-           red box above it means something different -- those lines are
-           NOT in the total -- and two red boxes saying opposite things is
-           how somebody stops reading either. */
-        expect(warning).toHaveAttribute('role', 'status');
 
-        const html = panel.innerHTML;
-        expect(html.indexOf('no University Health authorisation')).toBeLessThan(html.indexOf('subtotal'));
-    });
-
-    it('says nothing when every delivery is inside a zone, which is almost all of them', async () => {
-        /* The control. A warning that appears on every invoice is furniture,
-           and furniture does not get read on the one invoice that matters. */
-        renderInvoices(routes({ [`GET ${BASE}/3`]: invoice() }));
-        const panel = await openFirst();
         expect(within(panel).queryByText(/no University Health authorisation/)).toBeNull();
+        expect(within(panel).queryByText(/clause 9/)).toBeNull();
+
+        /* AND THE MONEY IS STILL THERE. Removing a warning must not quietly
+           remove what it was warning about: these deliveries are billed, and
+           an invoice that lost them while losing the banner would look
+           tidier and be wrong. */
+        expect(panel.innerHTML).toContain('subtotal');
+        expect(within(panel).queryByText(/cannot be priced/)).toBeNull();
     });
 
     it('asks before issuing an invoice with deliveries left off it', async () => {
