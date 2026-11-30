@@ -400,26 +400,72 @@ describe('a round too small to send anybody out for', () => {
         return sizes([...head, 1])(body);
     };
 
-    it('asks again for fewer drivers rather than patching the answer', async () => {
-        /* 24 stops, 4 ticked. The stand-in leaves a one-stop tail until it
-           is asked for 3, and then splits 8/8/8. */
-        const o = optimizerOf(tailUntil(3));
+    it('asks again for fewer drivers when the list cannot fill the ones ticked', async () => {
+        /* 24 stops, 6 ticked, a floor of 5. Six rounds of five needs
+           thirty, so this list genuinely cannot seat six drivers -- that
+           is the case the re-solve exists for, and the number it can seat
+           is floor(24 / 5) = 4. The stand-in leaves a one-stop tail until
+           it is asked for 4, and then splits 6/6/6/6. */
+        const o = optimizerOf(tailUntil(4));
         const stops = dayOf(24);
         const out = await balanceByRoad(
-            stops, { drivers: 4, maxSpreadMiles: 10, minStopsPerRun: 5 }, roadDeps(o),
+            stops, { drivers: 6, maxSpreadMiles: 10, minStopsPerRun: 5 }, roadDeps(o),
         );
 
         /* TWO REQUESTS, which is the whole mechanism: the second one asks a
            different question rather than editing the first answer. */
         expect(o.bodies).toHaveLength(2);
-        expect(o.bodies[0].model.vehicles).toHaveLength(4);
-        expect(o.bodies[1].model.vehicles).toHaveLength(3);
+        expect(o.bodies[0].model.vehicles).toHaveLength(6);
+        expect(o.bodies[1].model.vehicles).toHaveLength(4);
 
-        expect(out.rounds).toHaveLength(3);
+        expect(out.rounds).toHaveLength(4);
         expect(out.rounds.flatMap((r) => r.run.orderIds).sort((a, b) => a - b))
             .toEqual(stops.map((x) => x.id).sort((a, b) => a - b));
         const said = out.notes.join(' ');
-        expect(said).toMatch(/Asked again for 3 drivers rather than 4/);
+        expect(said).toMatch(/Asked again for 4 drivers rather than 6/);
+    });
+
+    it('keeps every driver the dispatcher ticked when the list can fill them', async () => {
+        /* ── THE BUG THIS FILE DID NOT CATCH, 30 November 2026.
+         *
+         * Six drivers ticked, 117 stops, four rounds came back: 37, 32, 25
+         * and 23. Two drivers stood down on a day with nineteen stops
+         * going spare each.
+         *
+         * Two causes, and the test needs both fixed to pass. The cap was
+         * the even share plus a quarter, which at six seats is 25 -- and
+         * five vehicles at 25 hold 125, so the solver could satisfy every
+         * constraint while leaving a seat empty. Then the floor loop read
+         * the resulting thin rounds as "this list only supports four
+         * drivers" and asked Google again for four, which is where 37
+         * came from: it is exactly the cap at four seats.
+         *
+         * A thin round is not evidence a driver is surplus. 117 stops at a
+         * floor of 6 supports nineteen rounds; what it was evidence of is
+         * a solver given room to be lazy. */
+        const o = optimizerOf();
+        const stops = dayOf(117);
+        const out = await balanceByRoad(
+            stops, { drivers: 6, maxSpreadMiles: 10, minStopsPerRun: 6 }, roadDeps(o),
+        );
+
+        expect(o.bodies, 'nothing here warrants a second question').toHaveLength(1);
+        expect(out.rounds).toHaveLength(6);
+        expect(out.notes.join(' ')).not.toMatch(/Asked again/);
+
+        /* THE CAP HAS TO MAKE THE LAST SEAT NECESSARY, which is the part
+           the old slack got wrong. Asserted as the arithmetic a solver
+           would do -- could one fewer vehicle hold the list? -- rather
+           than against a number copied from the code it is testing. */
+        const { vehicles, shipments } = o.bodies[0].model;
+        const cap = Number(vehicles[0].loadLimits.stops.maxLoad);
+        expect(cap * (vehicles.length - 1)).toBeLessThan(shipments.length);
+        expect(cap * vehicles.length).toBeGreaterThanOrEqual(shipments.length);
+
+        /* And the rounds come out even rather than 37 against 23. */
+        const sizes = out.rounds.map((r) => r.run.orderIds.length).sort((a, b) => a - b);
+        expect(sizes[sizes.length - 1] - sizes[0]).toBeLessThanOrEqual(2);
+        expect(out.rounds.flatMap((r) => r.run.orderIds)).toHaveLength(117);
     });
 
     it('leaves a small day alone instead of collapsing it onto one driver', async () => {

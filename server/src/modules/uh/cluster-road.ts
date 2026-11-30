@@ -382,13 +382,39 @@ export async function balanceByRoad(
     /** One solve, for a given number of drivers. Returns the membership of
      *  each non-empty round. */
     async function solveFor(seatCount: number): Promise<Array<Array<Clusterable & { lat: number; lng: number }>>> {
-        /* EVERY SEAT IS OFFERED AND THE CAP IS THE EVEN SHARE PLUS SLACK.
-           Without a cap the solver is free to give one driver the lot
-           whenever that is the shortest total drive, which it often is --
-           the cheapest route for a fleet is frequently one van doing
-           everything while the others stay at the kerb. The dispatcher
-           ticked these people because they are standing there. */
-        const perDriver = Math.max(1, Math.ceil((placed.length / seatCount) * 1.25));
+        /* ── EVERY SEAT IS OFFERED, AND THE CAP IS TIGHT ENOUGH TO FILL THEM.
+         *
+         * Without a cap the solver gives one driver the lot whenever that
+         * is the shortest total drive, which it often is: the cheapest
+         * route for a fleet is frequently one van doing everything while
+         * the others stay at the kerb. The dispatcher ticked these people
+         * because they are standing there.
+         *
+         * A CAP OF "EVEN SHARE x 1.25" WAS NOT ENOUGH, and 30 November
+         * 2026 showed why. Six drivers, 117 stops: the cap came out at 25,
+         * and five vehicles at 25 hold 125, so the solver could satisfy
+         * every constraint while leaving a seat empty -- and did. The
+         * slack meant to let a cluster be uneven was also permission to
+         * drop a driver.
+         *
+         * So the cap is additionally held below the point where seatCount
+         * - 1 vehicles could carry the list. At 117 and six seats that is
+         * 23: five times 23 is 115, two short, so the sixth seat has to be
+         * used. The rounds then come out between 20 and 23 rather than
+         * 37/32/25/23, which is also what "distribute equally" means.
+         *
+         * THE SLACK STILL APPLIES WHERE IT IS THE SMALLER OF THE TWO, so a
+         * fleet with room to spare keeps the freedom to make a tidy round
+         * uneven. And the even share is the floor of all this: a cap below
+         * it could not seat the list at all. */
+        const evenShare = Math.ceil(placed.length / seatCount);
+        const withSlack = Math.ceil(evenShare * 1.25);
+        /* The largest cap at which one fewer vehicle cannot hold the lot.
+           Infinite for a single seat, where there is nothing to force. */
+        const fillsEverySeat = seatCount > 1
+            ? Math.ceil(placed.length / (seatCount - 1)) - 1
+            : Number.POSITIVE_INFINITY;
+        const perDriver = Math.max(1, Math.min(withSlack, Math.max(evenShare, fillsEverySeat)));
         const plan = validatePlan({
             label: 'TAG/split',
             depot: deps.depot,
@@ -474,7 +500,29 @@ export async function balanceByRoad(
         if (viable === 0) break;
         /* Never more rounds than the list can fill at the floor. */
         const fillable = Math.max(1, Math.floor(placed.length / floor));
-        const next = Math.max(1, Math.min(viable, fillable));
+        /* ── AND NEVER FEWER DRIVERS THAN THE LIST CAN ACTUALLY FILL.
+         *
+         * 30 November 2026. Six drivers were ticked, four rounds came
+         * back, and this loop is where the other two went. Google returned
+         * a lopsided six-way split with a thin round or two in it, and the
+         * old code took `viable` -- the number of rounds that happened not
+         * to be thin -- as the number of drivers to ask for next. Two thin
+         * rounds therefore cost two drivers, on a day of 117 stops where
+         * every one of the six could have had nineteen.
+         *
+         * `viable` answers "how many rounds did the solver choose to
+         * fill", which is a fact about one answer. The question here is
+         * "how many rounds can this list support", which is a fact about
+         * the list: floor(stops / floor). When that is at least the number
+         * asked for, a thin round is the solver failing to balance, and
+         * the remedy is a tighter cap in solveFor -- not standing a driver
+         * down.
+         *
+         * So the loop now only runs when the list genuinely cannot fill
+         * the seats, which is what the paragraph above always said it was
+         * for. */
+        if (fillable >= asked) break;
+        const next = Math.max(1, Math.min(asked - 1, fillable));
         if (next >= asked) break;
         asked = next;
         // eslint-disable-next-line no-await-in-loop
