@@ -228,26 +228,40 @@ describe('an address the lookup put somewhere implausible', () => {
         await sql('UPDATE sites SET lat = ?, lng = ? WHERE id = ?', [PHARMACY.lat, PHARMACY.lng, siteId]);
     });
 
-    it('refuses to bill it, and says the distance rather than hiding it', async () => {
+    it('bills it, because withholding a line is not this code\'s decision', async () => {
+        /* THE DEFAULT, SET BY THE BUSINESS OWNER on the evening of 29
+           November after seeing seventeen held back: "just use patient
+           address to calculate". The reasoning against is in the module
+           header and has not stopped being true -- it stopped being ours
+           to act on unasked. Deciding silently at midnight in a draft
+           builder is the failure that left thirty deliveries unbilled for
+           a month. */
         const id = await outOfAreaDelivery({ arrival: null, located: ANOTHER_STATE });
-        const result = await measure();
+        const line = (await measure()).measured.find((m) => m.orderId === id);
+        expect(line, 'no cap by default, so it bills however far out').toBeTruthy();
+        expect(line.basis).toBe(ADDRESS_BASIS);
+        expect(line.miles).toBeGreaterThan(400);
+    });
+
+    it('withholds it when a caller does ask for a cap, and quotes the distance', async () => {
+        /* The mechanism survives for whoever wants it back. QUOTED, NOT
+           SWALLOWED: a cap exists to stop a number reaching an invoice
+           unchecked, never to stop anybody seeing it. */
+        const id = await outOfAreaDelivery({ arrival: null, located: ANOTHER_STATE });
+        const result = await measureOutOfArea(client, {
+            projectId, from: DAY, to: DAY, dryRun: true, maxAddressMiles: 100,
+        });
 
         expect(result.measured.some((m) => m.orderId === id)).toBe(false);
-
-        /* QUOTED, NOT SWALLOWED. The cap exists to stop a number reaching an
-           invoice unchecked, not to stop anybody seeing it -- hiding it
-           would be the silent write-off this whole change exists to end. */
         const mine = result.blocked.find((b) => b.orderId === id);
         expect(mine.reason).toMatch(/Check the address/i);
         expect(mine.reason).toMatch(/\d{3}\.\d miles from the pharmacy/);
         expect(mine.miles).toBeGreaterThan(400);
-    });
 
-    it('counts it apart from the ones with nothing to measure at all', async () => {
-        /* Rolled in together, this reads as missing data, and the person
-           goes looking for a lookup to run rather than an address to check.
-           They are different problems with different remedies. */
-        const result = await measure();
+        /* Counted apart from the ones with nothing to measure at all.
+           Rolled in together this reads as missing data, and the person
+           goes looking for a lookup to run rather than an address to
+           check: different problems, different remedies. */
         const capped = result.unmeasured.find((u) => /further than \d+ miles/i.test(u.reason));
         expect(capped, 'the cap needs its own line in the summary').toBeTruthy();
         expect(capped.reason).toMatch(/adjustment/i);
@@ -277,15 +291,17 @@ describe('an address the lookup put somewhere implausible', () => {
         expect(line.miles).toBeCloseTo(haversineMiles(PHARMACY, FAR), 1);
     });
 
-    it('lets the caller move the line, because the number is not ours', async () => {
+    it('lets the caller set the line wherever they want it', async () => {
         /* The BAFO caps nothing -- $1.95 per one-way loaded mile and stop.
-           A hundred miles is a review line this code chose, so whoever runs
-           the contract has to be able to choose a different one. */
+           Any number here is somebody's judgement, so the same delivery
+           has to be able to come out either way depending on the figure
+           passed, and nothing in between may be baked in. */
         const id = await outOfAreaDelivery({ arrival: null, located: ANOTHER_STATE });
-        const generous = await measureOutOfArea(client, {
-            projectId, from: DAY, to: DAY, dryRun: true, maxAddressMiles: 600,
+        const ask = (maxAddressMiles) => measureOutOfArea(client, {
+            projectId, from: DAY, to: DAY, dryRun: true, maxAddressMiles,
         });
-        expect(generous.measured.some((m) => m.orderId === id)).toBe(true);
+        expect((await ask(600)).measured.some((m) => m.orderId === id)).toBe(true);
+        expect((await ask(200)).measured.some((m) => m.orderId === id)).toBe(false);
     });
 });
 

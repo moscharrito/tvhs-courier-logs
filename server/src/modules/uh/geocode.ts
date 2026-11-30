@@ -48,7 +48,7 @@ import type { Client } from '@libsql/client';
 import { requireProjectRole } from '../../core/projects/middleware';
 import { GeoUnavailableError, type Address } from '../../core/geo/provider';
 import { GeoQuotaError, type GeoLookup } from '../../core/geo/lookup';
-import { measureOutOfArea, BASIS_DESCRIPTION, GPS_BASIS, MAX_ADDRESS_MILES } from './mileage';
+import { measureOutOfArea, BASIS_DESCRIPTION, GPS_BASIS } from './mileage';
 
 interface Deps {
     client: Client;
@@ -397,14 +397,17 @@ export function createGeocodeRouter(
         });
         await req.audit('order.mileage', 'project', String(req.project!.id), {
             from, to, dryRun, considered: result.considered, measured: result.measured.length,
-            maxAddressMiles: maxAddressMiles ?? MAX_ADDRESS_MILES,
+            maxAddressMiles: maxAddressMiles ?? null,
         });
 
         res.status(dryRun ? 200 : 201).json({
             ...result,
             /* Said back, because a caller that passed nothing still needs
                to know which line the answer was measured against. */
-            maxAddressMiles: maxAddressMiles ?? MAX_ADDRESS_MILES,
+            /* Null says plainly that nothing was capped, which a reader
+               of this output has to be able to tell from a cap that
+               happened not to catch anything. */
+            maxAddressMiles: maxAddressMiles ?? null,
             /* TWO BASES SINCE 29 NOVEMBER, so the response can no longer
              * name one. Each measurement carries its own, and only the ones
              * actually used are explained -- a reader of this output should

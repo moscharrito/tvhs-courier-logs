@@ -394,6 +394,48 @@ describe('the miles, with nobody having run anything', () => {
         expect(twice.subtotalCents).toBe(once.subtotalCents);
     });
 
+    it('bills one located hundreds of miles out, and flags it on the line', async () => {
+        /* 29 NOVEMBER, EVENING. Seventeen deliveries were being held back
+           for being measured past a hundred miles from a lookup alone, and
+           the instruction was "just use patient address to calculate". So
+           they bill.
+
+           WHAT THE LINE STILL HAS TO SAY. Four hundred miles from an
+           address nobody confirmed is the line University Health query
+           first. Billed and flagged is the same bargain the clause-9
+           marker struck beside it: the money goes on the invoice, and the
+           person signing it can see which lines carry a question. */
+        const DAY = '2026-07-18';
+        const ANOTHER_STATE = { lat: 34.5, lng: -92.3 };
+        const o = await unmeasured(DAY, { located: ANOTHER_STATE });
+        const detail = await draftFor(DAY);
+
+        const line = detail.lines.find((l) => l.orderId === o.id);
+        expect(line, 'it must not be withheld any more').toBeTruthy();
+        expect(detail.exceptions.some((e) => e.orderId === o.id)).toBe(false);
+        expect(line.outOfAreaMiles).toBeGreaterThan(400);
+        expect(line.outOfAreaCents).toBe(Math.round(line.outOfAreaMiles * BAFO_PER_MILE * 100));
+
+        expect(line.note).toMatch(/no position recorded at the door/i);
+        expect(line.note).toMatch(/further out than a courier round usually reaches/i);
+    });
+
+    it('says nothing of the kind about an ordinary out-of-area run', async () => {
+        /* The control. Without it the flag above would pass against a
+           build that marked every address-measured line, which would make
+           it worthless by crying wolf on all of them -- and on this
+           contract most out-of-area work is Boerne, twenty-six miles. */
+        const DAY = '2026-07-19';
+        const o = await unmeasured(DAY, { located: BOERNE });
+        const line = (await draftFor(DAY)).lines.find((l) => l.orderId === o.id);
+
+        expect(line.outOfAreaMiles).toBeLessThan(100);
+        expect(line.note).not.toMatch(/further out than a courier round usually reaches/i);
+        /* The basis is still named, which is a different thing: every
+           straight-line figure says what it is. */
+        expect(line.note).toMatch(/straight-line/i);
+    });
+
     it('never recomputes a figure already recorded against the order', async () => {
         /* An agreed number wins over a measured one. This is how a disputed
            line gets settled: somebody writes the distance UH accepted, and

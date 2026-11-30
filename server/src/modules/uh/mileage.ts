@@ -141,20 +141,39 @@ export interface MileageResult {
  * journey; it is a long measurement of an imaginary one, and it over-bills
  * University Health -- the one direction this was built never to go.
  *
- * SO THE ADDRESS BASIS IS CAPPED AND THE GPS BASIS IS NOT. A phone that
- * recorded a position is evidence that a person was there. A lookup is
- * evidence that a string parsed. Beyond the cap the delivery becomes an
- * exception again -- but one that QUOTES THE FIGURE IT MEASURED, so the
- * person checking has the number in front of them and can take it as an
- * adjustment the moment they are satisfied the address is real.
+ * ── AND THE BUSINESS OWNER SAID BILL THEM, LATER THE SAME DAY.
  *
- * THE DEFAULT IS A REVIEW LINE, NOT A CONTRACT TERM. The BAFO caps nothing;
- * it says $1.95 per one-way loaded mile and stops. A hundred miles is one
- * leg at the outer edge of a day a courier could actually drive and return
- * from. It is set here rather than guessed per caller, and the caller may
- * override it, because the number belongs to whoever runs the contract.
+ * Shown the seventeen held back, the instruction was "just use patient
+ * address to calculate". So the cap is OFF by default and the paragraphs
+ * above stand as the reason somebody should be able to turn it back on,
+ * not as a thing this code does unasked.
+ *
+ * The argument did not stop being true; it stopped being this code's
+ * decision. Withholding a line is a judgement about money, and making it
+ * silently at midnight in a draft builder is precisely the failure that
+ * left thirty deliveries unbilled for a month in the first place. The
+ * person who signs the invoice can see what they are signing.
+ *
+ * WHAT SURVIVES IS THE FLAG. A long measurement from a looked-up address
+ * bills, and carries LONG_ADDRESS_NOTE saying so on the line -- stored
+ * when the invoice is issued, like the clause-9 marker beside it, so the
+ * question "which of these might they query" can still be asked in March.
+ * Billed and flagged, never billed quietly.
+ *
+ * THE CAP REMAINS AVAILABLE, through maxAddressMiles on every caller and
+ * ?maxAddressMiles on the endpoint. The BAFO caps nothing -- $1.95 per
+ * one-way loaded mile and stop -- so the number was never ours to set.
  */
-export const MAX_ADDRESS_MILES = 100;
+
+/** Past this, a looked-up measurement is remarkable enough to say so on
+ *  the line. A review line for the reader, not a limit on the billing. */
+export const LONG_ADDRESS_MILES = 100;
+
+/** Put on a line measured a long way out from a lookup alone. Prose, found
+ *  again by searching for it, for the reasons given at
+ *  NO_UH_AUTHORISATION_NOTE in invoices.ts. */
+export const LONG_ADDRESS_NOTE = 'Measured from the delivery address alone, with no position recorded at the '
+    + 'door to confirm it, and further out than a courier round usually reaches.';
 
 interface Row {
     id: number;
@@ -211,10 +230,12 @@ export function tooFarReason(miles: number, cap: number): string {
  */
 export async function resolveMissingMiles(
     client: Client,
-    { projectId, from, to, siteId, maxAddressMiles = MAX_ADDRESS_MILES }:
+    { projectId, from, to, siteId, maxAddressMiles = null }:
     {
         projectId: number; from: string; to: string; siteId?: number | null;
-        maxAddressMiles?: number;
+        /** Null, the default, means no cap: a looked-up address bills
+         *  however far out it lands. See the note at LONG_ADDRESS_MILES. */
+        maxAddressMiles?: number | null;
     },
 ): Promise<MileageResult> {
     const args: Array<number | string> = [projectId, from, to];
@@ -309,7 +330,9 @@ export async function resolveMissingMiles(
            rather than at the end, so that an order holding BOTH a wild
            address point and a sound arrival fix still bills from the fix:
            the bad half must not take the good half down with it. */
-        const tooFar = usable.filter((c) => c.basis === ADDRESS_BASIS && c.miles > maxAddressMiles);
+        const tooFar = maxAddressMiles === null
+            ? []
+            : usable.filter((c) => c.basis === ADDRESS_BASIS && c.miles > maxAddressMiles);
         const hit = usable.find((c) => !tooFar.includes(c));
 
         if (hit === undefined) {
@@ -319,7 +342,7 @@ export async function resolveMissingMiles(
                 orderId: Number(row.id),
                 serviceDate: String(row.service_date),
                 ...(furthest === undefined ? {} : { miles: Math.round(furthest.miles * 100) / 100 }),
-                reason: furthest === undefined
+                reason: furthest === undefined || maxAddressMiles === null
                     ? NO_DESTINATION_REASON
                     : tooFarReason(furthest.miles, maxAddressMiles),
             });
@@ -369,7 +392,7 @@ export async function measureOutOfArea(
     { projectId, from, to, dryRun = false, maxAddressMiles }:
     {
         projectId: number; from: string; to: string; dryRun?: boolean;
-        maxAddressMiles?: number;
+        maxAddressMiles?: number | null;
     },
 ): Promise<MileageResult> {
     const result = await resolveMissingMiles(client, {

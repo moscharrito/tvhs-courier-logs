@@ -202,7 +202,11 @@ async function main() {
             const far = sorted.filter((m) => m.miles > SANE_RADIUS_MILES).reverse();
             if (far.length > 0) {
                 say('');
-                say(`    ${far.length} of these will bill at over ${SANE_RADIUS_MILES} miles:`);
+                say(`    ${far.length} of these will bill at over ${SANE_RADIUS_MILES} miles.`);
+                say('    Nothing is withheld -- a looked-up address bills however far out it');
+                say('    lands -- but the long ones carry a note on the invoice saying so,');
+                say(`    and -MaxAddressMiles turns a cap back on if that is ever wanted.`);
+                say('');
                 for (const m of far.slice(0, 15)) {
                     say(`       ${pad(m.reference || '(no reference)', 16)} ${pad(m.serviceDate, 12)} ${m.miles.toFixed(1).padStart(7)} mi   ${m.basis}`);
                 }
@@ -235,7 +239,7 @@ async function main() {
             say('       Check the addresses. Where one is right, add its miles as an');
             say('       adjustment on the invoice. Where it is wrong, fix the address and');
             say('       look that day up again.');
-            say(`       To move the line instead:  -MaxAddressMiles 250`);
+            say('       Or drop -MaxAddressMiles to bill them all, which is the default.');
         }
         for (const u of r.unmeasured) {
             say('');

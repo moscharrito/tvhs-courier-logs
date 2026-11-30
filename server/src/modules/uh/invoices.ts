@@ -39,7 +39,10 @@ import { resolveSettings, type BillingSection } from '../../core/projects/settin
 import { DELETE_REASON_MIN } from './order-delete';
 import { priceOrder, createPricingCache, type PricedOrderRow } from './order-pricing';
 import { scheduleOn } from './zones';
-import { resolveMissingMiles, BASIS_NOTE, NO_ORIGIN_REASON, NO_DESTINATION_REASON } from './mileage';
+import {
+    resolveMissingMiles, BASIS_NOTE, NO_ORIGIN_REASON, NO_DESTINATION_REASON,
+    ADDRESS_BASIS, LONG_ADDRESS_MILES, LONG_ADDRESS_NOTE,
+} from './mileage';
 import { buildPdf, Page, PAGE, wrap } from '../../core/pdf/writer';
 
 type Handler = (req: Request, res: Response) => Promise<void>;
@@ -358,6 +361,17 @@ export async function buildDraft(
             note: [
                 ...pricing.notes,
                 ...(fill === undefined ? [] : [BASIS_NOTE[fill.basis] ?? '']),
+                /* BILLED AND FLAGGED, which is the whole of the 29 November
+                   evening decision. The owner's instruction was to bill
+                   these from the patient address however far out they land,
+                   and they do. What a long one does NOT do is go out
+                   looking like every other line: four hundred miles from a
+                   lookup nobody confirmed is the line University Health
+                   query first, and whoever signs this should know which
+                   ones those are before they send it rather than after. */
+                ...(fill !== undefined && fill.basis === ADDRESS_BASIS && fill.miles > LONG_ADDRESS_MILES
+                    ? [LONG_ADDRESS_NOTE]
+                    : []),
                 ...(unauthorised ? [NO_UH_AUTHORISATION_NOTE] : []),
             ].filter((n) => n !== '').join(' '),
             performedAt: pricing.measuredAt,
