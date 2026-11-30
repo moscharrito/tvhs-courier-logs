@@ -1458,6 +1458,17 @@ export interface RenderableInvoice {
 
 const MARGIN = 48;
 
+/**
+ * What goes in the Rate cell of the out-of-area row.
+ *
+ * Exported so a test can measure it against the column it has to fit in
+ * rather than against a screenshot somebody remembered to look at. The
+ * first version of this printed through the row's own label.
+ */
+export function outOfAreaRateLabel(perMile: number): string {
+    return `$${perMile.toFixed(2)} / loaded mile`;
+}
+
 /** The invoice, on paper. Same writer as the proof of delivery. */
 /**
  * THE STANDARD INVOICE IS THE SUMMARY ONE, and that is the default.
@@ -1795,15 +1806,29 @@ export function renderInvoice(
          * which left the one row on the page whose amount could not be
          * checked against anything -- $8,458.05 beside a blank. It has a
          * rate, it is just not a per-delivery one, so it says what it is.
-         * 30 November 2026, asked for in those words: "put 1.95 per one
-         * way loaded mile in Rate column". Smaller type because it is a
-         * sentence in a column sized for "$12.50". */
+         * 30 November 2026: "put 1.95 per one way loaded mile in Rate
+         * column".
+         *
+         * ── AND IT IS SHORT AND FULL SIZE, after the first attempt put the
+         * whole phrase in at 6.4pt to make it fit. It did not fit: the
+         * cell is right-aligned on x=178 and "Out of area" ends at 95.5,
+         * so 87.5pt of text started at 90.5 and printed straight through
+         * the label -- "Out of are$1.95 per one-way loaded mile". Shrinking
+         * type to fit a column is how that happens; the answer is fewer
+         * words, not smaller ones.
+         *
+         * At 8.5pt this matches every other rate in the column, which is
+         * the point -- a rate set in different type reads as a footnote
+         * rather than a rate. OUT_OF_AREA_RATE_GAP below is measured
+         * rather than eyeballed, and a test holds it. "One-way" and "from
+         * the originating pharmacy" live in the asterisk note, which is
+         * where the qualifications belong. */
         const n = /(\d)/.exec(z.zone)?.[1];
         const rate = rates && n ? rates.zone[Number(n) as 1 | 2 | 3 | 4 | 5] : undefined;
         if (rate !== undefined) {
             page.textRight(`$${rate.toFixed(2)}`, COL_RATE, y, { size: 8.5 });
         } else if (rates) {
-            page.textRight(`$${rates.outOfAreaPerMile.toFixed(2)} per one-way loaded mile`, COL_RATE, y, { size: 6.4 });
+            page.textRight(outOfAreaRateLabel(rates.outOfAreaPerMile), COL_RATE, y, { size: 8.5 });
         }
         page.textRight(z.delivered.count.toLocaleString('en-US'), COL_DCOUNT, y, { size: 8.5 });
         page.textRight(money(z.delivered.cents), COL_DAMT, y, { size: 8.5 });

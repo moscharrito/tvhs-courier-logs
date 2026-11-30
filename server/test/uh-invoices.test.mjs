@@ -9,7 +9,8 @@
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
 import ExcelJS from 'exceljs';
 import { startServer } from './helpers/server.mjs';
-import { toCents, toDollars, money, renderInvoice } from '../src/modules/uh/invoices.ts';
+import { toCents, toDollars, money, renderInvoice, outOfAreaRateLabel } from '../src/modules/uh/invoices.ts';
+import { textWidth } from '../src/core/pdf/writer.ts';
 
 const INVOICES = '/api/projects/uh/uh/invoices';
 const ORDERS = '/api/projects/uh/uh/orders';
@@ -1288,9 +1289,13 @@ describe('the invoice template', () => {
             subtotalCents: 11700, totalCents: 11700,
         }));
         expect(text).toContain('$117.00');
-        expect(text).toContain('$1.95 per one-way loaded mile');
+        /* Short, in the cell. "One-way" and "from the originating
+           pharmacy" are in the asterisk note below the table, because the
+           cell is 90pt wide and the sentence is not. */
+        expect(text).toContain('$1.95 / loaded mile');
         /* And the footnote no longer claims the row shows no rate. */
         expect(text).not.toMatch(/shows no zone rate/);
+        expect(text).toMatch(/per one-way loaded mile from the originating pharmacy/);
     });
 
     it('states the undelivered total on the front page, as a table and not a footnote', async () => {
@@ -1331,6 +1336,37 @@ describe('the invoice template', () => {
         expect(text).toContain('Surcharge (contract, flat per delivery)');
         expect(text).toContain('$22.00');
         expect(text).toContain('$1.95 per one-way loaded mile');
+    });
+
+    it('fits the out-of-area rate in its column instead of printing through the label', () => {
+        /* ── MEASURED, BECAUSE THE FIRST VERSION WAS EYEBALLED AND WRONG.
+         *
+         * The Rate cell is right-aligned on x = MARGIN + 130, and the row's
+         * own label "Out of area" runs from MARGIN + 5. Putting the full
+         * phrase "$1.95 per one-way loaded mile" in at 6.4pt took 87.5pt of
+         * a 90pt gap and started 5pt INSIDE the label, so the invoice went
+         * out reading "Out of are$1.95 per one-way loaded mile".
+         *
+         * Shrinking the type to make a sentence fit a numeric column is
+         * what caused that, so the guard is on the real geometry rather
+         * than on the font size: whatever the label says and whatever size
+         * it is set in, it has to clear the row title with room to spare.
+         *
+         * SAME SIZE AS EVERY OTHER RATE, deliberately. A rate set smaller
+         * than the rates above it reads as a footnote, and this one is the
+         * only thing explaining the largest figure in the table. */
+        const MARGIN = 48;
+        const COL_RATE = MARGIN + 130;
+        const SIZE = 8.5;
+
+        const labelEnd = MARGIN + 5 + textWidth('Out of area', 'Helvetica', SIZE);
+        const cell = outOfAreaRateLabel(1.95);
+        const startsAt = COL_RATE - textWidth(cell, 'Helvetica', SIZE);
+
+        expect(cell).toContain('1.95');
+        expect(cell).toMatch(/mile/i);
+        expect(startsAt - labelEnd, `"${cell}" starts at ${startsAt.toFixed(1)}, label ends at ${labelEnd.toFixed(1)}`)
+            .toBeGreaterThan(8);
     });
 
     it('says nothing about after hours anywhere on the document', async () => {
