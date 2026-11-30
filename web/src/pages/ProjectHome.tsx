@@ -126,6 +126,14 @@ export function ProjectHome() {
                 {canDispatch && (
                     <Link className="izy-btn secondary" to={`/projects/${project.code}/patient-replies`}>Patient replies</Link>
                 )}
+                {/* AND WHAT WE TEXTED THEM, next to it, because the two were
+                    confused for each other the first time somebody went
+                    looking for the morning's sends and found the replies
+                    page empty. Adjacent links are the cheapest way to say
+                    that one page is not the other. */}
+                {canDispatch && (
+                    <Link className="izy-btn secondary" to={`/projects/${project.code}/patient-texts`}>Patient texts</Link>
+                )}
                 {canDispatch && (
                     <Link className="izy-btn secondary" to={`/projects/${project.code}/reports`}>Performance</Link>
                 )}

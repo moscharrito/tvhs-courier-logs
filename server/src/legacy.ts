@@ -56,6 +56,7 @@ import { createPricingRouter } from './modules/uh/pricing-routes';
 import { createImportsRouter, MAX_UPLOAD_BYTES } from './modules/uh/imports';
 import { createListDropsRouter, MAX_DROP_BYTES } from './modules/uh/list-drops';
 import { createPatientRepliesRouter } from './modules/uh/patient-replies';
+import { createPatientTextsRouter } from './modules/uh/patient-texts';
 import { createOrdersRouter } from './modules/uh/orders';
 import { createReattemptRouter } from './modules/uh/reattempt';
 import { createStopRouter } from './modules/uh/stop';
@@ -504,6 +505,16 @@ export function bootLegacy(config: Config, database: Database, logger: Logger = 
         '/api/projects/:pid/uh/patient-replies',
         requireProject,
         createPatientRepliesRouter({ client: database.client }),
+    );
+    /* The other direction: what we texted them, and whether it arrived.
+       Same roles and the same reasoning, one step narrower -- see the
+       header of modules/uh/patient-texts.ts. Registered beside the replies
+       router rather than inside it because they are separate tables
+       answering separate questions. */
+    legacy.app.use(
+        '/api/projects/:pid/uh/patient-texts',
+        requireProject,
+        createPatientTextsRouter({ client: database.client }),
     );
     // Stop flow first: its /:id/arrive and friends must be matched before
     // the orders router's /:id, which would otherwise swallow them.

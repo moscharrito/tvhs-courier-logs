@@ -27,6 +27,7 @@ import { Roster } from '../pages/uh/Roster';
 import { DriverRecord } from '../pages/uh/DriverRecord';
 import { Discrepancies } from '../pages/uh/Discrepancies';
 import { PatientReplies } from '../pages/uh/PatientReplies';
+import { PatientTexts } from '../pages/uh/PatientTexts';
 import { Reports } from '../pages/uh/Reports';
 import { Invoices } from '../pages/uh/Invoices';
 import { OrderDetail } from '../pages/uh/OrderDetail';
@@ -163,6 +164,10 @@ export function App() {
                     reach the app and should be told why not rather than
                     bounced. */}
                 <Route path="/projects/:code/patient-replies" element={<DriverRoutesOnly><PatientReplies /></DriverRoutesOnly>} />
+                {/* The outbound half, guarded the same way and for a
+                    stronger reason: this one lists every patient number we
+                    texted in a day. */}
+                <Route path="/projects/:code/patient-texts" element={<DriverRoutesOnly><PatientTexts /></DriverRoutesOnly>} />
                 <Route path="/projects/:code/invoices" element={<DriverRoutesOnly><Invoices /></DriverRoutesOnly>} />
                 {/* NOT GUARDED, deliberately. This page checks the role itself and
                     answers "Not yours to see" with a sentence about somebody's

@@ -443,6 +443,13 @@ const MATRIX = [
        modules/uh/patient-replies.ts. */
     ['GET', `${UH}/patient-replies`, UH_DISPATCH, 'what patients texted back, and what is still outstanding'],
     ['POST', `${UH}/patient-replies/999999/handled`, UH_DISPATCH, 'mark one dealt with, reversibly'],
+    /* The outbound half, dispatch-only for a narrower reason than the
+       replies above it. The message is our own template and names no
+       pharmacy and no drug, so the BODY is not what decides this; the page
+       is a whole day of patient phone numbers, each beside a name and the
+       fact that a medical courier is coming. A site-scoped version for
+       counters is a reasonable thing to build later and is not this. */
+    ['GET', `${UH}/patient-texts`, UH_DISPATCH, 'what we texted patients, and whether it arrived'],
     ['GET', `${UH}/list-drops/999999/file`, UH_LIST_UPLOAD, 'a pharmacy may re-download its own'],
     /* Dispatch's word about our own work: a pharmacy saying "you have dealt
        with this" would be reporting on us rather than on them. */

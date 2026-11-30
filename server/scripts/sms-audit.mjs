@@ -63,7 +63,7 @@ const head = (text) => console.log(`\n── ${text}`);
 const line = (label, value) => console.log(`   ${String(label).padEnd(30)} ${value}`);
 const none = () => console.log('   (none)');
 
-console.log('\n  PATIENT TEXTS: what has been sent, and when.');
+console.log('\n  PATIENT TEXTS: what has been sent, when, and what came back.');
 console.log('  Read-only. No number, body, name or reference is printed.');
 
 /* ─────────────────────────────── the switch, so the report stands alone */
@@ -178,5 +178,99 @@ const outs = (await rows('SELECT COUNT(*) AS n FROM patient_optouts'))[0];
 line('numbers suppressed', Number(outs.n ?? 0));
 console.log('   Their decision, recorded once and permanently. Twilio refuses');
 console.log('   these at their end whatever this table says.');
+
+/* ─────────────────────────────────────────────────────────────────────────
+ * THE WAY BACK, ADDED 30 NOVEMBER 2026.
+ *
+ * WHY THIS BELONGS IN A REPORT ABOUT OUTBOUND MESSAGES.
+ *
+ * The Patient replies screen was opened that morning, after three hundred
+ * and seventy texts went out, and it was empty. An empty replies page has
+ * two possible meanings and the screen cannot tell them apart:
+ *
+ *   nobody replied -- which is ordinary, since our messages do not ask for
+ *   one and most people simply do not answer a robot; or
+ *
+ *   the inbound webhook is not wired to the number, so every reply that has
+ *   been sent to us was answered by Twilio's default empty response and
+ *   thrown away -- which is the thing patient-replies.ts exists to prevent
+ *   and which looks exactly the same from the screen.
+ *
+ * The second is worse than never having asked, because a patient who texts
+ * "I am not home today" has reasonably concluded they told us.
+ *
+ * WHAT SEPARATES THEM, WITHOUT TOUCHING TWILIO'S CONSOLE. The status
+ * callback and the inbound handler are two different URLs on the same
+ * server behind the same signature check. So if delivery receipts are
+ * coming back, the public URL resolves, the server is up and the signature
+ * secret matches -- and a silent inbound channel is then a configuration
+ * gap on the number itself rather than anything broken here. If no receipts
+ * are coming back either, the whole return path is down and the replies are
+ * the lesser half of that problem.
+ *
+ * SAME RULES AS EVERYTHING ABOVE: counts and dates, never a body, never a
+ * number. A reply is a patient's own unprompted words and is the last thing
+ * that should be printed into a report that gets pasted somewhere.
+ */
+head('Replies received from patients');
+const back = (await rows(
+    `SELECT COUNT(*) AS all_rows,
+            SUM(CASE WHEN handled_at IS NULL THEN 1 ELSE 0 END) AS waiting,
+            SUM(CASE WHEN order_id IS NULL THEN 1 ELSE 0 END) AS unmatched,
+            MAX(received_at) AS latest
+       FROM patient_replies`,
+))[0];
+line('replies stored', Number(back.all_rows ?? 0));
+line('not yet dealt with', Number(back.waiting ?? 0));
+/* The ones we could not tie to anything we sent. Listed as a count because
+   they are the likeliest to need a human, not because they are suspicious. */
+line('matched to no delivery', Number(back.unmatched ?? 0));
+line('most recent', back.latest ? String(back.latest).slice(0, 16).replace('T', ' ') : '(never)');
+
+const backDays = await rows(
+    `SELECT substr(received_at, 1, 10) AS day, COUNT(*) AS n
+       FROM patient_replies GROUP BY substr(received_at, 1, 10) ORDER BY day`,
+);
+if (backDays.length === 0) none();
+for (const r of backDays) line(String(r.day), `${r.n} received`);
+
+/* ─────────────────────────────── is the return path alive at all? */
+head('Is anything coming back from Twilio?');
+console.log('   Delivery receipts and inbound replies are different URLs on');
+console.log('   the same server, behind the same signature check. Receipts');
+console.log('   arriving proves the return path works; it is then the');
+console.log('   number\'s inbound webhook that would be unset.\n');
+const receipts = (await rows(
+    `SELECT COUNT(*) AS sent,
+            SUM(CASE WHEN provider_status != '' THEN 1 ELSE 0 END) AS with_status,
+            SUM(CASE WHEN delivered_at IS NOT NULL THEN 1 ELSE 0 END) AS confirmed
+       FROM patient_messages WHERE sent_at IS NOT NULL`,
+))[0];
+const sentRows = Number(receipts.sent ?? 0);
+const withStatus = Number(receipts.with_status ?? 0);
+line('sent, all time', sentRows);
+line('Twilio reported a status', withStatus);
+line('carrier confirmed delivery', Number(receipts.confirmed ?? 0));
+
+console.log('');
+if (sentRows === 0) {
+    console.log('   Nothing has been sent, so there is nothing to conclude.');
+} else if (withStatus === 0) {
+    console.log('   NOTHING is coming back. Every message was handed to Twilio');
+    console.log('   and no receipt has ever returned, so the status callback is');
+    console.log('   not reaching this server -- and neither will a reply. Check');
+    console.log('   the public URL and TWILIO_AUTH_TOKEN before blaming the');
+    console.log('   inbound webhook: both would fail this way.');
+} else if (Number(back.all_rows ?? 0) === 0) {
+    console.log('   Receipts ARE arriving, so the server is reachable and the');
+    console.log('   signature check passes. No reply has ever been stored.');
+    console.log('   That is consistent with nobody having replied, and equally');
+    console.log('   consistent with the inbound webhook being unset on the');
+    console.log('   number. The cheap way to tell: text the number and look at');
+    console.log('   the Patient replies screen.');
+} else {
+    console.log('   Receipts are arriving and replies have been stored, so both');
+    console.log('   halves of the return path have worked at least once.');
+}
 
 console.log('');
