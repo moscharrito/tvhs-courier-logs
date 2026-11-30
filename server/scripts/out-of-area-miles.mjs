@@ -247,6 +247,46 @@ async function main() {
 
     report(before, 'AS THINGS STAND');
 
+    /* ── WHERE THE WORK CAME FROM, WHICH IS THE QUESTION BEHIND THE OTHERS.
+     *
+     * On the 29 November run every out-of-area delivery in the period sat
+     * on ONE service date, in a contiguous block of order ids, with no
+     * external reference on any of them, geocoding to points scattered
+     * across the state. Real work does not arrive looking like that.
+     *
+     * Before anybody bills a line or chases an address, the first thing
+     * worth knowing is which uploaded file these came off. A filename and
+     * a row count answer it and describe nobody, which is why this reads
+     * the uploads index rather than the orders. */
+    const whichDays = [...new Set([
+        ...(before.measured ?? []).map((m) => m.serviceDate),
+        ...(before.blocked ?? []).map((b) => b.serviceDate),
+    ])].sort();
+    if (whichDays.length > 0) {
+        say('  WHERE THESE CAME FROM');
+        if (whichDays.length === 1) {
+            say(`    Every one of them is on ${whichDays[0]}. A period of out-of-area work`);
+            say('    landing entirely on a single day is worth a second look by itself.');
+        } else {
+            say(`    Spread over ${whichDays.length} service dates: ${whichDays.join(', ')}`);
+        }
+        for (const d of whichDays) {
+            const res = await call(`${api}/imports?serviceDate=${d}`);
+            const lists = Array.isArray(res.body) ? res.body : [];
+            if (lists.length === 0) {
+                say(`      ${d}   no uploaded list -- these were keyed in or seeded, not imported`);
+                continue;
+            }
+            for (const l of lists) {
+                say(`      ${d}   ${pad(l.sourceFilename || '(no filename)', 40)} ${String(l.orderCount).padStart(4)} orders  [${l.status}]`);
+            }
+        }
+        say('');
+        say('    A file named for a test, a rehearsal or a mock is not billable work,');
+        say('    whatever the mileage says. Clear it rather than pricing it.');
+        say('');
+    }
+
     /* Which days would be cleared by looking the addresses up. */
     const needAddress = (before.blocked ?? []).filter((b) => /has not been located/i.test(b.reason));
     const days = [...new Set(needAddress.map((b) => b.serviceDate))].sort();
