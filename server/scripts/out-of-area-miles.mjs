@@ -164,6 +164,45 @@ async function main() {
                that can be wrong. */
             say(`    ${r.measured.length} can be measured now, ${miles.toFixed(1)} miles in total.`);
             for (const [b, n] of byBasis) say(`      ${pad(b, 24)} ${n}`);
+
+            /* ── THE SPREAD, WHICH THE TOTAL HIDES.
+             *
+             * On 29 November the first real run of this printed "30 can be
+             * measured now, 4336.9 miles in total" and nothing else. That
+             * is 145 miles a delivery. Boerne, the usual out-of-area
+             * destination, is twenty-six. A total is exactly the shape of
+             * number that gets believed because it is too big to picture,
+             * and this one was about to go on an invoice.
+             *
+             * So the distribution prints, and anything past a radius no
+             * courier drives in a day is named individually. A geocoder
+             * that resolves a thin address to the middle of the state
+             * fails this way -- plausible-looking coordinates, absurd
+             * distance -- and the straight-line argument that this can
+             * only ever UNDER-bill does not survive it. */
+            const sorted = [...r.measured].sort((a, b) => a.miles - b.miles);
+            const at = (f) => sorted[Math.min(sorted.length - 1, Math.floor(f * sorted.length))].miles;
+            say('');
+            say(`    shortest ${at(0).toFixed(1)} mi    median ${at(0.5).toFixed(1)} mi    longest ${sorted[sorted.length - 1].miles.toFixed(1)} mi`);
+
+            const SANE_RADIUS_MILES = 75;
+            const far = sorted.filter((m) => m.miles > SANE_RADIUS_MILES).reverse();
+            if (far.length > 0) {
+                say('');
+                say(`    ** ${far.length} ${far.length === 1 ? 'is' : 'are'} further than ${SANE_RADIUS_MILES} miles out. CHECK THESE BEFORE ISSUING. **`);
+                say('       A straight line that long is another city. The usual cause is a');
+                say('       delivery address the geocoder could not pin down, resolved to a');
+                say('       county or state centroid, which looks like a coordinate and bills');
+                say('       like a journey nobody made.');
+                say('');
+                for (const m of far.slice(0, 15)) {
+                    say(`       ${pad(m.reference, 16)} ${pad(m.serviceDate, 12)} ${m.miles.toFixed(1).padStart(7)} mi   ${m.basis}`);
+                }
+                if (far.length > 15) say(`       ... and ${far.length - 15} more`);
+                say('');
+                say('       Where the address is wrong, fix the address and look that day up');
+                say('       again. Where it is right, the mileage is right.');
+            }
         }
         for (const u of r.unmeasured) {
             say('');
