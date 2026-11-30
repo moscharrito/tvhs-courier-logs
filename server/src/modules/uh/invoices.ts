@@ -1789,12 +1789,22 @@ export function renderInvoice(
         uCents += z.undelivered.cents;
 
         page.text(`${titled(z.zone)}`, MARGIN + 5, y, { size: 8.5 });
-        /* The rate for the zone this row is about, read off its label. Out
-           of area has no zone rate by definition and prints none rather
-           than the wrong one; it is billed per mile. */
+        /* The rate for the zone this row is about, read off its label.
+         *
+         * OUT OF AREA HAS NO ZONE RATE and used to print an empty cell,
+         * which left the one row on the page whose amount could not be
+         * checked against anything -- $8,458.05 beside a blank. It has a
+         * rate, it is just not a per-delivery one, so it says what it is.
+         * 30 November 2026, asked for in those words: "put 1.95 per one
+         * way loaded mile in Rate column". Smaller type because it is a
+         * sentence in a column sized for "$12.50". */
         const n = /(\d)/.exec(z.zone)?.[1];
         const rate = rates && n ? rates.zone[Number(n) as 1 | 2 | 3 | 4 | 5] : undefined;
-        if (rate !== undefined) page.textRight(`$${rate.toFixed(2)}`, COL_RATE, y, { size: 8.5 });
+        if (rate !== undefined) {
+            page.textRight(`$${rate.toFixed(2)}`, COL_RATE, y, { size: 8.5 });
+        } else if (rates) {
+            page.textRight(`$${rates.outOfAreaPerMile.toFixed(2)} per one-way loaded mile`, COL_RATE, y, { size: 6.4 });
+        }
         page.textRight(z.delivered.count.toLocaleString('en-US'), COL_DCOUNT, y, { size: 8.5 });
         page.textRight(money(z.delivered.cents), COL_DAMT, y, { size: 8.5 });
         if (z.undelivered.count > 0) {
@@ -1831,7 +1841,20 @@ export function renderInvoice(
             y -= 15;
         };
         extra('STAT surcharge', sur.statCount, rates.stat, sur.statCents);
-        extra('After-hours surcharge', sur.afterHoursCount, rates.afterHours, sur.afterHoursCents);
+        /* ── AFTER HOURS IS OFF THE INVOICE. 30 November 2026: "remove any
+         * writing of after hours totally from the Invoice PDF".
+         *
+         * PRINTED ONLY WHERE THE MONEY IS GENUINELY ON THE DOCUMENT, which
+         * since priceFor stopped charging it can only be an invoice ISSUED
+         * BEFORE that change and reprinted now. An issued invoice bills
+         * from its stored lines and never reprices, so those cents are
+         * still inside its total -- and a document whose rows no longer
+         * add up to the figure at the bottom is worse than one naming a
+         * surcharge nobody levies any more. On every current invoice this
+         * is zero and nothing is drawn. */
+        if (sur.afterHoursCents > 0) {
+            extra('After-hours surcharge', sur.afterHoursCount, rates.afterHours, sur.afterHoursCents);
+        }
     }
 
     rule();
@@ -1847,8 +1870,9 @@ export function renderInvoice(
             + 'charge, not on top of it, which is why a zone can show fewer deliveries than it has '
             + 'stops. The proof of attempt is held with the delivery record and is available on request.');
         note('*Zone 4 and Zone 5 rates may be set by ZIP code or community in the Bid Table, so a delivery '
-            + 'in those zones may be priced at its own rate rather than the one shown. Out-of-area work is '
-            + 'billed per one-way mile and shows no zone rate.');
+            + 'in those zones may be priced at its own rate rather than the one shown. Out-of-area work has '
+            + 'no zone rate: it is billed per one-way loaded mile from the originating pharmacy, and its '
+            + 'amount is the sum of each delivery\'s miles at that rate.');
 
         room(120);
         page.rect(MARGIN, y - 4, RIGHT - MARGIN, 15, { fill: 0.93, grey: 0.93 });
@@ -1861,11 +1885,13 @@ export function renderInvoice(
             y -= 15;
         };
         surcharge('STAT', `$${rates.stat.toFixed(2)}`);
-        surcharge('After hours (requested and performed 8:00 pm - 7:00 am)', `$${rates.afterHours.toFixed(2)}`);
+        /* No after-hours line. Unlike the row above this table is a rate
+           card rather than arithmetic -- nothing sums to it -- so dropping
+           it leaves every document, old or new, still adding up. */
         surcharge('Undelivered (dry run rate, per item)', `$${rates.dryRun.toFixed(2)}`);
         surcharge(
             'Out of area (per one-way mile from the originating pharmacy; requires prior authorization)',
-            `$${rates.outOfAreaPerMile.toFixed(2)} / mile`,
+            `$${rates.outOfAreaPerMile.toFixed(2)} per one-way loaded mile`,
         );
         y -= 8;
     }

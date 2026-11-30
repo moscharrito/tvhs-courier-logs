@@ -1267,11 +1267,18 @@ describe('the invoice template', () => {
         expect(text).toMatch(/proof of attempt is held with the delivery record/);
     });
 
-    it('leaves the rate and the undelivered amount off a zone that has neither', async () => {
-        /* Out of area is billed per one-way mile, so a zone rate times a
-           count there would be an invention. A zone with nothing
-           undelivered prints a dash rather than a nought, which reads as a
-           figure. */
+    it('states the per-mile rate on the out-of-area row rather than leaving it blank', async () => {
+        /* ── THE ONE ROW WHOSE AMOUNT COULD NOT BE CHECKED AGAINST ANYTHING.
+         *
+         * Out of area has no zone rate, so the Rate cell was left empty --
+         * and on the November invoice that put $8,458.05 on the page beside
+         * a blank, the largest single figure in the table with nothing to
+         * work it back from. It has a rate; it is just not a per-delivery
+         * one. 30 November 2026: "put 1.95 per one way loaded mile in Rate
+         * column".
+         *
+         * A zone with nothing undelivered still prints a dash rather than a
+         * nought, which reads as a figure. */
         const text = textOf(render({
             byZone: [{
                 zone: 'out of area', count: 3, cents: 11700,
@@ -1281,7 +1288,9 @@ describe('the invoice template', () => {
             subtotalCents: 11700, totalCents: 11700,
         }));
         expect(text).toContain('$117.00');
-        expect(text).toMatch(/billed per one-way mile and shows no zone rate/);
+        expect(text).toContain('$1.95 per one-way loaded mile');
+        /* And the footnote no longer claims the row shows no rate. */
+        expect(text).not.toMatch(/shows no zone rate/);
     });
 
     it('states the undelivered total on the front page, as a table and not a footnote', async () => {
@@ -1313,7 +1322,7 @@ describe('the invoice template', () => {
         expect(text).toMatch(/per item instead of the zone delivery charge, not on top of it/);
     });
 
-    it('states every contract rate on the attachment', async () => {
+    it('states every rate it bills on the attachment', async () => {
         /* So page 1 can be checked without asking us for the bid table. */
         const text = textOf(render());
         expect(text).toContain('Attachment 1 - Rates Applied and Summary');
@@ -1321,8 +1330,37 @@ describe('the invoice template', () => {
         expect(text).toContain('$52.00');
         expect(text).toContain('Surcharge (contract, flat per delivery)');
         expect(text).toContain('$22.00');
-        expect(text).toContain('$18.00');
-        expect(text).toContain('$1.95 / mile');
+        expect(text).toContain('$1.95 per one-way loaded mile');
+    });
+
+    it('says nothing about after hours anywhere on the document', async () => {
+        /* 30 November 2026: "remove any writing of after hours totally
+           from the Invoice PDF". The rate is still in the bid table and
+           still on the schedule -- Izy may bill it and has chosen not to
+           -- but a rate card listing a charge that never appears invites
+           the question of why it never appears, and the answer is not one
+           an invoice should be having with its reader.
+
+           Asserted over the WHOLE rendered document rather than the rate
+           table alone, because the phrase used to occur twice and removing
+           one of them would look like success. */
+        const text = textOf(render());
+        expect(text).not.toMatch(/after.hours/i);
+        expect(text).not.toMatch(/8:00 pm - 7:00 am/);
+        expect(text).not.toContain('$18.00');
+    });
+
+    it('still prints the after-hours row on an invoice issued before it stopped', async () => {
+        /* THE ONE EXCEPTION, AND IT IS ABOUT ARITHMETIC. An invoice issued
+           before 30 November has those cents inside its stored total and
+           never reprices. Dropping the row from its reprint would leave a
+           document whose rows do not add up to the figure at the bottom,
+           which is worse than naming a surcharge nobody levies now. */
+        const text = textOf(render({
+            surcharges: { statCount: 0, statCents: 0, afterHoursCount: 2, afterHoursCents: 3600 },
+        }));
+        expect(text).toContain('After-hours surcharge');
+        expect(text).toContain('$36.00');
     });
 
     it('leaves the rate column off when no schedule covers the period', async () => {

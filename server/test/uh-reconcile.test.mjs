@@ -75,38 +75,58 @@ describe('working a line out from the bid table', () => {
         expect(expectedForLine({ ...base, serviceType: 'stat' }).expectedCents).toBe(1250 + 2200);
     });
 
-    it('adds the after-hours surcharge from the contract hours, not the settings', () => {
-        /* Addendum 1: between 8pm and 7am. 03:00 UTC is 22:00 in San Antonio
-           in July. Requested then as well, because the addendum wants both
-           and this test is about the WINDOW. */
+    it('expects no after-hours surcharge, because Izy stopped billing it', () => {
+        /* ── 30 NOVEMBER 2026, AND THIS FILE HAS TO LEARN IT SEPARATELY.
+         *
+         * reconcile.ts shares no code with pricing.ts on purpose: it works
+         * a line out from the bid table independently so that one mistake
+         * cannot move both sides of the check at once. The cost of that is
+         * exactly this -- a decision taken in pricing has to be taken here
+         * too, deliberately, or the check reports a difference on every
+         * night delivery. It did: twenty-five on the simulated month.
+         *
+         * Asserted across the whole window, since the old code had three
+         * separate routes to charging it. */
         const late = { ...base, performedAt: '2026-07-07T03:00:00.000Z', requestedAt: '2026-07-07T02:00:00.000Z' };
         expect(isAfterHoursByContract(late.performedAt, TZ)).toBe(true);
-        expect(expectedForLine(late).expectedCents).toBe(1250 + 1800);
+        expect(expectedForLine(late).expectedCents).toBe(1250);
 
         const earlyMorning = {
             ...base, performedAt: '2026-07-06T11:00:00.000Z', requestedAt: '2026-07-06T10:00:00.000Z',
         }; // 06:00 and 05:00 local
-        expect(expectedForLine(earlyMorning).expectedCents).toBe(1250 + 1800);
+        expect(expectedForLine(earlyMorning).expectedCents).toBe(1250);
 
+        /* And a daytime request delivered late, which was already zero
+           under the 17 November reading and must stay zero under this. */
+        const slipped = { ...base, performedAt: '2026-07-07T03:00:00.000Z', requestedAt: '2026-07-06T15:00:00.000Z' };
+        expect(expectedForLine(slipped).expectedCents).toBe(1250);
+
+        /* The window itself still reads correctly -- it is the acting on
+           it that stopped, not the measuring. */
         const sevenAm = { ...base, performedAt: '2026-07-06T12:00:00.000Z' }; // 07:00 local
         expect(isAfterHoursByContract(sevenAm.performedAt, TZ)).toBe(false);
     });
 
-    it('withholds it on a daytime request delivered after eight', () => {
-        /* The reading taken on 17 November 2026. Checked here as well as in
-           pricing.ts precisely because the two share no code: if only one of
-           them learns the rule, this file is what says so. */
-        const late = { ...base, performedAt: '2026-07-07T03:00:00.000Z', requestedAt: '2026-07-06T15:00:00.000Z' };
+    it('says in the working that a night delivery carries no surcharge', () => {
+        /* An absence on a reconciliation is indistinguishable from an
+           oversight unless somebody writes it down. "Why is there nothing
+           here" is the first question a reader asks of a line delivered at
+           ten at night, and the answer is a decision. */
+        const late = { ...base, performedAt: '2026-07-07T03:00:00.000Z', requestedAt: '2026-07-07T02:00:00.000Z' };
         const check = expectedForLine(late);
-        expect(check.expectedCents).toBe(1250);
-        expect(check.working.join(' ')).toMatch(/Addendum 1 requires both/);
+        expect(check.working.join(' ')).toMatch(/no after-hours surcharge/i);
+        expect(check.working.join(' ')).toMatch(/does not bill/i);
     });
 
-    it('asks rather than assumes on a line issued before the request was kept', () => {
+    it('asks nothing about a line issued before the request was kept', () => {
+        /* This used to raise a question: performed at night, request time
+           unknown, so the surcharge could not be checked either way. With
+           nothing to check, the question is noise on a report whose value
+           is that everything on it needs an answer. */
         const late = { ...base, performedAt: '2026-07-07T03:00:00.000Z', requestedAt: '' };
         const check = expectedForLine(late);
         expect(check.expectedCents).toBe(1250);
-        expect(check.questions.join(' ')).toMatch(/before the time of the request was recorded/);
+        expect(check.questions.join(' ')).not.toMatch(/time of the request/i);
     });
 
     it('reads the hour in the contract timezone, not the server one', () => {
@@ -199,8 +219,18 @@ describe('a simulated period, billed and then checked', () => {
         expect(lines.some((l) => l.dryRun)).toBe(true);
         expect(lines.some((l) => l.serviceType === 'stat')).toBe(true);
         expect(lines.some((l) => l.statCents > 0)).toBe(true);
-        expect(lines.some((l) => l.afterHoursCents > 0)).toBe(true);
         expect(new Set(lines.map((l) => l.zone)).size).toBeGreaterThan(2);
+
+        /* NIGHT DELIVERIES ARE STILL IN THE SAMPLE, and still carry
+           nothing. This used to assert afterHoursCents > 0 somewhere in
+           the month, as evidence the hard case was being exercised. The
+           hard case is now that a delivery at eleven at night prices
+           exactly like one at noon, so that is what is checked -- dropping
+           the assertion altogether would quietly stop testing the
+           night-time path at all. */
+        const night = lines.filter((l) => /T0[0-5]:|T2[0-3]:/.test(l.performedAt));
+        expect(night.length, 'the simulated month should contain night work').toBeGreaterThan(0);
+        expect(night.every((l) => l.afterHoursCents === 0)).toBe(true);
     });
 
     it('leaves the unpriceable deliveries out of both totals, not just one', () => {

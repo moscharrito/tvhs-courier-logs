@@ -333,29 +333,31 @@ describe('the pricing breakdown on an order', () => {
 
     it('charges no after-hours surcharge on a daytime request delivered late', async () => {
         /* ─────────────────────────────────────────────────────────────────
-         * This test used to assert the opposite, under the title "measures
-         * after hours at the delivery, which is what a courier controls".
+         * This test has now asserted three different things, which is the
+         * shortest history of this surcharge there is.
          *
-         * Addendum 1 defines the service as one "requested AND performed"
-         * outside normal business hours, and reading it as performed alone
-         * put $18 on every stop a long round had not reached by eight --
-         * billed to a hospital for work they asked for at lunchtime.
-         * Changed 17 November 2026 on instruction.
+         * It began as "measures after hours at the delivery, which is what
+         * a courier controls" -- $18 on every stop a long round had not
+         * reached by eight, billed to a hospital for work they asked for at
+         * lunchtime. On 17 November it became Addendum 1's "requested AND
+         * performed", both halves, which is what this title describes. On
+         * 30 November the surcharge stopped being billed at all.
          */
         const body = await deliveredAt(DELIVERED_LATE, { requestedAt: BUSINESS_HOURS_PAST });
         expect(body.pricing).toMatchObject({
             afterHours: false, afterHoursSurcharge: 0, measuredFrom: 'delivered', provisional: false,
         });
         expect(body.pricing.total).toBe(12.5);   // zone 1, and nothing on top
-        /* Said on the line, because an amount with no surcharge in it looks
-           like a miss to anybody who knows the delivery ran late. */
-        expect(body.pricing.notes.join(' ')).toMatch(/requested\s+AND\s+performed/i);
     });
 
-    it('still charges the night call-out, which is what the surcharge is for', async () => {
+    it('charges nothing on the night call-out either, which is the change', async () => {
+        /* Requested at night and delivered at night: both halves of
+           Addendum 1, the service the surcharge was written for, and it
+           prices identically to the same delivery at noon. This is the
+           assertion that fails first if the surcharge ever comes back. */
         const body = await deliveredAt(DELIVERED_LATE, { requestedAt: REQUESTED_LATE });
-        expect(body.pricing).toMatchObject({ afterHours: true, afterHoursSurcharge: 18 });
-        expect(body.pricing.total).toBe(30.5);   // 12.50 zone 1 + 18
+        expect(body.pricing).toMatchObject({ afterHours: false, afterHoursSurcharge: 0 });
+        expect(body.pricing.total).toBe(12.5);
     });
 
     it('reports after hours as what was charged, not as what the clock said', async () => {

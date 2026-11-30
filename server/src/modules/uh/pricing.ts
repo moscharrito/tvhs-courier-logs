@@ -173,52 +173,35 @@ export function priceFor(input: PriceInput, schedule: PriceSchedule, settings: P
     const notes: string[] = [];
     const items = Math.max(1, Math.floor(input.items ?? 1));
 
-    /* ───────── "REQUESTED AND PERFORMED", WHICH IS TWO CONDITIONS ─────────
+    /* ─────────── THE AFTER-HOURS SURCHARGE IS NOT CHARGED. 30 November 2026,
+     * at the business owner's instruction on reading the November invoice:
+     * "we need to permanently remove After hours Surcharge".
      *
-     * Addendum 1 joins them with `and`. Read as `performed` alone -- which
-     * it was until 17 November 2026 -- a scheduled list requested at the
-     * counter in the morning puts $18 on every stop a long round has not
-     * reached by eight in the evening. That is our schedule slipping, billed
-     * to a hospital as a night call-out they never asked for.
+     * It is a contracted rate -- Addendum 1, $18.00 for a service requested
+     * AND performed between 20:00 and 07:00 -- so this is a decision not to
+     * bill something we may bill, which is Izy's to make and nobody else's.
+     * It is recorded here rather than by zeroing the rate in the schedule,
+     * because a schedule that says $0.00 misstates the contract, and the
+     * next person to read it would have no way to tell a rate that was
+     * never agreed from one we chose to waive.
      *
-     * With both, what is left is the service the surcharge describes:
-     * University Health ring after eight, and a driver goes out.
+     * WHAT THAT MEANS FOR THE RATE AND THE WINDOW. Both stay. The schedule
+     * still carries $18.00, settings still carry 20:00-07:00, and
+     * isAfterHours still answers the question -- reconcile.ts asks it
+     * independently, and anybody restoring this needs them intact.
      *
-     * `afterHours` passed explicitly still wins, because a caller that has
-     * already decided -- a stored invoice line being re-read, a quote with
-     * the box ticked -- is not asking this function to decide again. */
-    let afterHours: boolean;
-    if (input.afterHours !== undefined) {
-        afterHours = input.afterHours;
-    } else if (!input.at) {
-        afterHours = false;
-        notes.push('No time given; priced as business hours.');
-    } else {
-        const performed = isAfterHours(input.at, settings);
-        if (!settings.afterHoursRequiresRequest) {
-            afterHours = performed;
-        } else if (!input.requestedAt) {
-            /* Not guessed either way. Without the request instant we cannot
-               show the service was asked for at night, so it is not charged
-               -- the same side of an open question the window takes. */
-            afterHours = false;
-            if (performed) {
-                notes.push(
-                    'Performed after hours, but the time of the request is not known, '
-                    + 'so the after-hours surcharge was not applied (Addendum 1 requires both).',
-                );
-            }
-        } else {
-            afterHours = performed && isAfterHours(input.requestedAt, settings);
-            if (performed && !afterHours) {
-                notes.push(
-                    'Performed after hours on a request made during business hours, so no '
-                    + 'after-hours surcharge: Addendum 1 defines the service as one requested '
-                    + 'AND performed outside normal business hours.',
-                );
-            }
-        }
-    }
+     * WHAT IT MEANS FOR INVOICES ALREADY ISSUED. Nothing. An issued invoice
+     * bills from its STORED lines and never reprices, so the two $18.00
+     * lines on IZY-UH-2026-11-0002's draft vanish when it is next opened
+     * while anything already sent to University Health keeps the money it
+     * was sent with. The PDF prints the surcharge row only when those
+     * stored cents exist, so an old document still adds up and a new one
+     * never mentions it.
+     *
+     * AN EXPLICIT afterHours STILL WINS, because a caller re-reading a
+     * stored line is not asking this function to decide again -- it is
+     * telling it what was already decided and billed. */
+    const afterHours = input.afterHours ?? false;
 
     // Base: zone rate, or mileage when out of area.
     let baseCents = 0;

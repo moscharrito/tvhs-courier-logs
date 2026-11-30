@@ -128,33 +128,30 @@ export function expectedForLine(input: CheckInput): CheckResult {
         total += cents(RATE_CARD.statSurcharge);
         working.push(`STAT surcharge: $${RATE_CARD.statSurcharge.toFixed(2)}`);
     }
-    /* ───────── "REQUESTED AND PERFORMED", BOTH, SINCE 17 NOVEMBER ─────────
+    /* ───────── THE AFTER-HOURS SURCHARGE IS NOT EXPECTED, SINCE 30 NOVEMBER
      *
-     * Addendum 1 joins them with `and`. Spelled out here rather than read
-     * from the setting, like the window above, so that flipping the setting
-     * cannot silently move both sides of this check at once -- which is the
-     * entire reason this file shares no code with pricing.ts. */
+     * It used to be added here: Addendum 1's $18.00 for a service requested
+     * AND performed between 20:00 and 07:00, spelled out independently of
+     * pricing.ts so that one setting could not move both sides of the check
+     * at once. That independence is the whole point of this file and it is
+     * why this paragraph has to exist rather than the removal being made
+     * once in pricing.ts and assumed to carry.
+     *
+     * Izy stopped charging it on 30 November at the business owner's
+     * instruction. A reconciliation that still expected it would report a
+     * difference on every night delivery -- twenty-five on the simulated
+     * month the first time this ran -- and a check that is wrong every
+     * month is a check nobody reads.
+     *
+     * STILL SAID IN THE WORKING, for a line that was performed at night,
+     * because the question "why is there no surcharge here" is one a
+     * reader of this report will ask, and the answer is a decision rather
+     * than an omission. */
     if (isAfterHoursByContract(input.performedAt, input.timezone)) {
-        const requested = input.requestedAt ?? '';
-        if (requested === '') {
-            /* Issued before the request instant was kept. Not expected,
-               because we cannot show the service was asked for at night. */
-            questions.push(
-                'Performed after hours, but this line was issued before the time of the request was '
-                + 'recorded, so the surcharge cannot be checked against Addendum 1 either way.',
-            );
-        } else if (isAfterHoursByContract(requested, input.timezone)) {
-            total += cents(RATE_CARD.afterHoursSurcharge);
-            working.push(
-                `after hours (requested at ${hourAt(requested, input.timezone)}:00 and performed at `
-                + `${hourAt(input.performedAt, input.timezone)}:00 local): $${RATE_CARD.afterHoursSurcharge.toFixed(2)}`,
-            );
-        } else {
-            working.push(
-                `no after-hours surcharge: performed at ${hourAt(input.performedAt, input.timezone)}:00 but `
-                + `requested at ${hourAt(requested, input.timezone)}:00, and Addendum 1 requires both`,
-            );
-        }
+        working.push(
+            `no after-hours surcharge: performed at ${hourAt(input.performedAt, input.timezone)}:00, `
+            + 'and Izy does not bill the Addendum 1 after-hours rate',
+        );
     }
 
     working.push(`total: $${(total / 100).toFixed(2)}`);

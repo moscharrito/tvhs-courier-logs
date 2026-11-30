@@ -257,7 +257,18 @@ describe('PATCH /api/projects/:pid/settings', () => {
         expect(res.body.example.find((e) => e.serviceType === 'scheduled').pending).toBe(true);
     });
 
-    it('changes the after-hours window and the price of the same delivery with it', async () => {
+    it('changes the after-hours window without changing any price', async () => {
+        /* ── THIS TEST USED TO PROVE THE OPPOSITE, and the inversion is the
+         * point. Widening the window to 08:00 moved a 07:30 delivery from
+         * $12.50 to $30.50; that was the whole demonstration that a setting
+         * reached the money.
+         *
+         * Since 30 November Izy does not bill the after-hours surcharge, so
+         * the setting still moves what the system CALLS after hours -- the
+         * window is stored, reconcile reads it, the settings screen shows
+         * it -- and moves no money at all. Kept rather than deleted,
+         * because "the window is saved" and "the window is harmless" are
+         * two different claims and the second is the one worth guarding. */
         await reset();
         // 07:30 CDT. The date has to sit inside the BAFO schedule's term:
         // `at` selects the effective price list as well as the window.
@@ -269,10 +280,12 @@ describe('PATCH /api/projects/:pid/settings', () => {
         expect(before.body.total).toBe(12.5);
 
         expect((await admin.patch(UH).send({ pricing: { afterHoursEnd: '08:00' } })).status).toBe(200);
+        /* Saved: the setting is real and readable. */
+        expect((await admin.get(UH)).body.settings.pricing.afterHoursEnd).toBe('08:00');
 
         const after = await quote({ zip: '78229', serviceType: 'scheduled', at });
-        expect(after.body.afterHoursSurcharge).toBe(18);
-        expect(after.body.total).toBe(30.5);
+        expect(after.body.afterHoursSurcharge).toBe(0);
+        expect(after.body.total).toBe(12.5);
         await reset();
     });
 
@@ -290,16 +303,22 @@ describe('PATCH /api/projects/:pid/settings', () => {
         await reset();
     });
 
-    it('sets the timezone, which moves what counts as after hours', async () => {
+    it('sets the timezone, and it no longer moves the price of a delivery', async () => {
+        /* 05:30 in Los Angeles is inside the after-hours window where 07:30
+           in Chicago is not, so this used to turn a $12.50 delivery into a
+           $30.50 one by changing a project's timezone. Since 30 November
+           the surcharge is not billed, so the timezone decides deadlines,
+           reports and what the clock reads -- not the money. */
         await reset();
         const at = '2026-09-14T12:30:00Z'; // 07:30 Chicago, 05:30 Los Angeles
         const quote = () => admin.post('/api/projects/uh/uh/pricing/quote').send({ zip: '78229', serviceType: 'scheduled', at });
-        expect((await quote()).body.afterHoursSurcharge).toBe(0);
+        expect((await quote()).body.total).toBe(12.5);
 
         const res = await admin.patch(UH).send({ timezone: 'America/Los_Angeles' });
         expect(res.status).toBe(200);
         expect(res.body.timezone).toBe('America/Los_Angeles');
-        expect((await quote()).body.afterHoursSurcharge).toBe(18);
+        expect((await quote()).body.afterHoursSurcharge).toBe(0);
+        expect((await quote()).body.total).toBe(12.5);
         await reset();
     });
 

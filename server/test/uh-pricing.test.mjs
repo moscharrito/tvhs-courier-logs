@@ -61,10 +61,13 @@ describe('priceFor: after hours', () => {
         const at = CT('2026-06-16T12:30:00Z');
         expect(isAfterHours(at, settings)).toBe(false);
         expect(isAfterHours(at, scope)).toBe(true);
-        /* Requested at the same hour, so the window is the only thing under
-           test here rather than the requested-and-performed rule. */
+        /* AND THE WINDOW NO LONGER MOVES MONEY, since 30 November 2026:
+           the second of these used to be $30.50. isAfterHours still answers
+           the question -- reconcile.ts and the settings screen both ask it
+           -- but priceFor has stopped acting on the answer, so widening
+           the window cannot put a surcharge back on by the side door. */
         expect(priceFor({ zone: 1, serviceType: 'scheduled', at, requestedAt: at }, BAFO, settings).total).toBe(12.5);
-        expect(priceFor({ zone: 1, serviceType: 'scheduled', at, requestedAt: at }, BAFO, scope).total).toBe(30.5);
+        expect(priceFor({ zone: 1, serviceType: 'scheduled', at, requestedAt: at }, BAFO, scope).total).toBe(12.5);
     });
 
     it('reads the clock in the project timezone, not the server timezone', () => {
@@ -82,14 +85,18 @@ describe('priceFor: after hours', () => {
         expect(isAfterHours(CT('2026-01-16T01:59:00Z'), settings)).toBe(false);
     });
 
-    it('derives after hours from the clock when not told, and says so when it has neither', () => {
+    it('no longer derives a surcharge from the clock at all', () => {
+        /* This used to be $18.00 for a night call-out requested and
+           performed at 22:00 Central, which is precisely the service the
+           surcharge describes. It is zero now by decision, not by any
+           failure of the clock to notice -- isAfterHours below still says
+           the delivery was at night. */
         const night = CT('2026-06-16T03:00:00Z'); // 22:00 Central
+        expect(isAfterHours(night, settings)).toBe(true);
         expect(priceFor(
             { zone: 1, serviceType: 'scheduled', at: night, requestedAt: night }, BAFO,
-        ).afterHoursSurcharge).toBe(18);
-        const blind = priceFor({ zone: 1, serviceType: 'scheduled' }, BAFO);
-        expect(blind.afterHoursSurcharge).toBe(0);
-        expect(blind.notes.join(' ')).toMatch(/priced as business hours/i);
+        ).afterHoursSurcharge).toBe(0);
+        expect(priceFor({ zone: 1, serviceType: 'scheduled' }, BAFO).afterHoursSurcharge).toBe(0);
     });
 
     it('an explicit afterHours flag beats the clock', () => {
@@ -98,64 +105,78 @@ describe('priceFor: after hours', () => {
     });
 });
 
-describe('priceFor: "requested AND performed", which is two conditions', () => {
+describe('priceFor: the after-hours surcharge is not charged', () => {
     /* ─────────────────────────────────────────────────────────────────────
-     * Addendum 1 joins them with `and`, and until 17 November 2026 this
-     * charged on `performed` alone. On the 2-14 November invoice that put
-     * roughly $11,000 on 3,312 SCHEDULED deliveries -- work University
-     * Health asked for off a morning list, delivered late because the round
-     * ran long. Changed on instruction.
+     * 30 November 2026: "we need to permanently remove After hours
+     * Surcharge". It is a contracted rate -- Addendum 1, $18.00 for a
+     * service requested AND performed between 20:00 and 07:00 -- so this
+     * is a decision not to bill something Izy may bill.
+     *
+     * WHAT THESE TESTS ARE FOR. The surcharge had a history of coming back
+     * by accident. It was charged on `performed` alone until 17 November,
+     * which put about $11,000 on 3,312 SCHEDULED deliveries in one period
+     * -- work University Health asked for off a morning list and we
+     * delivered late because a round ran long. The fix then was a second
+     * condition; the fix now is no condition at all. These pin the zero in
+     * every shape that used to produce eighteen dollars, so a later change
+     * to the window, the setting or the clock cannot quietly restore it.
      */
     const settings = DEFAULT_PRICING_SETTINGS; // 20:00-07:00, America/Chicago
     const MORNING = CT('2026-06-16T14:00:00Z'); // 09:00 Central
     const EVENING = CT('2026-06-16T03:00:00Z'); // 22:00 Central
     const scheduled = (over) => priceFor({ zone: 1, serviceType: 'scheduled', ...over }, BAFO, settings);
 
-    it('charges nothing extra on a daytime request delivered after eight', () => {
-        /* The money. A van still out at half past eight on the morning's
-           list is our schedule slipping, not a night call-out. */
-        const p = scheduled({ at: EVENING, requestedAt: MORNING });
+    it('charges nothing on the night call-out, which is the case it was for', () => {
+        /* Requested at 22:00 and performed at 22:00: both halves of
+           Addendum 1 satisfied, the genuine article, and still $12.50. If
+           any single assertion here is going to fail when somebody
+           restores the surcharge, it is this one. */
+        const p = scheduled({ at: EVENING, requestedAt: EVENING });
         expect(p.afterHoursSurcharge).toBe(0);
         expect(p.total).toBe(12.5);
-        // And says why, on the line, because the amount alone looks like a miss.
-        expect(p.notes.join(' ')).toMatch(/requested\s+AND\s+performed/i);
     });
 
-    it('still charges the night call-out, which is what the surcharge is for', () => {
-        const p = scheduled({ at: EVENING, requestedAt: EVENING });
-        expect(p.afterHoursSurcharge).toBe(18);
-        expect(p.total).toBe(30.5);
+    it('charges nothing on a daytime request delivered after eight', () => {
+        expect(scheduled({ at: EVENING, requestedAt: MORNING }).total).toBe(12.5);
     });
 
     it('charges nothing on a night request delivered the next morning', () => {
-        // Both halves have to hold; this one fails on `performed`.
         expect(scheduled({ at: MORNING, requestedAt: EVENING }).afterHoursSurcharge).toBe(0);
     });
 
-    it('leaves it off rather than guessing when the request time is unknown', () => {
-        /* The same side of an open question the window takes: we cannot show
-           it was asked for at night, so it is not charged. */
-        const p = scheduled({ at: EVENING });
-        expect(p.afterHoursSurcharge).toBe(0);
-        expect(p.notes.join(' ')).toMatch(/time of the request is not known/i);
+    it('charges nothing when the request time is unknown', () => {
+        expect(scheduled({ at: EVENING }).afterHoursSurcharge).toBe(0);
     });
 
-    it('goes back to the old reading only when the setting says so', () => {
-        /* Set false only if University Health confirm it in writing. */
+    it('charges nothing even with the old requested-or-performed reading set', () => {
+        /* THE SETTING CANNOT BRING IT BACK. afterHoursRequiresRequest was
+           the switch that decided how generously the surcharge applied;
+           with nothing applying, the most generous reading is still zero.
+           Left in place because it describes the contract, and removing a
+           setting is not the same as declining to bill. */
         const old = { ...settings, afterHoursRequiresRequest: false };
         const p = priceFor({ zone: 1, serviceType: 'scheduled', at: EVENING, requestedAt: MORNING }, BAFO, old);
-        expect(p.afterHoursSurcharge).toBe(18);
+        expect(p.afterHoursSurcharge).toBe(0);
     });
 
-    it('does not quietly re-decide for a caller that already decided', () => {
-        /* A stored invoice line being re-read, or a quote with the box
-           ticked, is not asking this function to work it out again. */
-        expect(scheduled({ at: EVENING, requestedAt: MORNING, afterHours: true }).afterHoursSurcharge).toBe(18);
+    it('still honours a caller that states it, because stored lines are re-read', () => {
+        /* THE ONE WAY MONEY CAN STILL APPEAR, and it must. An invoice
+           issued before 30 November has after-hours cents stored on its
+           lines; re-reading one passes afterHours explicitly and is
+           telling priceFor what was already billed, not asking it to
+           decide. Drop this and reprinting an old invoice would silently
+           restate what University Health was charged. */
+        expect(scheduled({ at: MORNING, afterHours: true }).afterHoursSurcharge).toBe(18);
         expect(scheduled({ at: EVENING, requestedAt: EVENING, afterHours: false }).afterHoursSurcharge).toBe(0);
     });
 
-    it('is the default, so nobody has to switch it on', () => {
-        expect(DEFAULT_PRICING_SETTINGS.afterHoursRequiresRequest).toBe(true);
+    it('keeps the rate and the window on the books', () => {
+        /* Not zeroed in the schedule and not deleted from settings. A
+           schedule saying $0.00 would misstate the contract, and the next
+           reader could not tell a rate never agreed from one we waive. */
+        expect(BAFO.afterHoursSurcharge).toBe(18);
+        expect(DEFAULT_PRICING_SETTINGS.afterHoursStart).toBe('20:00');
+        expect(DEFAULT_PRICING_SETTINGS.afterHoursEnd).toBe('07:00');
     });
 });
 
@@ -325,8 +346,13 @@ describe('seeded data and endpoints', () => {
         const scheduled = await admin.post(`${UH}/quote`).send({ zip: '78229', at: '2026-06-16T17:00:00Z' });
         expect(scheduled.body).toMatchObject({ zip: '78229', zone: 1, base: 12.5, total: 12.5 });
 
+        /* 03:00Z is 22:00 Central, so this used to quote $76.00 with an
+           after-hours surcharge on top. The surcharge is not billed since
+           30 November, and a quote has to agree with the invoice or the
+           number dispatch reads over the telephone is not the number
+           University Health is later sent. */
         const stat = await admin.post(`${UH}/quote`).send({ zip: '78154', serviceType: 'stat', at: '2026-06-16T03:00:00Z' });
-        expect(stat.body).toMatchObject({ zone: 4, base: 36, statSurcharge: 22, afterHoursSurcharge: 18, total: 76 });
+        expect(stat.body).toMatchObject({ zone: 4, base: 36, statSurcharge: 22, afterHoursSurcharge: 0, total: 58 });
 
         const dry = await admin.post(`${UH}/quote`).send({ zip: '78223', dryRun: true, items: 2, at: '2026-06-16T17:00:00Z' });
         expect(dry.body).toMatchObject({ zone: 2, base: 0, dryRunFee: 18, total: 18 });
