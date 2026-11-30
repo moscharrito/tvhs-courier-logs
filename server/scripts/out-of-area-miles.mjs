@@ -57,6 +57,10 @@ const to = value('to');
 const isLocal = /^https?:\/\/(localhost|127\.0\.0\.1|\[::1\])(:|\/|$)/.test(base);
 const apply = has('apply');
 const record = has('record');
+/* Empty means "whatever the server's own review line is", which it reports
+   back. Passing a number here is an instruction, not a preference, so it is
+   sent as given and never silently corrected. */
+const cap = value('max-address-miles');
 
 const say = (s = '') => console.log(s);
 const pad = (s, n) => String(s).padEnd(n);
@@ -138,7 +142,11 @@ async function main() {
     /* ── what the invoice would find, measured and thrown away ───────────── */
 
     async function dryRun() {
-        const res = await call(`${api}/geocode/mileage?from=${from}&to=${to}&dryRun=true`, 'POST');
+        const res = await call(
+            `${api}/geocode/mileage?from=${from}&to=${to}&dryRun=true`
+            + (cap === '' ? '' : `&maxAddressMiles=${encodeURIComponent(cap)}`),
+            'POST',
+        );
         if (res.status !== 200 || !res.body) {
             say(`  Could not measure (HTTP ${res.status}). ${res.body?.error ?? ''}`);
             return null;
@@ -185,24 +193,49 @@ async function main() {
             say('');
             say(`    shortest ${at(0).toFixed(1)} mi    median ${at(0.5).toFixed(1)} mi    longest ${sorted[sorted.length - 1].miles.toFixed(1)} mi`);
 
+            /* STILL WORTH A LOOK EVEN THOUGH IT WILL BILL. The cap only
+               touches the looked-up end, so a long journey with a position
+               recorded at the door passes it -- correctly, because a phone
+               recorded somebody there. Correct is not the same as expected,
+               and a ninety-mile courier run is worth one glance. */
             const SANE_RADIUS_MILES = 75;
             const far = sorted.filter((m) => m.miles > SANE_RADIUS_MILES).reverse();
             if (far.length > 0) {
                 say('');
-                say(`    ** ${far.length} ${far.length === 1 ? 'is' : 'are'} further than ${SANE_RADIUS_MILES} miles out. CHECK THESE BEFORE ISSUING. **`);
-                say('       A straight line that long is another city. The usual cause is a');
-                say('       delivery address the geocoder could not pin down, resolved to a');
-                say('       county or state centroid, which looks like a coordinate and bills');
-                say('       like a journey nobody made.');
-                say('');
+                say(`    ${far.length} of these will bill at over ${SANE_RADIUS_MILES} miles:`);
                 for (const m of far.slice(0, 15)) {
-                    say(`       ${pad(m.reference, 16)} ${pad(m.serviceDate, 12)} ${m.miles.toFixed(1).padStart(7)} mi   ${m.basis}`);
+                    say(`       ${pad(m.reference || '(no reference)', 16)} ${pad(m.serviceDate, 12)} ${m.miles.toFixed(1).padStart(7)} mi   ${m.basis}`);
                 }
                 if (far.length > 15) say(`       ... and ${far.length - 15} more`);
-                say('');
-                say('       Where the address is wrong, fix the address and look that day up');
-                say('       again. Where it is right, the mileage is right.');
             }
+        }
+
+        /* ── HELD BACK BY THE CAP, WHICH IS THE LIST THAT NEEDS A PERSON.
+         *
+         * These have a measured figure and are not billing on it, because
+         * it came from a lookup alone and landed further out than a
+         * looked-up address is trusted. Printed with the distance, so
+         * whoever checks the address can accept the number the moment they
+         * are satisfied it is a real place. Hiding it would be the silent
+         * write-off this whole script exists to end. */
+        const held = (r.blocked ?? []).filter((b) => typeof b.miles === 'number')
+            .sort((a, b) => b.miles - a.miles);
+        if (held.length > 0) {
+            say('');
+            say(`    ** ${held.length} measured past the ${r.maxAddressMiles}-mile line and ${held.length === 1 ? 'is' : 'are'} NOT billing. **`);
+            say('       A thin address resolves to the middle of a county: a plausible');
+            say('       coordinate for a journey nobody made. None of these had a position');
+            say('       recorded at the door to confirm them.');
+            say('');
+            for (const b of held.slice(0, 20)) {
+                say(`       order ${String(b.orderId).padEnd(10)} ${pad(b.serviceDate, 12)} ${b.miles.toFixed(1).padStart(7)} mi`);
+            }
+            if (held.length > 20) say(`       ... and ${held.length - 20} more`);
+            say('');
+            say('       Check the addresses. Where one is right, add its miles as an');
+            say('       adjustment on the invoice. Where it is wrong, fix the address and');
+            say('       look that day up again.');
+            say(`       To move the line instead:  -MaxAddressMiles 250`);
         }
         for (const u of r.unmeasured) {
             say('');

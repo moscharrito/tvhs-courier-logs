@@ -208,6 +208,87 @@ describe('measuring to the address when the phone recorded nothing', () => {
     });
 });
 
+/* ──────── THE CAP ON A LOOKED-UP ADDRESS, ADDED THE DAY THIS FIRST RAN LIVE
+ *
+ * The first production run measured thirty deliveries at 4,336.9 miles
+ * between them: median 110, longest 495.8, and twenty-nine of the thirty
+ * resting on the geocoder rather than on anywhere a courier was recorded
+ * standing. A 495-mile straight line from San Antonio is another state.
+ *
+ * The straight-line basis is safe to bill on exactly one argument -- a road
+ * is longer than a straight line, so it under-states and never over-states
+ * -- and that argument holds only while both ends are right. A destination
+ * in the wrong county is a long measurement of a journey nobody made.
+ */
+describe('an address the lookup put somewhere implausible', () => {
+    /* ~500 miles north-east of the pharmacy, which is to say not Texas. */
+    const ANOTHER_STATE = { lat: 34.5, lng: -92.3 };
+
+    beforeAll(async () => {
+        await sql('UPDATE sites SET lat = ?, lng = ? WHERE id = ?', [PHARMACY.lat, PHARMACY.lng, siteId]);
+    });
+
+    it('refuses to bill it, and says the distance rather than hiding it', async () => {
+        const id = await outOfAreaDelivery({ arrival: null, located: ANOTHER_STATE });
+        const result = await measure();
+
+        expect(result.measured.some((m) => m.orderId === id)).toBe(false);
+
+        /* QUOTED, NOT SWALLOWED. The cap exists to stop a number reaching an
+           invoice unchecked, not to stop anybody seeing it -- hiding it
+           would be the silent write-off this whole change exists to end. */
+        const mine = result.blocked.find((b) => b.orderId === id);
+        expect(mine.reason).toMatch(/Check the address/i);
+        expect(mine.reason).toMatch(/\d{3}\.\d miles from the pharmacy/);
+        expect(mine.miles).toBeGreaterThan(400);
+    });
+
+    it('counts it apart from the ones with nothing to measure at all', async () => {
+        /* Rolled in together, this reads as missing data, and the person
+           goes looking for a lookup to run rather than an address to check.
+           They are different problems with different remedies. */
+        const result = await measure();
+        const capped = result.unmeasured.find((u) => /further than \d+ miles/i.test(u.reason));
+        expect(capped, 'the cap needs its own line in the summary').toBeTruthy();
+        expect(capped.reason).toMatch(/adjustment/i);
+    });
+
+    it('bills it anyway when a courier was recorded standing there', async () => {
+        /* A phone that recorded a position is evidence a person was there;
+           a lookup is evidence a string parsed. The cap is on the lookup,
+           so a genuine long haul with a fix at the door still bills. */
+        const id = await outOfAreaDelivery({ arrival: ANOTHER_STATE, located: ANOTHER_STATE });
+        const line = (await measure()).measured.find((m) => m.orderId === id);
+        expect(line, 'a recorded position outranks the cap').toBeTruthy();
+        expect(line.basis).toBe(GPS_BASIS);
+        expect(line.miles).toBeGreaterThan(400);
+    });
+
+    it('does not let a wild address point sink a sound arrival fix', async () => {
+        /* THE ORDERING TRAP. Written as "measure, then reject if too far"
+           this order would be refused outright: the address is the only
+           candidate the cap touches, but a cap applied to the WINNER rather
+           than to each candidate would throw away the good reading with the
+           bad one. Here the arrival is ordinary and the address is absurd. */
+        const id = await outOfAreaDelivery({ arrival: FAR, located: ANOTHER_STATE });
+        const line = (await measure()).measured.find((m) => m.orderId === id);
+        expect(line, 'the arrival fix was fine and should have been used').toBeTruthy();
+        expect(line.basis).toBe(GPS_BASIS);
+        expect(line.miles).toBeCloseTo(haversineMiles(PHARMACY, FAR), 1);
+    });
+
+    it('lets the caller move the line, because the number is not ours', async () => {
+        /* The BAFO caps nothing -- $1.95 per one-way loaded mile and stop.
+           A hundred miles is a review line this code chose, so whoever runs
+           the contract has to be able to choose a different one. */
+        const id = await outOfAreaDelivery({ arrival: null, located: ANOTHER_STATE });
+        const generous = await measureOutOfArea(client, {
+            projectId, from: DAY, to: DAY, dryRun: true, maxAddressMiles: 600,
+        });
+        expect(generous.measured.some((m) => m.orderId === id)).toBe(true);
+    });
+});
+
 describe('what it refuses to measure', () => {
     it('a delivery with no position recorded and no address located', async () => {
         await sql('UPDATE orders SET out_of_area_miles = NULL WHERE project_id = ?', [projectId]);

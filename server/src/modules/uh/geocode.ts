@@ -48,7 +48,7 @@ import type { Client } from '@libsql/client';
 import { requireProjectRole } from '../../core/projects/middleware';
 import { GeoUnavailableError, type Address } from '../../core/geo/provider';
 import { GeoQuotaError, type GeoLookup } from '../../core/geo/lookup';
-import { measureOutOfArea, BASIS_DESCRIPTION, GPS_BASIS } from './mileage';
+import { measureOutOfArea, BASIS_DESCRIPTION, GPS_BASIS, MAX_ADDRESS_MILES } from './mileage';
 
 interface Deps {
     client: Client;
@@ -375,13 +375,36 @@ export function createGeocodeRouter(
         }
         const dryRun = String(req.query['dryRun'] ?? req.body?.dryRun ?? '') === 'true';
 
-        const result = await measureOutOfArea(client, { projectId: req.project!.id, from, to, dryRun });
+        /* THE REVIEW LINE, MOVABLE BY WHOEVER RUNS THE CONTRACT. See the
+           note at MAX_ADDRESS_MILES: the BAFO caps nothing, so a hundred
+           miles is this code's judgement and not a term anybody signed.
+           Refused rather than clamped when it is nonsense, because a cap
+           silently reset to a default is a cap nobody can rely on. */
+        const capRaw = String(req.query['maxAddressMiles'] ?? req.body?.maxAddressMiles ?? '');
+        let maxAddressMiles: number | undefined;
+        if (capRaw !== '') {
+            const n = Number(capRaw);
+            if (!Number.isFinite(n) || n <= 0) {
+                res.status(400).json({ error: 'maxAddressMiles must be a positive number of miles.' });
+                return;
+            }
+            maxAddressMiles = n;
+        }
+
+        const result = await measureOutOfArea(client, {
+            projectId: req.project!.id, from, to, dryRun,
+            ...(maxAddressMiles === undefined ? {} : { maxAddressMiles }),
+        });
         await req.audit('order.mileage', 'project', String(req.project!.id), {
             from, to, dryRun, considered: result.considered, measured: result.measured.length,
+            maxAddressMiles: maxAddressMiles ?? MAX_ADDRESS_MILES,
         });
 
         res.status(dryRun ? 200 : 201).json({
             ...result,
+            /* Said back, because a caller that passed nothing still needs
+               to know which line the answer was measured against. */
+            maxAddressMiles: maxAddressMiles ?? MAX_ADDRESS_MILES,
             /* TWO BASES SINCE 29 NOVEMBER, so the response can no longer
              * name one. Each measurement carries its own, and only the ones
              * actually used are explained -- a reader of this output should

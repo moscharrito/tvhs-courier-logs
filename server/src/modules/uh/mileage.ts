@@ -113,8 +113,48 @@ export interface MileageResult {
      *  address. The date is here because the thing that clears most of
      *  these -- the delivery-address lookup -- is run one service date at a
      *  time, so "which days" is the actionable question. */
-    blocked: Array<{ orderId: number; serviceDate: string; reason: string }>;
+    blocked: Array<{ orderId: number; serviceDate: string; reason: string; miles?: number }>;
 }
+
+/* ─────────────────────────────────────────────────────────────────────────
+ * HOW FAR A LOOKED-UP ADDRESS IS ALLOWED TO BILL, 29 NOVEMBER 2026.
+ *
+ * The first production run of this measured thirty deliveries at 4,336.9
+ * miles between them. Median 110, longest 495.8 -- a straight line that
+ * long from San Antonio is another state -- and twenty-nine of the thirty
+ * rested on the geocoder rather than on anywhere a courier was recorded
+ * standing. At the BAFO rate it was $8,456.96 of invoice.
+ *
+ * A geocoder that cannot pin a thin address down does not fail loudly. It
+ * returns the centre of a county, or of a state, with a relevance score
+ * nobody downstream reads: a plausible coordinate for a journey nobody
+ * made. qualityOf in core/geo/aws-location.ts grades exactly this and
+ * locateDeliveries stores the point whatever the grade, because for ROUTING
+ * an approximate point is better than none.
+ *
+ * For BILLING it is worse than none, and this is why.
+ *
+ * The straight-line basis is safe to bill on one argument only: a road is
+ * longer than a straight line, so the figure can under-state and never
+ * over-state. That argument holds only while both ENDS are right. A
+ * destination in the wrong county is not a short measurement of a real
+ * journey; it is a long measurement of an imaginary one, and it over-bills
+ * University Health -- the one direction this was built never to go.
+ *
+ * SO THE ADDRESS BASIS IS CAPPED AND THE GPS BASIS IS NOT. A phone that
+ * recorded a position is evidence that a person was there. A lookup is
+ * evidence that a string parsed. Beyond the cap the delivery becomes an
+ * exception again -- but one that QUOTES THE FIGURE IT MEASURED, so the
+ * person checking has the number in front of them and can take it as an
+ * adjustment the moment they are satisfied the address is real.
+ *
+ * THE DEFAULT IS A REVIEW LINE, NOT A CONTRACT TERM. The BAFO caps nothing;
+ * it says $1.95 per one-way loaded mile and stops. A hundred miles is one
+ * leg at the outer edge of a day a courier could actually drive and return
+ * from. It is set here rather than guessed per caller, and the caller may
+ * override it, because the number belongs to whoever runs the contract.
+ */
+export const MAX_ADDRESS_MILES = 100;
 
 interface Row {
     id: number;
@@ -143,6 +183,22 @@ export const NO_DESTINATION_REASON = 'No position was recorded at the door and t
     + 'or add the miles by hand.';
 
 /**
+ * The lookup answered, and answered somewhere too far away to bill on.
+ *
+ * IT QUOTES THE FIGURE. The point of the cap is not to hide the number --
+ * that would be the silent write-off this whole change exists to end -- but
+ * to stop it reaching an invoice before a person has agreed it is a real
+ * place. So the measurement is in the sentence, and accepting it is one
+ * adjustment away for whoever checks the address and finds it sound.
+ */
+export function tooFarReason(miles: number, cap: number): string {
+    return `The delivery address was located ${miles.toFixed(1)} miles from the pharmacy, past the ${cap}-mile `
+        + 'line for billing on a looked-up address alone, and no position was recorded at the door to confirm it. '
+        + 'A thin address can resolve to the middle of a county, which bills like a journey nobody made. '
+        + 'Check the address: if it is right, add these miles as an adjustment.';
+}
+
+/**
  * Measure what can be measured, writing nothing at all.
  *
  * Only orders that are out of area (no zone), have reached a door, and have
@@ -151,11 +207,15 @@ export const NO_DESTINATION_REASON = 'No position was recorded at the door and t
  * number a client has already seen.
  *
  * `siteId` narrows it to one counter, for a per-pharmacy invoice.
+ * `maxAddressMiles` is the review line described at MAX_ADDRESS_MILES.
  */
 export async function resolveMissingMiles(
     client: Client,
-    { projectId, from, to, siteId }:
-    { projectId: number; from: string; to: string; siteId?: number | null },
+    { projectId, from, to, siteId, maxAddressMiles = MAX_ADDRESS_MILES }:
+    {
+        projectId: number; from: string; to: string; siteId?: number | null;
+        maxAddressMiles?: number;
+    },
 ): Promise<MileageResult> {
     const args: Array<number | string> = [projectId, from, to];
     let filter = '';
@@ -213,6 +273,7 @@ export async function resolveMissingMiles(
     const blocked: MileageResult['blocked'] = [];
     let noOrigin = 0;
     let noDestination = 0;
+    let tooFarOut = 0;
 
     for (const row of rows) {
         if (row.site_lat === null || row.site_lng === null) {
@@ -239,12 +300,29 @@ export async function resolveMissingMiles(
          * per-mile line at zero miles is a line worth nothing that invites a
          * question, so such a reading is discarded and the next source is
          * tried before the order is given up on. */
-        const hit = candidates
+        const usable = candidates
             .map((c) => ({ basis: c.basis, miles: haversineMiles(origin, c) }))
-            .find((c) => c.miles > 0.1);
+            .filter((c) => c.miles > 0.1);
+
+        /* AND THE CAP, WHICH ONLY THE LOOKED-UP END IS SUBJECT TO. See the
+           note at MAX_ADDRESS_MILES. A reading too far out is dropped here
+           rather than at the end, so that an order holding BOTH a wild
+           address point and a sound arrival fix still bills from the fix:
+           the bad half must not take the good half down with it. */
+        const tooFar = usable.filter((c) => c.basis === ADDRESS_BASIS && c.miles > maxAddressMiles);
+        const hit = usable.find((c) => !tooFar.includes(c));
+
         if (hit === undefined) {
-            noDestination += 1;
-            blocked.push({ orderId: Number(row.id), serviceDate: String(row.service_date), reason: NO_DESTINATION_REASON });
+            const furthest = tooFar[0];
+            if (furthest === undefined) noDestination += 1; else tooFarOut += 1;
+            blocked.push({
+                orderId: Number(row.id),
+                serviceDate: String(row.service_date),
+                ...(furthest === undefined ? {} : { miles: Math.round(furthest.miles * 100) / 100 }),
+                reason: furthest === undefined
+                    ? NO_DESTINATION_REASON
+                    : tooFarReason(furthest.miles, maxAddressMiles),
+            });
             continue;
         }
 
@@ -260,6 +338,19 @@ export async function resolveMissingMiles(
     const unmeasured: MileageResult['unmeasured'] = [];
     if (noOrigin > 0) unmeasured.push({ reason: NO_ORIGIN_REASON, orders: noOrigin });
     if (noDestination > 0) unmeasured.push({ reason: NO_DESTINATION_REASON, orders: noDestination });
+    /* Counted apart from the rest, because it is the only one of these that
+       means a number EXISTS and is being withheld. Rolled in with "nothing
+       to measure to" it would read as missing data, and the person reading
+       it would go looking for a lookup to run rather than an address to
+       check. */
+    if (tooFarOut > 0) {
+        unmeasured.push({
+            reason: `Located further than ${maxAddressMiles} miles from the pharmacy on a looked-up address alone, `
+                + 'with no position recorded at the door to confirm it. Each one quotes the distance it measured; '
+                + 'check the address and add the miles as an adjustment where it is right.',
+            orders: tooFarOut,
+        });
+    }
 
     return { considered: rows.length, measured, unmeasured, blocked };
 }
@@ -275,9 +366,15 @@ export async function resolveMissingMiles(
  */
 export async function measureOutOfArea(
     client: Client,
-    { projectId, from, to, dryRun = false }: { projectId: number; from: string; to: string; dryRun?: boolean },
+    { projectId, from, to, dryRun = false, maxAddressMiles }:
+    {
+        projectId: number; from: string; to: string; dryRun?: boolean;
+        maxAddressMiles?: number;
+    },
 ): Promise<MileageResult> {
-    const result = await resolveMissingMiles(client, { projectId, from, to });
+    const result = await resolveMissingMiles(client, {
+        projectId, from, to, ...(maxAddressMiles === undefined ? {} : { maxAddressMiles }),
+    });
 
     if (!dryRun) {
         for (const m of result.measured) {
