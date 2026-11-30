@@ -39,6 +39,7 @@ import { resolveSettings, type BillingSection } from '../../core/projects/settin
 import { DELETE_REASON_MIN } from './order-delete';
 import { priceOrder, createPricingCache, type PricedOrderRow } from './order-pricing';
 import { scheduleOn } from './zones';
+import { resolveMissingMiles, BASIS_NOTE, NO_ORIGIN_REASON, NO_DESTINATION_REASON } from './mileage';
 import { buildPdf, Page, PAGE, wrap } from '../../core/pdf/writer';
 
 type Handler = (req: Request, res: Response) => Promise<void>;
@@ -213,6 +214,49 @@ export async function buildDraft(
         cache.failedItems.set(Number(r['order_id']), Math.max(1, Number(r['n'])));
     }
 
+    /* ────────────────────────── THE MILES, MEASURED HERE RATHER THAN HOPED FOR
+     *
+     * 29 November 2026, second attempt at the owner's instruction of the
+     * 28th: "we need to be able to bill these out of area items, make it
+     * bill every mile based on what we submitted in the BAFO."
+     *
+     * The first attempt changed the clause-9 gate, so an out-of-area
+     * delivery with no AUTHORISATION is now billed and flagged instead of
+     * dropped. It made no difference to the November draft, because those
+     * thirty deliveries were not failing on authorisation. They were failing
+     * one line earlier, on having no DISTANCE -- and a per-mile rate with no
+     * miles bills nothing however the gate above it is written.
+     *
+     * WHY THERE WERE NO MILES. measureOutOfArea has existed since ticket
+     * 1.9, and the only thing that calls it is POST /uh/geocode/mileage,
+     * which no screen in the application calls. It has therefore never run
+     * against production. Every out-of-area order ever taken has
+     * out_of_area_miles NULL, and the invoice has been quietly writing them
+     * off since the contract started.
+     *
+     * So the draft measures them itself, now, every time it is priced. A
+     * figure already recorded on the order wins and is never recomputed;
+     * only the blanks are filled.
+     *
+     * AND IT IS NOT WRITTEN BACK. This runs inside GET /invoices/:id, and a
+     * GET that writes is how a page refresh comes to change a bill. The
+     * resolution is deterministic -- the same two coordinates give the same
+     * distance -- so a draft reopened reads the same, and ISSUING the
+     * invoice freezes the figure on the stored line where it belongs. The
+     * /mileage endpoint remains for recording the measurement deliberately. */
+    const resolved = new Map<number, { miles: number; basis: string }>();
+    const unmeasurable = new Map<number, string>();
+    {
+        const measurement = await resolveMissingMiles(client, {
+            projectId: project.id,
+            from: period.from,
+            to: period.to,
+            ...(period.siteId === undefined ? {} : { siteId: period.siteId }),
+        });
+        for (const m of measurement.measured) resolved.set(m.orderId, { miles: m.miles, basis: m.basis });
+        for (const b of measurement.blocked) unmeasurable.set(b.orderId, b.reason);
+    }
+
     const lines: DraftLine[] = [];
     const exceptions: Exception[] = [];
 
@@ -221,6 +265,12 @@ export async function buildDraft(
             external_ref: string; site_name: string; zip: string;
             out_of_area_authorised_at: string | null;
         };
+        /* The blank filled in, before anything prices it. Only ever a blank:
+           resolveMissingMiles does not return an order that already carries
+           a figure, and the guard says so on the line where it matters. */
+        const fill = order.out_of_area_miles === null ? resolved.get(Number(order.id)) : undefined;
+        if (fill !== undefined) order.out_of_area_miles = fill.miles;
+
         const pricing = await priceOrder(client, order, project, cache);
         const reference = String(order.external_ref ?? '');
         if (!pricing.available) {
@@ -270,13 +320,15 @@ export async function buildDraft(
                 orderId: Number(order.id),
                 serviceDate: order.service_date,
                 reference,
-                /* Ticket 1.9. The distance is measured from the position the
-                   phone recorded on arrival, and no automatic road distance is
-                   coming: a patient address may not be sent to the geocoder
-                   this system has. So the resolution is a person's, and the
-                   message says which person and what they can do. */
-                reason: 'Out of area, and no distance was recorded at the door. '
-                    + 'Add the miles as an adjustment, or decide not to bill them.',
+                /* WHAT IS LEFT AFTER BOTH MEASUREMENTS FAILED, and it says
+                   which one to go and fix. Until 29 November this read "no
+                   distance was recorded at the door" for every out-of-area
+                   delivery, which was true of all of them and useful about
+                   none: nothing had ever tried to measure one. Now the
+                   resolution has been attempted from the arrival position
+                   and from the located address, and this line reports the
+                   specific thing that was missing. */
+                reason: unmeasurable.get(Number(order.id)) ?? NO_DESTINATION_REASON,
             });
             continue;
         }
@@ -299,10 +351,15 @@ export async function buildDraft(
             outOfAreaCents: toCents(pricing.outOfArea.amount),
             amountCents: toCents(pricing.total),
             /* The marker LAST, so the sentence a reader sees first is still
-               the pricing basis. unauthorisedOutOfAreaIn finds it anywhere. */
-            note: unauthorised
-                ? [...pricing.notes, NO_UH_AUTHORISATION_NOTE].join(' ')
-                : pricing.notes.join(' '),
+               the pricing basis. unauthorisedOutOfAreaIn finds it anywhere.
+               The measurement's own basis goes in between: a straight-line
+               mileage that under-states the road must never reach a bill
+               without saying on the bill that that is what it is. */
+            note: [
+                ...pricing.notes,
+                ...(fill === undefined ? [] : [BASIS_NOTE[fill.basis] ?? '']),
+                ...(unauthorised ? [NO_UH_AUTHORISATION_NOTE] : []),
+            ].filter((n) => n !== '').join(' '),
             performedAt: pricing.measuredAt,
             requestedAt: String(row.received_at ?? ''),
         });

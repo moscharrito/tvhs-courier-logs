@@ -276,12 +276,16 @@ describe('a delivery that cannot be priced', () => {
            settled, which is the worst of both. */
         const res = await admin.get(`${INVOICES}/${invoice.id}`);
         expect(res.body.exceptions).toHaveLength(1);
-        expect(res.body.exceptions[0].reason).toMatch(/no distance was recorded at the door/);
-        /* No automatic road distance is coming: a patient address may not be
-           sent to the geocoder this system has. So the message names the
-           person who resolves it and what they can do, rather than a ticket
-           they are not waiting on. */
-        expect(res.body.exceptions[0].reason).toMatch(/Add the miles as an adjustment/);
+        /* THE PHARMACY IS THE MISSING HALF HERE, and the message says so.
+           This fixture's site has no coordinates, so there is no origin to
+           measure any distance from -- not the courier's position, not the
+           located address, nothing. Which is also the first of the two real
+           production causes, so it is worth the test naming it rather than
+           matching whatever sentence the code happens to produce. */
+        expect(res.body.exceptions[0].reason).toMatch(/pickup pharmacy has no coordinates/i);
+        /* The message names the person who resolves it and what they can
+           do, rather than a ticket they are not waiting on. */
+        expect(res.body.exceptions[0].reason).toMatch(/run the address lookup/i);
         expect(res.body.exceptions[0].reason).not.toMatch(/ticket|1\.9/i);
         expect(res.body.lines).toHaveLength(1);
     });

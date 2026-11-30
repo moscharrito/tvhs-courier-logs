@@ -267,3 +267,9 @@ server/demo-capture-setup.mjs
 # frames are screenshots -- of invented data today, which is a discipline
 # rather than a guarantee.
 docs/demo/
+
+# Why an out-of-area delivery is not on the invoice, and what clears it.
+# Read-only by default; -Apply runs the delivery-address lookup, which is
+# the one thing here that discloses anything. Prompts for the admin
+# password and clears it; never holds one.
+ooa.ps1

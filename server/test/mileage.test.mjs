@@ -12,7 +12,7 @@
 
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
 import { startServer } from './helpers/server.mjs';
-import { measureOutOfArea, GPS_BASIS } from '../src/modules/uh/mileage.ts';
+import { measureOutOfArea, GPS_BASIS, ADDRESS_BASIS } from '../src/modules/uh/mileage.ts';
 import { haversineMiles } from '../src/modules/uh/sequencing.ts';
 
 const UH = '/api/projects/uh/uh';
@@ -40,8 +40,9 @@ afterAll(async () => { await srv.stop(); });
 const sql = (q, args = []) => client.execute({ sql: q, args });
 
 let seq = 0;
-/** An out-of-area delivery that reached a door, optionally with a position. */
-async function outOfAreaDelivery({ arrival = FAR, status = 'delivered' } = {}) {
+/** An out-of-area delivery that reached a door, optionally with a position
+ *  recorded on arrival and optionally with its address located. */
+async function outOfAreaDelivery({ arrival = FAR, arrivalType = 'arrived', located = null, status = 'delivered' } = {}) {
     seq += 1;
     const created = await admin.post(`${UH}/orders`).send({
         siteId, serviceType: 'stat', recipientName: `Far Recipient ${seq}`,
@@ -52,11 +53,17 @@ async function outOfAreaDelivery({ arrival = FAR, status = 'delivered' } = {}) {
     const id = created.body.id;
     // Out of area is a null zone, and the door has been reached.
     await sql('UPDATE orders SET zone = NULL, service_date = ?, status = ? WHERE id = ?', [DAY, status, id]);
+    /* What the geocoder would have written, had the address been looked up.
+       Orders are created without coordinates: the importer does not geocode
+       and neither does this endpoint. */
+    if (located) {
+        await sql("UPDATE orders SET lat = ?, lng = ?, geocode_status = 'ok' WHERE id = ?", [located.lat, located.lng, id]);
+    }
     if (arrival) {
         await sql(
             `INSERT INTO custody_events (project_id, order_id, type, at, actor, from_status, to_status, lat, lng)
-             VALUES (?, ?, 'arrived', ?, 'far.courier', 'picked_up', 'picked_up', ?, ?)`,
-            [projectId, id, `${DAY}T14:00:00.000Z`, arrival.lat, arrival.lng],
+             VALUES (?, ?, ?, ?, 'far.courier', 'picked_up', 'picked_up', ?, ?)`,
+            [projectId, id, arrivalType, `${DAY}T14:00:00.000Z`, arrival.lat, arrival.lng],
         );
     }
     return id;
@@ -80,6 +87,39 @@ describe('measuring from where the courier stood', () => {
         const row = (await sql('SELECT out_of_area_miles, out_of_area_basis FROM orders WHERE id = ?', [id])).rows[0];
         expect(Number(row.out_of_area_miles)).toBeCloseTo(line.miles, 2);
         expect(row.out_of_area_basis).toBe(GPS_BASIS);
+    });
+
+    it('measures one where the courier never tapped Arrived', async () => {
+        /* THE COMMON CASE IN THE FIELD, and the one this missed for a
+           month. Tapping Arrived is optional -- it moves no status -- so
+           most couriers go straight to Delivered. The position is on that
+           event just the same, because the stop screen attaches one to
+           everything it sends. Reading only 'arrived' was looking in the
+           one place the fix usually is not. */
+        const id = await outOfAreaDelivery({ arrival: FAR, arrivalType: 'delivered' });
+        const result = await measure();
+
+        const line = result.measured.find((m) => m.orderId === id);
+        expect(line, 'a delivered-event position is a position at the door').toBeTruthy();
+        expect(line.miles).toBeCloseTo(haversineMiles(PHARMACY, FAR), 1);
+        expect(line.basis).toBe(GPS_BASIS);
+    });
+
+    it('prefers the arrival over the handover when it has both', async () => {
+        /* Earliest at the door wins, which needs no priority list: an
+           arrival is recorded before the handover it precedes. Asserted
+           with the two far apart so picking the wrong one cannot give the
+           right distance by accident. */
+        const NEARER = { lat: (PHARMACY.lat + FAR.lat) / 2, lng: (PHARMACY.lng + FAR.lng) / 2 };
+        const id = await outOfAreaDelivery({ arrival: FAR });
+        await sql(
+            `INSERT INTO custody_events (project_id, order_id, type, at, actor, from_status, to_status, lat, lng)
+             VALUES (?, ?, 'delivered', ?, 'far.courier', 'picked_up', 'delivered', ?, ?)`,
+            [projectId, id, `${DAY}T14:30:00.000Z`, NEARER.lat, NEARER.lng],
+        );
+
+        const line = (await measure()).measured.find((m) => m.orderId === id);
+        expect(line.miles).toBeCloseTo(haversineMiles(PHARMACY, FAR), 1);
     });
 
     it('measures a failed attempt too, because a dry run out of area is still a journey', async () => {
@@ -109,14 +149,76 @@ describe('measuring from where the courier stood', () => {
     });
 });
 
+/* ───────────────── THE SECOND SOURCE, WHICH ONLY BECAME LEGAL ON 20 NOVEMBER
+ *
+ * Until the business associate agreement was signed, a delivery address
+ * could not be sent to a geocoder, so a courier with no fix meant a delivery
+ * that could not be measured at all. It is locatable now, which turns "no
+ * position" from the end of the road into one of two roads.
+ */
+describe('measuring to the address when the phone recorded nothing', () => {
+    beforeAll(async () => {
+        await sql('UPDATE sites SET lat = ?, lng = ? WHERE id = ?', [PHARMACY.lat, PHARMACY.lng, siteId]);
+    });
+
+    it('measures to the located address and says that is what it did', async () => {
+        const id = await outOfAreaDelivery({ arrival: null, located: FAR });
+        const result = await measure();
+
+        const line = result.measured.find((m) => m.orderId === id);
+        expect(line, 'an address was located and should have been measured to').toBeTruthy();
+        expect(line.miles).toBeCloseTo(haversineMiles(PHARMACY, FAR), 1);
+        expect(line.basis).toBe(ADDRESS_BASIS);
+
+        const row = (await sql('SELECT out_of_area_miles, out_of_area_basis FROM orders WHERE id = ?', [id])).rows[0];
+        expect(row.out_of_area_basis).toBe(ADDRESS_BASIS);
+    });
+
+    it('prefers where the courier stood when it has both', async () => {
+        /* THE CONTRACT BILLS MILES DRIVEN. The arrival fix is a record of
+           the journey; the address is a record of the paperwork. Asserted
+           with the two deliberately far apart so that picking the wrong one
+           cannot produce the right distance by accident -- the address here
+           is a third of the way to the door. */
+        const HALFWAY = { lat: (PHARMACY.lat + FAR.lat) / 2, lng: (PHARMACY.lng + FAR.lng) / 2 };
+        const id = await outOfAreaDelivery({ arrival: FAR, located: HALFWAY });
+        const result = await measure();
+
+        const line = result.measured.find((m) => m.orderId === id);
+        expect(line.basis).toBe(GPS_BASIS);
+        expect(line.miles).toBeCloseTo(haversineMiles(PHARMACY, FAR), 1);
+        /* And emphatically not the other one, which is roughly half as far. */
+        expect(line.miles).toBeGreaterThan(haversineMiles(PHARMACY, HALFWAY) * 1.5);
+    });
+
+    it('falls through to the address when the fix was taken inside the pharmacy', async () => {
+        /* A useless arrival fix must not consume the order's one chance to
+           be measured. Before the two sources were tried in order this was
+           a real hazard: the first candidate was also the last. */
+        const id = await outOfAreaDelivery({
+            arrival: { lat: PHARMACY.lat + 0.0001, lng: PHARMACY.lng },
+            located: FAR,
+        });
+        const result = await measure();
+
+        const line = result.measured.find((m) => m.orderId === id);
+        expect(line, 'the useless fix should not have ended the attempt').toBeTruthy();
+        expect(line.basis).toBe(ADDRESS_BASIS);
+        expect(line.miles).toBeCloseTo(haversineMiles(PHARMACY, FAR), 1);
+    });
+});
+
 describe('what it refuses to measure', () => {
-    it('a delivery where the phone recorded no position', async () => {
+    it('a delivery with no position recorded and no address located', async () => {
         await sql('UPDATE orders SET out_of_area_miles = NULL WHERE project_id = ?', [projectId]);
         const id = await outOfAreaDelivery({ arrival: null });
         const result = await measure();
 
         expect(result.measured.some((m) => m.orderId === id)).toBe(false);
-        expect(result.unmeasured.some((u) => /no usable position/i.test(u.reason))).toBe(true);
+        expect(result.unmeasured.some((u) => /has not been located/i.test(u.reason))).toBe(true);
+        /* Named one delivery at a time as well, because an invoice has to
+           tell somebody what to do about a line, not hand them a total. */
+        expect(result.blocked.find((b) => b.orderId === id).reason).toMatch(/has not been located/i);
         // Still an exception on the invoice, which is the correct outcome.
         const row = (await sql('SELECT out_of_area_miles FROM orders WHERE id = ?', [id])).rows[0];
         expect(row.out_of_area_miles).toBeNull();
@@ -160,11 +262,19 @@ describe('what it refuses to measure', () => {
 });
 
 describe('over HTTP', () => {
-    it('says what the number means, every time, because it goes on an invoice', async () => {
+    it('says what the numbers mean, every time, because they go on an invoice', async () => {
+        /* One explanation per basis actually used, rather than a single
+           paragraph naming a basis half the figures were not measured on.
+           A reader should not have to work out which of two applies. */
+        await sql('UPDATE orders SET out_of_area_miles = NULL WHERE project_id = ?', [projectId]);
+        await sql('UPDATE sites SET lat = ?, lng = ? WHERE id = ?', [PHARMACY.lat, PHARMACY.lng, siteId]);
+        await outOfAreaDelivery({ arrival: FAR });
+        await outOfAreaDelivery({ arrival: null, located: FAR });
+
         const res = await admin.post(`${UH}/geocode/mileage?from=${DAY}&to=${DAY}`).send({});
         expect(res.status).toBe(201);
-        expect(res.body.basis).toBe(GPS_BASIS);
-        expect(res.body.means).toMatch(/under-states/);
+        expect(Object.keys(res.body.means).sort()).toEqual([ADDRESS_BASIS, GPS_BASIS].sort());
+        for (const text of Object.values(res.body.means)) expect(text).toMatch(/under-states/);
         expect(res.body.openQuestion).toMatch(/loaded miles/);
     });
 

@@ -37,6 +37,7 @@
     "portal-upload": "node scripts/portal-upload.mjs",
     "driver-rates": "tsx scripts/driver-rates.mjs",
     "billing-basis": "node scripts/billing-zone-basis.mjs",
+    "ooa-miles": "node scripts/out-of-area-miles.mjs",
     "settings:show": "node scripts/settings-show.mjs",
     "set-billing": "node scripts/set-billing.mjs",
     "measure:zones": "tsx scripts/measure-pay-zones.mjs",

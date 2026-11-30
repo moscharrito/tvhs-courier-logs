@@ -382,11 +382,15 @@ export function createGeocodeRouter(
 
         res.status(dryRun ? 200 : 201).json({
             ...result,
-            basis: GPS_BASIS,
-            /* Said in the response, every time, because this number goes on an
-             * invoice and the person running it has to know what they are
-             * about to bill. */
-            means: BASIS_DESCRIPTION[GPS_BASIS],
+            /* TWO BASES SINCE 29 NOVEMBER, so the response can no longer
+             * name one. Each measurement carries its own, and only the ones
+             * actually used are explained -- a reader of this output should
+             * not have to work out which of two paragraphs applies to the
+             * figures in front of them. */
+            means: Object.fromEntries(
+                [...new Set(result.measured.map((m) => m.basis))]
+                    .map((b) => [b, BASIS_DESCRIPTION[b] ?? b]),
+            ),
             openQuestion: 'Whether University Health accepts a straight-line measurement for a contract that says loaded miles '
                 + 'is not settled. It under-states rather than over-states, which is the safe direction, and it belongs in the '
                 + 'clarification email.',

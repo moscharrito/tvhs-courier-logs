@@ -229,16 +229,14 @@ describe('billing one nobody approved', () => {
         expect(detail.unauthorisedOutOfArea.cents).toBe(0);
     });
 
-    it('still holds back one with no distance, because zero miles is not a bill', async () => {
+    it('still holds back one that cannot be measured at all, because zero miles is not a bill', async () => {
         /* THE ONE EXCEPTION THAT SURVIVES, and it is the one that has to.
            Per-mile billing with no miles is a line for $0.00, which looks
            settled and charges nothing -- the quiet write-off this change
            exists to stop, arriving by the other door.
 
-           A courier who denied the location permission, or had no fix
-           indoors, recorded no position and there is no road distance
-           coming: a patient address may not be sent to the geocoder this
-           system has. So it stays a person's decision. */
+           Reached only after BOTH measurements have been tried: no position
+           recorded on arrival, and no located address either. */
         const DAY = '2026-07-09';
         const o = await delivered(DAY);
         const detail = await draftFor(DAY);
@@ -246,9 +244,223 @@ describe('billing one nobody approved', () => {
         expect(detail.lines.some((l) => l.orderId === o.id)).toBe(false);
         const mine = detail.exceptions.filter((e) => e.orderId === o.id);
         expect(mine).toHaveLength(1);
-        expect(mine[0].reason).toMatch(/no distance was recorded at the door/);
+        /* The message names what is missing and what clears it, rather than
+           describing the door. Until 29 November it said "no distance was
+           recorded at the door" about every out-of-area delivery ever
+           taken, which was true of all of them and useful about none. */
+        expect(mine[0].reason).toMatch(/address lookup|no coordinates/i);
         /* And it is not counted as billed-but-unapproved, which it is not:
            it is not billed at all. */
         expect(detail.unauthorisedOutOfArea.count).toBe(0);
+    });
+});
+
+/* ───────────────────────── WHY THE 28 NOVEMBER CHANGE BILLED NOTHING EXTRA
+ *
+ * The clause-9 change above was correct and made no difference. The next
+ * draft still showed thirty deliveries unpriced, because they were not
+ * failing on authorisation -- they were failing one line earlier, on having
+ * no DISTANCE, and a per-mile rate with no miles bills nothing however the
+ * gate above it is written.
+ *
+ * The miles were missing because the only thing that measures them,
+ * measureOutOfArea, is reachable from one endpoint that no screen calls. It
+ * has never run against production. Every out-of-area delivery since the
+ * contract started has had out_of_area_miles NULL.
+ *
+ * So the draft measures them itself now. These tests are the proof that it
+ * does it without anybody pressing anything.
+ */
+describe('the miles, with nobody having run anything', () => {
+    const PHARMACY = { lat: 29.4241, lng: -98.4936 };
+    /* Boerne, outside every zone: about 26 miles straight-line. */
+    const BOERNE = { lat: 29.7947, lng: -98.7320 };
+
+    const sql = (q, args = []) => srv.core.client.execute({ sql: q, args });
+
+    beforeAll(async () => {
+        await sql('UPDATE sites SET lat = ?, lng = ? WHERE id = ?', [PHARMACY.lat, PHARMACY.lng, dischargeId]);
+    });
+
+    /** Delivered out of area, with whichever points are given and no
+     *  out_of_area_miles -- the state every real order is in. */
+    async function unmeasured(day, { arrival = null, located = null } = {}) {
+        const o = await order('78006', { serviceDate: day });
+        await admin.post(`${ORDERS}/${o.id}/events`).send({ type: 'assigned', courierUsername: 'ooa.courier' });
+        await admin.post(`${ORDERS}/${o.id}/events`).send({ type: 'picked_up', signedName: 'Tech' });
+        await admin.post(`${ORDERS}/${o.id}/events`).send({ type: 'delivered', signedName: 'Recipient' });
+        if (located) {
+            await sql("UPDATE orders SET lat = ?, lng = ?, geocode_status = 'ok' WHERE id = ?", [located.lat, located.lng, o.id]);
+        }
+        if (arrival) {
+            const pid = Number((await sql("SELECT id FROM projects WHERE code = 'uh'")).rows[0].id);
+            await sql(
+                `INSERT INTO custody_events (project_id, order_id, type, at, actor, from_status, to_status, lat, lng)
+                 VALUES (?, ?, 'arrived', ?, 'ooa.courier', 'picked_up', 'picked_up', ?, ?)`,
+                [pid, o.id, `${day}T15:00:00.000Z`, arrival.lat, arrival.lng],
+            );
+        }
+        const row = (await sql('SELECT out_of_area_miles FROM orders WHERE id = ?', [o.id])).rows[0];
+        expect(row.out_of_area_miles, 'the fixture must start from the real state: no miles').toBeNull();
+        return o;
+    }
+
+    const draftFor = async (day) => {
+        const invoice = await admin.post(`${UH}/invoices`).send({ from: day, to: day });
+        expect(invoice.status, JSON.stringify(invoice.body)).toBe(201);
+        return (await admin.get(`${UH}/invoices/${invoice.body.id}`)).body;
+    };
+
+    it('bills a delivery nobody ever measured, from where the courier stood', async () => {
+        const DAY = '2026-07-13';
+        const o = await unmeasured(DAY, { arrival: BOERNE });
+        const detail = await draftFor(DAY);
+
+        const line = detail.lines.find((l) => l.orderId === o.id);
+        expect(line, 'this is the bug: the delivery happened and was not billed').toBeTruthy();
+        expect(detail.exceptions.some((e) => e.orderId === o.id)).toBe(false);
+
+        /* Roughly 26 miles to Boerne, and the money is that distance at the
+           BAFO rate. Asserted as the arithmetic against the line's own
+           reported mileage, so a wrong distance shows up as a wrong
+           distance rather than hiding inside a total. */
+        expect(line.outOfAreaMiles).toBeGreaterThan(20);
+        expect(line.outOfAreaMiles).toBeLessThan(32);
+        expect(line.outOfAreaCents).toBe(Math.round(line.outOfAreaMiles * BAFO_PER_MILE * 100));
+        expect(line.amountCents).toBeGreaterThan(3500);
+    });
+
+    it('bills one with no arrival fix from the located address instead', async () => {
+        const DAY = '2026-07-14';
+        const o = await unmeasured(DAY, { located: BOERNE });
+        const detail = await draftFor(DAY);
+
+        const line = detail.lines.find((l) => l.orderId === o.id);
+        expect(line, 'the address was located, so the distance is known').toBeTruthy();
+        expect(line.outOfAreaCents).toBe(Math.round(line.outOfAreaMiles * BAFO_PER_MILE * 100));
+    });
+
+    it('says on the line which measurement the money came from', async () => {
+        /* A STRAIGHT LINE UNDER-STATES THE ROAD, by a fifth to a third in a
+           city laid out like San Antonio. A figure that under-states may go
+           on a bill; one that under-states without saying so on the bill
+           may not, because the first question in a dispute is what the
+           number is a measurement of. */
+        const DAY = '2026-07-15';
+        const o = await unmeasured(DAY, { located: BOERNE });
+        const line = (await draftFor(DAY)).lines.find((l) => l.orderId === o.id);
+
+        expect(line.note).toMatch(/straight-line/i);
+        expect(line.note).toMatch(/under-states/i);
+        expect(line.note).toMatch(/located delivery address/i);
+        /* The pricing basis still reads first and the clause-9 marker still
+           reads last, so neither is displaced by the new sentence. */
+        expect(line.note).toMatch(/^Destination ZIP is outside the published zone list/);
+        expect(line.note).toMatch(/clause 9\); billed at the BAFO per-mile rate\.$/);
+    });
+
+    it('does not write the measurement back when a draft is merely read', async () => {
+        /* THE INVARIANT THAT MAKES THIS SAFE IN A GET. Reading a draft must
+           not change what anything else will later report, or a page
+           refresh becomes an edit to a bill. The figure is frozen when the
+           invoice is ISSUED, onto the stored line, which is where a billed
+           number belongs. */
+        const DAY = '2026-07-16';
+        const o = await unmeasured(DAY, { arrival: BOERNE });
+        const detail = await draftFor(DAY);
+        expect(detail.lines.some((l) => l.orderId === o.id)).toBe(true);
+
+        const row = (await sql('SELECT out_of_area_miles, out_of_area_basis FROM orders WHERE id = ?', [o.id])).rows[0];
+        expect(row.out_of_area_miles).toBeNull();
+        /* The column defaults to the empty string rather than null, so the
+           assertion is that nothing recorded a basis, not that it is null. */
+        expect(row.out_of_area_basis === null || row.out_of_area_basis === '').toBe(true);
+    });
+
+    it('reads the same on a second opening, which is what lets it not write', async () => {
+        /* The other half of the invariant above. An unwritten measurement
+           is only safe if it is deterministic; one that drifted between
+           openings would move a subtotal under somebody mid-review. */
+        const DAY = '2026-07-17';
+        const o = await unmeasured(DAY, { arrival: BOERNE });
+        const invoice = await admin.post(`${UH}/invoices`).send({ from: DAY, to: DAY });
+        const once = (await admin.get(`${UH}/invoices/${invoice.body.id}`)).body;
+        const twice = (await admin.get(`${UH}/invoices/${invoice.body.id}`)).body;
+
+        const a = once.lines.find((l) => l.orderId === o.id);
+        const b = twice.lines.find((l) => l.orderId === o.id);
+        expect(b.outOfAreaMiles).toBe(a.outOfAreaMiles);
+        expect(b.amountCents).toBe(a.amountCents);
+        expect(twice.subtotalCents).toBe(once.subtotalCents);
+    });
+
+    it('never recomputes a figure already recorded against the order', async () => {
+        /* An agreed number wins over a measured one. This is how a disputed
+           line gets settled: somebody writes the distance UH accepted, and
+           nothing in the draft is allowed to argue with it afterwards. */
+        const DAY = '2026-07-20';
+        const o = await unmeasured(DAY, { arrival: BOERNE });
+        await sql("UPDATE orders SET out_of_area_miles = 40, out_of_area_basis = 'agreed-with-uh' WHERE id = ?", [o.id]);
+
+        const line = (await draftFor(DAY)).lines.find((l) => l.orderId === o.id);
+        expect(line.outOfAreaMiles).toBe(40);
+        expect(line.outOfAreaCents).toBe(Math.round(40 * BAFO_PER_MILE * 100));
+        /* And it carries no measurement note, because nothing was measured. */
+        expect(line.note).not.toMatch(/straight-line/i);
+    });
+
+    it('freezes the measured figure onto the invoice when it is issued', async () => {
+        /* Because the draft does not write, issuing is the moment the
+           number stops moving. If the stored line did not carry it, an
+           issued invoice would re-derive its own total months later from
+           whatever the coordinates said by then. */
+        const DAY = '2026-07-21';
+        const o = await unmeasured(DAY, { arrival: BOERNE });
+        const invoice = await admin.post(`${UH}/invoices`).send({ from: DAY, to: DAY });
+        const drafted = (await admin.get(`${UH}/invoices/${invoice.body.id}`)).body;
+        const before = drafted.lines.find((l) => l.orderId === o.id);
+
+        const issued = await admin.post(`${UH}/invoices/${invoice.body.id}/issue`).send({});
+        expect(issued.status, JSON.stringify(issued.body)).toBe(200);
+
+        /* Moved out from under it. The arrival fix cannot be edited --
+           custody_events is append-only, and rightly -- so the PHARMACY is
+           moved two degrees away instead, which is the other end of the
+           same measurement and changes it by well over a hundred miles. An
+           issued invoice must not notice. */
+        await sql('UPDATE sites SET lat = ?, lng = ? WHERE id = ?',
+            [PHARMACY.lat + 2, PHARMACY.lng + 2, dischargeId]);
+        try {
+            const after = (await admin.get(`${UH}/invoices/${invoice.body.id}`)).body;
+            const line = after.lines.find((l) => l.orderId === o.id);
+            expect(line.outOfAreaMiles).toBe(before.outOfAreaMiles);
+            expect(line.amountCents).toBe(before.amountCents);
+            expect(after.subtotalCents).toBe(drafted.subtotalCents);
+        } finally {
+            await sql('UPDATE sites SET lat = ?, lng = ? WHERE id = ?', [PHARMACY.lat, PHARMACY.lng, dischargeId]);
+        }
+    });
+
+    it('and a still-open draft does notice, which is how we know that proved something', async () => {
+        /* THE CONTROL FOR THE TEST ABOVE. Without it, "the figure did not
+           change" would pass just as happily against a build where moving
+           the pharmacy changed nothing anywhere -- a measurement wired to
+           the wrong origin, say. A draft is live by design, so moving the
+           origin must move its figure. */
+        const DAY = '2026-07-22';
+        const o = await unmeasured(DAY, { arrival: BOERNE });
+        const invoice = await admin.post(`${UH}/invoices`).send({ from: DAY, to: DAY });
+        const before = (await admin.get(`${UH}/invoices/${invoice.body.id}`)).body
+            .lines.find((l) => l.orderId === o.id);
+
+        await sql('UPDATE sites SET lat = ?, lng = ? WHERE id = ?',
+            [PHARMACY.lat + 2, PHARMACY.lng + 2, dischargeId]);
+        try {
+            const after = (await admin.get(`${UH}/invoices/${invoice.body.id}`)).body
+                .lines.find((l) => l.orderId === o.id);
+            expect(after.outOfAreaMiles).not.toBe(before.outOfAreaMiles);
+        } finally {
+            await sql('UPDATE sites SET lat = ?, lng = ? WHERE id = ?', [PHARMACY.lat, PHARMACY.lng, dischargeId]);
+        }
     });
 });
