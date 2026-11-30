@@ -1308,14 +1308,41 @@ describe('the invoice template', () => {
          * Now it is a table in the same shape as "By service level", and
          * the two rows add to the subtotal. That is the property that
          * matters: a re-cut of the total, not a second opinion about it.
+         *
+         * ── AND EACH ROW SHOWS WHAT ITS OWN AMOUNT WAS CALCULATED FROM,
+         * since 30 November 2026. The quantity column used to be headed
+         * Deliveries and the undelivered row printed 308, which multiplies
+         * by nothing on the page: Addendum No. 1 prices a dry run per
+         * ITEM, so the $5,886.00 beside it is 654 x $9.00. Somebody
+         * checking the row did 308 x something, got the wrong answer, and
+         * asked whether the invoice was right.
          */
         const text = textOf(render()).replace(/\s+/g, ' ');
 
         expect(text).toContain('By outcome');
-        expect(text).toMatch(/Delivered 3,013 \$54,704\.00/);
-        expect(text).toMatch(/Undelivered - 654 items at \$9\.00 308 \$5,886\.00/);
-        // 3,013 + 308 = 3,321, and $54,704.00 + $5,886.00 = $60,590.00.
-        expect(text).toMatch(/Total 3,321 \$60,590\.00/);
+        expect(text).toMatch(/Delivered 3,013 deliveries \$54,704\.00/);
+        /* 654 x $9.00 = $5,886.00, and the 654 is the figure on the line. */
+        expect(text).toMatch(/Undelivered, at \$9\.00 per item 654 items \$5,886\.00/);
+        /* THE DELIVERY COUNT IS NOT IN THIS COLUMN ANY MORE. 308 was the
+           number of failed deliveries and it is a real figure, but beside
+           an amount built from items it is the wrong one, and it is the
+           one a reader reached for. */
+        expect(text).not.toMatch(/Undelivered[^$]*\b308\b/);
+        /* And THIS table's total carries no quantity: 3,013 deliveries
+           plus 654 items is not a number. $54,704.00 + $5,886.00 =
+           $60,590.00.
+
+           Scoped to the span between the two table headings, because the
+           first attempt asserted "Total 3,321" was absent from the whole
+           page and failed -- on the By service level table below, which
+           totals deliveries and is entitled to. That is the delivery count
+           still being on the document, which is the thing that made it
+           safe to drop here. */
+        const outcomeTable = text.slice(text.indexOf('By outcome'), text.indexOf('By service level'));
+        expect(outcomeTable).toMatch(/Total \$60,590\.00/);
+        expect(outcomeTable).not.toMatch(/Total 3,321/);
+        /* And it is still on the page, once, where it means something. */
+        expect(text).toMatch(/By service level[\s\S]*Total 3,321/);
         /* And the prose it replaced is gone, rather than sitting beside it
            saying the same thing in a quieter voice. */
         expect(text).not.toContain('Included above');

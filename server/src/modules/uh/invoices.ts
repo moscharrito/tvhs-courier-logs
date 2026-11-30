@@ -1681,18 +1681,42 @@ export function renderInvoice(
      * and adding to the same subtotal. Two rows, and the second one says
      * what it is priced on: ITEMS, not deliveries. */
     room(110);
+    /* ───────── THE COLUMN HOLDS WHAT EACH AMOUNT WAS CALCULATED FROM.
+     *
+     * 30 November 2026, asked for after somebody tried to check this row
+     * and could not: "remove the 100, and place accurate number -- for
+     * calculation".
+     *
+     * The column was headed Deliveries and the undelivered row printed
+     * 100, which is the number of failed deliveries and multiplies by
+     * nothing on the page. Addendum No. 1 prices a dry run per ITEM, so
+     * the $2,007.00 beside it is 223 x $9.00. A reader doing the obvious
+     * thing -- 100 x something -- gets $900 and concludes the invoice is
+     * wrong. The label did say "223 items", which is precisely the trap:
+     * two different figures on one line, and the eye takes the one in the
+     * numeric column.
+     *
+     * So each row now carries the quantity its own amount is built from,
+     * with the unit in the cell because the two rows no longer count the
+     * same thing. For the same reason the Total has no quantity: adding
+     * 3,944 deliveries to 223 items produces nothing anybody can use, and
+     * a figure that sums two units is how this started. The delivery count
+     * is still on the page -- the By service level table below totals it,
+     * and the header states it. */
     const out = view.byOutcome;
     const items = out.undelivered.items.toLocaleString('en-US');
     const unit = out.undelivered.items === 1 ? 'item' : 'items';
-    const undeliveredLabel = view.rates
-        ? `Undelivered - ${items} ${unit} at $${view.rates.dryRun.toFixed(2)}`
-        : `Undelivered - ${items} ${unit}`;
-    tableHead('By outcome', 'Deliveries', 'Amount');
-    row('Delivered', out.delivered.count.toLocaleString('en-US'), money(out.delivered.cents));
-    row(undeliveredLabel, out.undelivered.count.toLocaleString('en-US'), money(out.undelivered.cents));
+    const deliveries = out.delivered.count.toLocaleString('en-US');
+    tableHead('By outcome', 'Billed', 'Amount');
+    row('Delivered', `${deliveries} ${out.delivered.count === 1 ? 'delivery' : 'deliveries'}`,
+        money(out.delivered.cents));
+    row(
+        view.rates ? `Undelivered, at $${view.rates.dryRun.toFixed(2)} per item` : 'Undelivered, per item',
+        `${items} ${unit}`,
+        money(out.undelivered.cents),
+    );
     rule();
-    row('Total', (out.delivered.count + out.undelivered.count).toLocaleString('en-US'),
-        money(view.subtotalCents), true);
+    row('Total', '', money(view.subtotalCents), true);
     y -= 8;
 
     for (const t of wrap(

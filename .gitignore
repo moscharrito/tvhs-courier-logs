@@ -273,3 +273,9 @@ docs/demo/
 # the one thing here that discloses anything. Prompts for the admin
 # password and clears it; never holds one.
 ooa.ps1
+
+# What the "Undelivered" line on an invoice is made of: the per-item dry
+# run split by zone, and any delivery carrying an unusual number of failed
+# items. Read-only, GETs only. Prompts for the admin password and clears
+# it; never holds one.
+dryruns.ps1
