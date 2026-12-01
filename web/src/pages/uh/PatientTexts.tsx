@@ -180,9 +180,14 @@ export function PatientTexts() {
             </header>
 
             <p className="izy-muted">
-                {/* SAID OUT LOUD, because the sister page is the one people
-                    find first and the difference between them is the whole
-                    reason this exists. */}
+                {/* SAID OUT LOUD, AND SINCE 1 DECEMBER 2026 LOAD-BEARING.
+                    The project home used to carry a Patient replies button
+                    beside the one that reaches this page; it now carries
+                    only this page. So this sentence is the only thing in
+                    the application that tells a dispatcher the replies
+                    screen exists, and the link in it is the only way to
+                    arrive there without typing a URL. Delete either and the
+                    inbound side is orphaned. */}
                 What we sent patients, and what the carrier did with it.
                 For what they sent back, see{' '}
                 <Link to={`/projects/${code}/patient-replies`}>patient replies</Link>.

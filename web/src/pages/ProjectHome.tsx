@@ -119,18 +119,21 @@ export function ProjectHome() {
                     answering a question about the contract rather than
                     while running a day. In practice the people answering
                     those questions are the people on the desk. */}
-                {/* WHAT PATIENTS HAVE TEXTED BACK, up here with the things
-                    done during a shift rather than among the reports. A
-                    reply is somebody waiting for an answer, and a link that
-                    has to be scrolled to is a link nobody presses. */}
-                {canDispatch && (
-                    <Link className="izy-btn secondary" to={`/projects/${project.code}/patient-replies`}>Patient replies</Link>
-                )}
-                {/* AND WHAT WE TEXTED THEM, next to it, because the two were
-                    confused for each other the first time somebody went
-                    looking for the morning's sends and found the replies
-                    page empty. Adjacent links are the cheapest way to say
-                    that one page is not the other. */}
+                {/* PATIENT TEXTING, BEHIND ONE DOOR.
+                    Both pages sat here side by side for a day, on the
+                    argument that adjacency was the cheapest way to say one
+                    is not the other. It read instead as two things to
+                    choose between, which is what the owner removed on
+                    1 December 2026: "Patient Texts is enough".
+
+                    THE REPLIES PAGE IS UNTOUCHED. Its route, its screen and
+                    the webhook that fills it are all exactly as they were;
+                    only this button is gone. It is one press further in,
+                    from the sentence at the top of Patient texts -- which
+                    is a better place to learn the difference between the
+                    two than a pair of buttons whose labels cannot explain
+                    it. Nothing here should grow a second patient-texting
+                    link without that sentence going first. */}
                 {canDispatch && (
                     <Link className="izy-btn secondary" to={`/projects/${project.code}/patient-texts`}>Patient texts</Link>
                 )}

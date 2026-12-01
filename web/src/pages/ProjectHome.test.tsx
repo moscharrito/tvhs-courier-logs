@@ -157,6 +157,26 @@ describe('the site manager, who is dispatch', () => {
             .toHaveAttribute('href', '/projects/uh/sort');
     });
 
+    it('offers one door to patient texting, not two', async () => {
+        /* Both were here side by side for a day -- Patient replies and
+           Patient texts -- on the argument that adjacency was the cheapest
+           way to say one page is not the other. Removed on 1 December 2026
+           at the owner's instruction: "Patient Texts is enough".
+
+           NOT AN ACCESS CHANGE. The replies route still exists, the server
+           still admits a lead to it, and the page is unchanged. What went
+           is the second button. The way in is now the sentence at the top
+           of Patient texts, which PatientTexts.test.tsx pins -- and that
+           assertion is the one keeping the inbound side reachable, so it
+           matters more than it looks. */
+        renderAs('lead');
+        await screen.findByRole('heading', { name: /daily list/i });
+
+        expect(screen.getByRole('link', { name: 'Patient texts' }))
+            .toHaveAttribute('href', '/projects/uh/patient-texts');
+        expect(screen.queryByRole('link', { name: 'Patient replies' })).toBeNull();
+    });
+
     it('is given the driver roster, which the server always allowed', async () => {
         /* GET and PUT on /roster are UH_DISPATCH -- lead plus admin -- and
            only this link was drawn tighter, so the person who plans the
