@@ -531,5 +531,92 @@ describe('seeded data and endpoints', () => {
             expect(priced.zone).toBe(2);
             expect(priced.total).toBe(14.5 + 22);
         });
+
+        /* ── A ZIP THE BAFO DOES NOT PRICE ──────────────────────────────
+         *
+         * 30 November 2026: "any Zip outside the BAFO should be billed at
+         * Out of Zone billing for the invoice regardless of the distance
+         * from the Pharmacy."
+         *
+         * The bid table prices 72 ZIP codes. A destination on none of them
+         * is out of area and bills per one-way mile; distance from the
+         * pharmacy is a fact about our routing and cannot put a destination
+         * into a zone University Health's matrix leaves out.
+         */
+        const outside = (over = {}) => row({ zone: null, zip: '90210', ...over });
+
+        it('does not band an out-of-area ZIP, however near the pharmacy it is', async () => {
+            const priced = await priceOrder(
+                srv.core.client, outside({ pay_miles: 4, out_of_area_miles: 4 }), project(distance),
+            );
+
+            expect(priced.available).toBe(true);
+            /* Not zone 1. There is no zone: the matrix does not list it. */
+            expect(priced.zone).toBeNull();
+            expect(priced.base).toBe(0);
+            expect(priced.outOfArea).toMatchObject({ miles: 4, perMile: 1.95, amount: 7.8 });
+            expect(priced.total).toBe(7.8);
+        });
+
+        it('bills the distance, which near the pharmacy is less and far from it is much more', async () => {
+            /* THE OLD CODE WAS WRONG IN BOTH DIRECTIONS and it matters
+               which, because they have different consequences.
+
+               Four miles out it billed the $12.50 zone 1 rate for work
+               worth $7.80: an over-charge, and a credit note when UH
+               notice. Forty miles out it billed $22.00 -- the zone 3 band
+               -- against the $78.00 the BAFO allows, because the bands stop
+               climbing at $36.00 and $1.95 a mile does not.
+
+               The far case is the common one. A stop is out of area because
+               it is outside the contracted area, and that area already
+               reaches Boerne and Floresville, so an unzoned destination is
+               nearly always well past the $12.50 / $1.95 crossover at mile
+               6.4. That is revenue, not exposure. */
+            const near = outside({ pay_miles: 4, out_of_area_miles: 4 });
+            const far = outside({ pay_miles: 40, out_of_area_miles: 40 });
+
+            expect((await priceOrder(srv.core.client, near, project(distance))).total).toBe(7.8);
+            expect((await priceOrder(srv.core.client, far, project(distance))).total).toBe(78);
+
+            /* And it is the same figure on either basis, which is the real
+               assurance: the basis setting no longer reaches this work. */
+            expect((await priceOrder(srv.core.client, near, project(byZip))).total).toBe(7.8);
+            expect((await priceOrder(srv.core.client, far, project(byZip))).total).toBe(78);
+        });
+
+        it('does not refuse an out-of-area stop for want of a PAY distance', async () => {
+            /* The two mileages are different measurements. pay_miles is what
+               the courier is paid on; out_of_area_miles is what clause 9
+               bills on. Gating the second on the first would drop a
+               perfectly billable delivery into the exceptions list because
+               a driver-pay column happened to be empty. */
+            const priced = await priceOrder(
+                srv.core.client, outside({ pay_miles: null, out_of_area_miles: 12 }), project(distance),
+            );
+
+            expect(priced.available).toBe(true);
+            expect(priced.total).toBe(23.4);
+        });
+
+        it('says on the line that distance did not decide it', async () => {
+            const priced = await priceOrder(
+                srv.core.client, outside({ pay_miles: 4, out_of_area_miles: 4 }), project(distance),
+            );
+
+            expect(priced.notes[0]).toMatch(/not in University Health's pricing matrix/);
+            expect(priced.notes[0]).toMatch(/whatever its distance from the pharmacy/);
+            /* And no band is claimed anywhere in the notes. */
+            expect(priced.notes.join(' ')).not.toMatch(/by distance: /);
+        });
+
+        it('leaves a zoned destination banded exactly as before', async () => {
+            /* The guard on the guard. Narrowing the basis to zoned
+               destinations must not have switched it off. */
+            const priced = await priceOrder(srv.core.client, row({ zone: 4, pay_miles: 4 }), project(distance));
+
+            expect(priced.zone).toBe(1);
+            expect(priced.base).toBe(12.5);
+        });
     });
 });

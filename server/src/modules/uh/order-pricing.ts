@@ -153,10 +153,58 @@ export async function priceOrder(
      * zero -- which is to say, nothing at all, silently. So it is refused as
      * unpriceable and lands in the invoice's exceptions list, where a person
      * decides. Run measure:zones to clear them.
+     *
+     * ─────────────────────────────────────────────────────────────────────
+     * AND THE DISTANCE BASIS DOES NOT REACH OUT-OF-AREA WORK AT ALL.
+     * 30 November 2026, at the business owner's instruction: "any Zip
+     * outside the BAFO should be billed at Out of Zone billing for the
+     * invoice regardless of the distance from the Pharmacy."
+     *
+     * WHAT IT USED TO DO. `zone` was overwritten unconditionally, so a
+     * destination whose ZIP is on no zone -- null, out of area -- was handed
+     * a band from its road miles and billed a zone RATE. An out-of-area
+     * delivery four miles from the counter that sent it billed $12.50 as
+     * though it were zone 1. There is no such entitlement: the BAFO prices
+     * 72 ZIPs and nothing else, and work outside them bills per one-way mile
+     * from the originating pharmacy ($1.95) or it does not bill at all.
+     *
+     * WHICH WAY IT WAS WRONG, SINCE IT IS BOTH. The zone rates stop
+     * climbing and the per-mile rate does not. $1.95 a mile passes the
+     * $12.50 zone 1 rate at mile 6.4, and from there the gap only widens:
+     * the bands cap at $36.00 for anything over 50 miles, where the mileage
+     * rate is already $97.50.
+     *
+     *   under 6.4 miles   the old code billed MORE than the contract allows
+     *                     -- $12.50 for work worth $7.80 at four miles. An
+     *                     over-charge is a credit note when UH notice.
+     *   beyond it         the old code billed LESS, and badly. Forty miles
+     *                     out billed $22.00 against the $78.00 the BAFO
+     *                     allows.
+     *
+     * The second is the common one and it is ours to lose. A destination is
+     * out of area because it is outside the contracted area, and the
+     * contracted area already reaches Boerne, Floresville and Bulverde --
+     * so an unzoned stop is nearly always well past the crossover. Every
+     * one of them was quietly short-billed on a line that read as ordinary.
+     *
+     * THE CONTRACT IS EXPLICIT AND IT IS NOT ABOUT MILES. Addendum 2
+     * clause 2: the zone "shall be determined by the destination ZIP code as
+     * identified in the University Health ZIP Code Pricing Matrix", and the
+     * originating facility "shall not change the applicable destination-zone
+     * rate". Distance from the pharmacy is a fact about our routing. It
+     * cannot put a destination into a zone that University Health's matrix
+     * does not put it in, and least of all a destination their matrix leaves
+     * out on purpose.
+     *
+     * SO THE BASIS NOW ONLY RE-BANDS A DESTINATION THAT IS ALREADY ZONED.
+     * zone === null goes straight down to the out-of-area branch, which
+     * bills `out_of_area_miles` at the BAFO per-mile rate -- a different
+     * measurement from `pay_miles`, and the one clause 9 contemplates.
+     * invoices.ts fills that blank for the draft when nothing recorded it.
      */
     let zone = (order.zone === null ? null : Number(order.zone)) as Zone | null;
     let zoneNote: string | null = null;
-    if (settings.zoneBasis === 'distance') {
+    if (settings.zoneBasis === 'distance' && zone !== null) {
         const miles = order.pay_miles === null || order.pay_miles === undefined ? null : Number(order.pay_miles);
         const banded = payZoneForMiles(miles);
         if (banded === null) {
@@ -169,6 +217,14 @@ export async function priceOrder(
         zone = banded as Zone;
         zoneNote = `Zone ${banded} by distance: ${miles!.toFixed(1)} road miles from the dispatching pharmacy `
             + `(${payBandMiles(banded)}), not University Health's ZIP table.`;
+    } else if (settings.zoneBasis === 'distance') {
+        /* zone === null, and it stays null. Said on the line, because an
+           invoice priced on distance shows most destinations banded by their
+           miles and this one not, and a reader has to be able to tell that
+           apart from an omission without reading this file. */
+        zoneNote = 'Out of area: this destination ZIP is not in University Health\'s pricing matrix, so it '
+            + 'bills per one-way mile whatever its distance from the pharmacy. Billing is set to price by '
+            + 'distance, which bands zoned destinations only (Addendum 2 clause 2).';
     }
 
     const breakdown = priceFor({
