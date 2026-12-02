@@ -93,6 +93,138 @@ const EVENT_LABEL: Record<string, string> = {
     attempted: 'Attempted', returned: 'Returned', cancelled: 'Cancelled', note: 'Note',
 };
 
+/* ─────────────────── PUTTING A FINISHED STOP BACK IN THE POOL ──────────
+ *
+ * The screen half of the 2 December 2026 lifecycle change. Until then a
+ * recorded failure or delivery was the end of an order: `unassigned`
+ * reached an `assigned` one only, nothing edits an order, and so dispatch
+ * wanting the stop to go out again with somebody else had exactly one
+ * thing it could do, which was create a SECOND ORDER for the same stop.
+ * That is how one delivery became three rows in November.
+ *
+ * ─────────────────────────────────────────────────────────────────────────
+ * IT ASKS THE SERVER WHETHER TO DRAW ITSELF.
+ *
+ * `allowed` on the order response is availableEvents() run against this
+ * reader's role and this order's status -- the same table the handler will
+ * check. So the button appears when the server would accept it and not
+ * otherwise, rather than this file keeping its own copy of the rule and
+ * drifting from it. A courier never sees it; the server does not offer
+ * them `unassigned` on anything.
+ *
+ * NARROWED TO FINISHED WORK ON TOP OF THAT, which is the one place this
+ * file does add a condition. `unassigned` is also legal on an `assigned`
+ * order and always has been -- that is the board's "take it back off
+ * them", it needs no reason and it already has a control. This is the new
+ * case, and showing one button for two acts that differ in whether they
+ * undo a delivery would make the sentence below untrue half the time.
+ *
+ * ─────────────────────────────────────────────────────────────────────────
+ * THE REASON IS A FIELD, NOT A CONFIRMATION, because the server demands
+ * one and refuses with transition.reasonRequired without it. A second
+ * "are you sure" would be a dialog that cannot be answered wrongly;
+ * typing why takes the same two seconds and ends up on the custody chain
+ * where somebody reading it in six months can find it.
+ *
+ * WHAT THE SENTENCE SAYS IS WHAT ACTUALLY HAPPENS, and it is worth being
+ * blunt in the UI about both halves. Pay follows the order's current
+ * driver, so pulling the stop back takes the trip off the person who made
+ * it -- that was asked for explicitly and is not a detail to bury. And a
+ * delivered stop pulled back stops being billable, which is usually the
+ * whole reason for doing it.
+ */
+function ReturnToPool({ code, order, onDone }: {
+    code: string;
+    order: { id: number; status: string; assignedToName?: string | null; assignedTo: string | null };
+    onDone: () => void | Promise<void>;
+}) {
+    const [open, setOpen] = useState(false);
+    const [reason, setReason] = useState('');
+    const [busy, setBusy] = useState(false);
+    const [failed, setFailed] = useState<string | null>(null);
+
+    /* Who loses the trip, named rather than implied. Falls back to the
+       username and then to nothing at all, because an order can reach this
+       state with the courier's account since deleted and a sentence
+       reading "off " with a hole in it is worse than one without. */
+    const driver = order.assignedToName || order.assignedTo || '';
+
+    if (!open) {
+        return (
+            <p>
+                <button className="izy-btn secondary" type="button" onClick={() => setOpen(true)}>
+                    Return to the pool for another driver
+                </button>
+            </p>
+        );
+    }
+
+    const send = async () => {
+        setBusy(true);
+        setFailed(null);
+        try {
+            await api(`/api/projects/${code}/uh/orders/${order.id}/events`, {
+                method: 'POST',
+                json: { type: 'unassigned', reason: reason.trim() },
+            });
+            setOpen(false);
+            setReason('');
+            await onDone();
+        } catch (err) {
+            setFailed(err instanceof ApiError ? err.message : 'Could not return this stop to the pool.');
+        } finally {
+            setBusy(false);
+        }
+    };
+
+    return (
+        <div className="izy-card" role="group" aria-label="Return this stop to the pool">
+            <p className="izy-muted">
+                This stop is recorded as <b>{order.status}</b>
+                {driver !== '' && <> by {driver}</>}. Returning it to the pool undoes that
+                and puts it back on the board for another driver to take.
+                {driver !== '' && <> {driver} is not paid for the trip; whoever completes it is.</>}
+                {order.status === 'delivered' && ' It also comes off the invoice to University Health.'}
+                {' '}The attempt stays on the custody record either way.
+            </p>
+            <label className="izy-field">
+                <span>Why is it going back?</span>
+                <input
+                    type="text"
+                    value={reason}
+                    maxLength={300}
+                    autoFocus
+                    placeholder="Driver went off shift; reassigning to the southwest round"
+                    onChange={(e) => setReason(e.target.value)}
+                />
+            </label>
+            {failed !== null && <div className="izy-alert error" role="alert">{failed}</div>}
+            <p className="izy-rownote">
+                <button
+                    className="izy-btn"
+                    type="button"
+                    /* THE SERVER REFUSES AN EMPTY REASON and this refuses to
+                       send one, which is one rule written twice on purpose:
+                       the server's copy is the one that counts and this one
+                       exists so the answer arrives before the round trip. */
+                    disabled={busy || reason.trim() === ''}
+                    onClick={() => { void send(); }}
+                >
+                    {busy ? 'Returning…' : 'Return it to the pool'}
+                </button>
+                <button
+                    className="izy-btn secondary"
+                    type="button"
+                    disabled={busy}
+                    onClick={() => { setOpen(false); setReason(''); setFailed(null); }}
+                >
+                    Leave it as it is
+                </button>
+            </p>
+        </div>
+    );
+}
+
 export function OrderDetail() {
     const { code = '', orderId = '' } = useParams();
     /* This page is the one somebody opens to answer "was it on time", so its
@@ -569,6 +701,17 @@ export function OrderDetail() {
                         : 'Record this delivery on the courier’s behalf'}
                 </Link>
             </p>
+            {/* ── AND THE OTHER THING TO DO WITH A FINISHED STOP.
+                The link above sends the SAME driver back to it. This sends
+                it to a different one, which until 2 December could only be
+                expressed by creating a second order -- see the control's
+                own header. Both are offered here because this page is
+                where dispatch arrives holding the question, and only the
+                server decides whether the second is drawn at all. */}
+            {order.allowed.includes('unassigned')
+                && (order.status === 'failed' || order.status === 'delivered') && (
+                <ReturnToPool code={code} order={order} onDone={load} />
+            )}
             {page}
         </>
     );

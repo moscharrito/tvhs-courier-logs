@@ -346,3 +346,140 @@ describe('dispatch filing a proof on a courier’s behalf', () => {
         expect(screen.queryByRole('link', { name: /add or amend proof/ })).toBeNull();
     });
 });
+
+/* ─────────────────────────────────────────────────────────────────────────
+ * SENDING A FINISHED STOP BACK OUT WITH SOMEBODY ELSE.
+ *
+ * The screen half of the 2 December 2026 lifecycle change. The link tested
+ * above sends the SAME driver back to the stop; this sends it to a
+ * different one, and before it existed the only way to say that was to
+ * create a second order for the same delivery -- which is how one handover
+ * became three rows in November.
+ *
+ * WHAT THESE PIN IS THE GATE AND THE SENTENCE, in that order. The button is
+ * drawn off `allowed` from the server rather than off a copy of the rules
+ * kept here, so the test that matters most is the one where `allowed` is
+ * empty and nothing is offered: that is the case where this file drifting
+ * from the transition table would put a button on screen that 409s.
+ */
+describe('dispatch sending a finished stop back out with another driver', () => {
+    const allowsPool = { allowed: ['note', 'unassigned'] };
+
+    it('offers it on a stop the server says may be pulled back', async () => {
+        renderAs(asLead, { status: 'failed', ...allowsPool });
+        await screen.findByRole('heading', { name: 'Order #4182' });
+
+        expect(screen.getByRole('button', { name: /Return to the pool/ })).toBeInTheDocument();
+    });
+
+    it('does not offer it when the server did not, whatever the status says', async () => {
+        /* THE ONE THAT KEEPS THIS FILE HONEST. A delivered stop looks
+           exactly like a pullable one from here; only `allowed` knows
+           whether this reader may, and a button drawn without it is a
+           button that fails on press. */
+        renderAs(asLead, { status: 'delivered', allowed: ['note'] });
+        await screen.findByRole('heading', { name: 'Order #4182' });
+
+        expect(screen.queryByRole('button', { name: /Return to the pool/ })).toBeNull();
+    });
+
+    it('is never offered on a stop nobody has finished', async () => {
+        /* `unassigned` is legal on an `assigned` order too and the board
+           already has that control, with no reason demanded. Offering one
+           button for both acts would make the warning below untrue half
+           the time. */
+        renderAs(asLead, { status: 'assigned', ...allowsPool });
+        await screen.findByRole('heading', { name: 'Order #4182' });
+
+        expect(screen.queryByRole('button', { name: /Return to the pool/ })).toBeNull();
+    });
+
+    it('says who loses the trip before anybody presses anything', async () => {
+        /* The pay consequence was asked for deliberately and is the thing
+           a dispatcher is least likely to expect, so it is on the screen
+           rather than in an audit log read afterwards. */
+        renderAs(asLead, { status: 'failed', ...allowsPool });
+        await screen.findByRole('heading', { name: 'Order #4182' });
+        fireEvent.click(screen.getByRole('button', { name: /Return to the pool/ }));
+
+        expect(screen.getByText(/Ada Courier is not paid for the trip/)).toBeInTheDocument();
+    });
+
+    it('warns that a delivered stop comes off the invoice, and does not say so otherwise', async () => {
+        renderAs(asLead, { status: 'delivered', ...allowsPool });
+        await screen.findByRole('heading', { name: 'Order #4182' });
+        fireEvent.click(screen.getByRole('button', { name: /Return to the pool/ }));
+        expect(screen.getByText(/comes off the invoice/)).toBeInTheDocument();
+    });
+
+    it('will not send until a reason is typed', async () => {
+        /* The server refuses an empty one with transition.reasonRequired.
+           This is the same rule written twice on purpose: the server's copy
+           is the one that counts, and this one answers before the trip. */
+        renderAs(asLead, { status: 'failed', ...allowsPool });
+        await screen.findByRole('heading', { name: 'Order #4182' });
+        fireEvent.click(screen.getByRole('button', { name: /Return to the pool/ }));
+
+        const send = screen.getByRole('button', { name: 'Return it to the pool' });
+        expect(send).toBeDisabled();
+
+        fireEvent.change(screen.getByRole('textbox', { name: /Why is it going back/ }), {
+            target: { value: '   ' },
+        });
+        expect(send, 'whitespace is not a reason').toBeDisabled();
+
+        fireEvent.change(screen.getByRole('textbox', { name: /Why is it going back/ }), {
+            target: { value: 'Driver went off shift.' },
+        });
+        expect(send).toBeEnabled();
+    });
+
+    it('posts the event the transition table expects, with the reason on it', async () => {
+        const mocked = renderAs(asLead, { status: 'failed', ...allowsPool }, {
+            'POST /api/projects/uh/uh/orders/4182/events': { ok: true },
+        });
+        await screen.findByRole('heading', { name: 'Order #4182' });
+        fireEvent.click(screen.getByRole('button', { name: /Return to the pool/ }));
+        fireEvent.change(screen.getByRole('textbox', { name: /Why is it going back/ }), {
+            target: { value: 'Reassigning to the southwest round.' },
+        });
+        fireEvent.click(screen.getByRole('button', { name: 'Return it to the pool' }));
+
+        const key = 'POST /api/projects/uh/uh/orders/4182/events';
+        await waitFor(() => { expect(mocked.bodies[key], 'nothing was posted').toBeTruthy(); });
+        /* `unassigned` and not some screen-specific verb: the server has one
+           transition table and this is a row in it. */
+        expect(mocked.bodies[key]).toMatchObject({
+            type: 'unassigned',
+            reason: 'Reassigning to the southwest round.',
+        });
+    });
+
+    it('keeps the stop on screen and says so when the server refuses', async () => {
+        /* A failure that closed the panel would read as success and leave
+           a dispatcher believing the stop was back in the pool. */
+        const mocked = renderAs(asLead, { status: 'failed', ...allowsPool }, {
+            'POST /api/projects/uh/uh/orders/4182/events': {
+                status: 409,
+                body: { error: 'Somebody has already taken this one.', code: 'transition.illegal' },
+            },
+        });
+        expect(mocked).toBeTruthy();
+        await screen.findByRole('heading', { name: 'Order #4182' });
+        fireEvent.click(screen.getByRole('button', { name: /Return to the pool/ }));
+        fireEvent.change(screen.getByRole('textbox', { name: /Why is it going back/ }), {
+            target: { value: 'Reassigning.' },
+        });
+        fireEvent.click(screen.getByRole('button', { name: 'Return it to the pool' }));
+
+        expect(await screen.findByRole('alert')).toHaveTextContent(/already taken/);
+        expect(screen.getByRole('button', { name: 'Return it to the pool' })).toBeInTheDocument();
+    });
+
+    it('is not offered to the courier at all', async () => {
+        renderAs(asCourier, { status: 'failed', ...allowsPool });
+        await screen.findByRole('heading', { name: 'Order #4182' });
+
+        expect(screen.queryByRole('button', { name: /Return to the pool/ })).toBeNull();
+    });
+});
