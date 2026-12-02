@@ -173,6 +173,65 @@ const why = await rows(
 if (why.length === 0) none();
 for (const r of why) line(String(r.failed_reason).slice(0, 60), Number(r.n));
 
+/* ──────────────────────────── what the CARRIER did with the ones we sent
+ *
+ * THE SECTION ABOVE CANNOT SEE TODAY'S FAILURES, which is why this one
+ * exists. `failed_reason` is written when OUR send call fails -- no
+ * credentials, a bad number, Twilio refusing it outright. A carrier
+ * rejection is a different event arriving down a different path: Twilio
+ * accepts the message, we mark it sent with a provider id, and minutes
+ * later the status webhook writes `provider_error`.
+ *
+ * So a day on which every message was accepted and every message was then
+ * refused by the carrier reads as a clean day up there and an empty "why"
+ * list -- which is exactly what 1 December 2026 looked like, 590 failures
+ * out of 622 and nothing in this report to say so.
+ *
+ * IT IS BILLED EITHER WAY. Twilio charges on acceptance, so these are
+ * segments paid for and messages nobody received, and the per-day columns
+ * below are what dates the onset: a code that starts on one day and runs
+ * at a flat rate afterwards is a registration or a campaign status, not a
+ * bad number, and it does not get better by being retried.
+ *
+ * Still names nobody. A code and a count, the same rule as everywhere
+ * else in this file.
+ */
+head('What the carrier did with the ones Twilio accepted');
+const carrier = await rows(
+    `SELECT provider_error AS code, provider_status AS status, COUNT(*) AS n,
+            MIN(substr(sent_at, 1, 10)) AS first_day,
+            MAX(substr(sent_at, 1, 10)) AS last_day
+       FROM patient_messages
+      WHERE provider_error != ''
+      GROUP BY provider_error, provider_status
+      ORDER BY COUNT(*) DESC LIMIT 20`,
+);
+if (carrier.length === 0) none();
+for (const r of carrier) {
+    line(`${r.code} (${r.status || 'no status'})`, `${r.n} -- ${r.first_day ?? '?'} to ${r.last_day ?? '?'}`);
+}
+
+/* The shape per day, because "when did this start" is the whole question
+   and a total cannot answer it. Delivered beside refused on the same line:
+   a day that is all refusals is a different fault from one that is half. */
+head('Carrier outcome by day, newest first');
+const perDay = await rows(
+    `SELECT substr(sent_at, 1, 10) AS day,
+            COUNT(*) AS accepted,
+            SUM(CASE WHEN provider_status = 'delivered' THEN 1 ELSE 0 END) AS delivered,
+            SUM(CASE WHEN provider_error != '' THEN 1 ELSE 0 END) AS refused
+       FROM patient_messages
+      WHERE sent_at IS NOT NULL AND failed_reason = ''
+      GROUP BY day ORDER BY day DESC LIMIT 21`,
+);
+if (perDay.length === 0) none();
+for (const r of perDay) {
+    const acc = Number(r.accepted);
+    const ref = Number(r.refused);
+    const pct = acc === 0 ? 0 : Math.round((ref / acc) * 100);
+    line(String(r.day), `${acc} accepted, ${Number(r.delivered)} delivered, ${ref} refused (${pct}%)`);
+}
+
 head('People who have opted out');
 const outs = (await rows('SELECT COUNT(*) AS n FROM patient_optouts'))[0];
 line('numbers suppressed', Number(outs.n ?? 0));
