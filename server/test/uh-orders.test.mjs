@@ -253,7 +253,19 @@ describe('the transition table', () => {
         expect(availableEvents('ready', ['courier'])).toEqual(['note']);
         expect(availableEvents('ready', ['admin'])).toEqual(expect.arrayContaining(['assigned', 'cancelled']));
         expect(availableEvents('picked_up', ['courier']).sort()).toEqual(['arrived', 'attempted', 'delivered', 'note']);
-        expect(availableEvents('delivered', ['admin'])).toEqual(['note']);
+        /* A DELIVERED STOP IS NO LONGER A DEAD END FOR DISPATCH, from
+           2 December 2026. `unassigned` reaches it so an administrator can
+           put a completed delivery back in the pool -- which takes it off
+           the invoice and off the driver who recorded it, and is refused
+           without a reason. Until then the only way to undo one was to
+           create a second order for the same stop, which is how one
+           delivery became three in November.
+
+           A COURIER STILL GETS ONLY `note` HERE, and that is the half of
+           this assertion worth keeping an eye on: the event is dispatch's,
+           not the driver's. */
+        expect(availableEvents('delivered', ['admin']).sort()).toEqual(['note', 'unassigned']);
+        expect(availableEvents('delivered', ['courier'])).toEqual(['note']);
     });
 });
 
@@ -465,7 +477,11 @@ describe('a delivery from end to end', () => {
         expect(detail.body.custody.map((e) => e.type)).toEqual(['created', 'assigned', 'picked_up', 'arrived', 'delivered']);
         expect(detail.body.custody.find((e) => e.type === 'picked_up')).toMatchObject({ lat: 29.5, lng: -98.6, signedName: 'Pharmacy Tech' });
         expect(detail.body.packages.every((p) => p.outcome === 'delivered')).toBe(true);
-        expect(detail.body.allowed).toEqual(['note']);
+        /* `unassigned` joined this list on 2 December 2026: an administrator
+           reading a completed delivery may now put it back in the pool. It
+           is here rather than only in the transition-table test above
+           because THIS is the response a screen draws its buttons from. */
+        expect(detail.body.allowed.sort()).toEqual(['note', 'unassigned']);
     });
 
     it('records a dry run as failed, then a return that does not undo the failure', async () => {

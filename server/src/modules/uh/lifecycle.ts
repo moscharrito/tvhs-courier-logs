@@ -72,7 +72,51 @@ export const EVENT_RULES: Record<CustodyEventType, EventRule> = {
         describes: 'Given to a courier.',
     },
     unassigned: {
-        from: ['assigned'], to: 'ready', roles: STAFF, requires: [],
+        /* ───────── FROM A FINISHED STOP TOO, FROM 2 DECEMBER 2026.
+         *
+         * A driver recorded a failure, or a delivery, and dispatch needs
+         * the stop to go back out with somebody else. Until now there was
+         * no way to say that: this event reached only an `assigned` order,
+         * `delivered` and `failed` are terminal, and no route anywhere
+         * edits an order. The only door left open was CREATING A SECOND
+         * ORDER for the same stop, which is how one delivery became three
+         * on 18 November and what scripts/duplicate-deliveries.mjs was
+         * written to go and find afterwards.
+         *
+         * So this is the door that should have been there. One order goes
+         * back to the pool and is given to another driver; no second row,
+         * no second invoice line, no second pay line.
+         *
+         * THE FIRST DRIVER IS NOT PAID FOR IT, at the owner's direction on
+         * 2 December 2026, and that is the behaviour rather than an
+         * oversight. driver-pay.ts attributes a stop to the order's
+         * CURRENT `assigned_to_username`, and the clearing below empties
+         * it -- so pulling a stop back takes the dry run or the delivery
+         * off the driver who recorded it, and whoever completes it is paid
+         * instead. Asked about explicitly before it was built, because it
+         * is somebody's wages and not a detail.
+         *
+         * DELIVERED IS INCLUDED DELIBERATELY. A delivery pulled back for
+         * an administrative reason stops being billable too -- pricing
+         * reads the status and a `ready` order is provisional -- which is
+         * the point of doing it, and is why the reason is demanded below.
+         *
+         * NOT FROM `picked_up`. Nobody asked for it and it is the one
+         * state where the medication is in a van rather than at a counter
+         * or a door, so returning it to the pool would describe a handover
+         * that has to happen in the physical world first.
+         *
+         * ROLES SPELLED OUT RATHER THAN `STAFF`. That constant still reads
+         * ['admin', 'ops_manager', 'dispatcher'] and both of those last
+         * two were consolidated out of existence in ticket 5.12 -- the
+         * role that replaced them, `lead`, was never added, so every rule
+         * carrying STAFF is admin-only in practice. Dispatch reaches
+         * assign and unassign through runs.ts, which gates on the route
+         * and never consults this list, which is why nobody noticed. This
+         * one event is named correctly here; the constant is still wrong
+         * and is not this change's to quietly widen. */
+        from: ['assigned', 'failed', 'delivered'], to: 'ready',
+        roles: ['admin', 'lead'], requires: [],
         describes: 'Taken back off a courier and returned to the pool.',
     },
     picked_up: {
@@ -324,8 +368,38 @@ export function applyEvent(order: OrderState, event: EventInput, settings: Proje
     if (event.type === 'delivered' && order.status === 'failed' && (order.returnedAt ?? null) !== null) {
         throw new TransitionError(
             'These packages were returned to the pharmacy, so this delivery cannot be completed.'
-            + ' Dispatch can send it out again as a new delivery.',
+            /* THE ADVICE CHANGED ON 2 DECEMBER 2026 and the old wording is
+               worth remembering: it said to send it out again AS A NEW
+               DELIVERY, which was the only thing possible and is also the
+               exact act that put three rows on one stop in November.
+               Dispatch can now put this order back in the pool and give it
+               to somebody else, so the sentence points at the door that
+               does not duplicate anything. */
+            + ' Dispatch can return it to the pool and send it out with another driver.',
             'transition.alreadyReturned',
+        );
+    }
+
+    /* ─────────── PULLING BACK FINISHED WORK IS SAID OUT LOUD, OR REFUSED.
+     *
+     * Taking a stop off a courier who has not started it needs no
+     * explanation and runs.ts rebuilds runs that way all day, passing no
+     * reason -- so this cannot live in the rule's `requires`, which is
+     * static, without breaking that.
+     *
+     * Undoing a recorded delivery is a different act. It takes a billable
+     * line off University Health's invoice, takes the pay off the driver
+     * who recorded it, and leaves a custody chain that reads: delivered,
+     * then put back in the pool. Whoever reads that chain in six months
+     * has to find out why from the chain itself, because the person who
+     * did it will not remember. */
+    if (event.type === 'unassigned'
+        && (order.status === 'failed' || order.status === 'delivered')
+        && (event.reason ?? '').trim() === '') {
+        throw new TransitionError(
+            `This stop is already recorded as ${order.status}. Returning it to the pool `
+            + 'undoes that and takes it off the driver who did it, so it needs a reason.',
+            'transition.reasonRequired',
         );
     }
 
@@ -348,6 +422,39 @@ export function applyEvent(order: OrderState, event: EventInput, settings: Proje
         case 'unassigned':
             set['assigned_to_username'] = null;
             set['assigned_at'] = null;
+            /* ─── PULLED BACK FROM A FINISHED STOP: UNDO THE OUTCOME TOO.
+             *
+             * Taking a stop off an `assigned` order clears two columns
+             * because two columns are all that is set. Taking one off a
+             * failed or delivered order and stopping there would leave a
+             * row sitting in the pool still carrying its delivery time,
+             * the name of whoever signed for it and the reason it failed
+             * -- every screen that reads those would describe work that
+             * the status says has not happened.
+             *
+             * NOTHING IS LOST BY CLEARING THEM. The row is what is true
+             * NOW; the custody chain is what happened, it is append-only
+             * behind a trigger, and the delivery, its signature and its
+             * time are all still on it. That separation is the whole
+             * reason the chain exists, and this is the first place that
+             * has had to lean on it.
+             *
+             * `returned_at` AND ITS PAIR ARE LEFT ALONE, which looks
+             * inconsistent and is not. The others describe an attempt
+             * that is being set aside; a return is a separate act with a
+             * signed form photographed against it, and clearing the
+             * timestamp would orphan that document with nothing pointing
+             * at it. A stop whose medication went back to the counter is
+             * also exactly the one that can safely go out again, because
+             * the next driver collects it from that counter. */
+            if (order.status === 'failed' || order.status === 'delivered') {
+                set['delivered_at'] = null;
+                set['received_by'] = '';
+                set['failure_reason'] = '';
+                set['arrived_at'] = null;
+                set['pickup_at'] = null;
+                set['picked_up_by'] = '';
+            }
             break;
         case 'picked_up': {
             set['pickup_at'] = at;

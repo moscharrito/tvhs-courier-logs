@@ -436,8 +436,22 @@ describe('the list and the summary', () => {
 
     it('reads a range of days, and refuses an unreasonable one', async () => {
         const uh = await agentFor('uh.pharmacist', 'client-pass-1');
-        const ok = await uh.get(`${CLIENT}/orders?from=2026-09-01&to=${today}`);
-        expect(ok.status).toBe(200);
+        /* ───── RELATIVE TO TODAY, AND IT USED TO BE 2026-09-01.
+         *
+         * MAX_RANGE_DAYS is 92 and that date was inside it when this was
+         * written. It stopped being so on 2 December 2026 -- 93 days
+         * inclusive -- and the suite went red on a morning when nothing
+         * had been changed anywhere near the client portal.
+         *
+         * A test with a fixed past date in it and a limit measured from
+         * NOW is a test with an expiry date, and the failure arrives
+         * looking like a regression in whatever was being worked on that
+         * day. Sixty days back is comfortably inside the limit and stays
+         * there. */
+        const sixtyBack = new Date(Date.parse(`${today}T00:00:00Z`) - 60 * 86400000)
+            .toISOString().slice(0, 10);
+        const ok = await uh.get(`${CLIENT}/orders?from=${sixtyBack}&to=${today}`);
+        expect(ok.status, ok.text).toBe(200);
 
         const tooLong = await uh.get(`${CLIENT}/orders?from=2020-01-01&to=${today}`);
         expect(tooLong.status).toBe(400);

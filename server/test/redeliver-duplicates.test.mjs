@@ -340,3 +340,185 @@ describe('dispatch sending somebody back on a later day', () => {
         expect(second.body.code).toBe('reattempt.alreadyOpen');
     });
 });
+
+/* ─────────────────────────────────────────────────────────────────────────
+ * AND THE OTHER WAY OUT OF A FINISHED STOP, FROM 2 DECEMBER 2026.
+ *
+ * Everything above is the driver going back to the same door themselves.
+ * This is dispatch deciding somebody ELSE should go, which until now could
+ * not be said at all: `unassigned` reached an `assigned` order only, and
+ * `failed` and `delivered` are terminal. The only door left open was
+ * creating a second order for the same stop -- the exact act that put three
+ * rows on one patient in November and that scripts/duplicate-deliveries.mjs
+ * was written to find afterwards.
+ *
+ * So the test that matters is the same one as above, asked of the other
+ * route: one stop, one row, however many drivers it took.
+ */
+describe('dispatch putting a finished stop back in the pool', () => {
+    /** A second driver, because the whole point is that it is not the first. */
+    let other;
+    beforeAll(async () => {
+        await admin.post('/api/users').send({
+            username: 'ren.courier', name: 'Ren Courier', password: 'repool-pass-1', role: 'driver',
+        });
+        await admin.put('/api/users/ren.courier/memberships/uh').send({
+            role: 'courier', settings: { homeSiteId: siteId },
+        });
+        other = srv.agent();
+        const inOk = await other.post('/api/login').send({ username: 'ren.courier', password: 'repool-pass-1' });
+        expect(inOk.status, inOk.text).toBe(200);
+        await other.post(`${UH}/shifts/start`).send({});
+    }, 60_000);
+
+    it('lets another driver finish it, and makes no second row', async () => {
+        /* COUNTED BEFORE AND AFTER, not asserted as one. `ordersFor` keys on
+           the recipient and every test above leaves another stop behind at
+           that name, so "there is exactly one" is only true of the first
+           test in the file to ask. What this test is actually about is
+           whether reassigning CREATES one, which is a difference. */
+        const before = (await ordersFor('Rehearsal Patient')).length;
+        const id = await failedAtTheDoor();
+
+        const pooled = await admin.post(`${UH}/orders/${id}/events`).send({
+            type: 'unassigned', reason: 'Driver went off shift; Ren is nearer.',
+        });
+        expect(pooled.status, pooled.text).toBeLessThan(300);
+
+        const back = await admin.post(`${UH}/orders/${id}/events`).send({
+            type: 'assigned', courierUsername: 'ren.courier',
+        });
+        expect(back.status, back.text).toBeLessThan(300);
+
+        const done = await other.post(`${UH}/orders/${id}/deliver`).send({
+            signedName: 'A Household Member', lat: 29.4097, lng: -98.5964,
+            courierFormFileId: await proofFor(id),
+        });
+        expect(done.status, done.text).toBeLessThan(300);
+
+        /* THE WHOLE POINT. One stop, one row, two drivers: the only order
+           added across the whole reassignment is the one we started with. */
+        const rows = await ordersFor('Rehearsal Patient');
+        expect(rows).toHaveLength(before + 1);
+        const mine = rows.filter((r) => r.id === id);
+        expect(mine).toHaveLength(1);
+        expect(mine[0].status).toBe('delivered');
+        expect(mine[0].reattemptOf).toBeNull();
+        /* And nothing was hung off it as a reattempt either. */
+        expect(rows.filter((r) => r.reattemptOf === id)).toHaveLength(0);
+    });
+
+    it('pays the driver who finished it and not the one who did not', async () => {
+        const id = await failedAtTheDoor();
+        await admin.post(`${UH}/orders/${id}/events`)
+            .send({ type: 'unassigned', reason: 'Reassigning to Ren.' });
+
+        /* THE COLUMN PAY IS READ FROM, asserted on its own before anybody
+           delivers anything. driver-pay.ts attributes a stop to the order's
+           CURRENT assigned driver, so this being empty is the mechanism by
+           which the first driver is not paid for the trip -- which is the
+           owner's instruction of 2 December and not a side effect to tidy. */
+        const mid = (await srv.core.client.execute({
+            sql: 'SELECT assigned_to_username AS who FROM orders WHERE id = ?', args: [id],
+        })).rows[0].who;
+        expect(mid).toBeNull();
+
+        await admin.post(`${UH}/orders/${id}/events`)
+            .send({ type: 'assigned', courierUsername: 'ren.courier' });
+        await other.post(`${UH}/orders/${id}/deliver`).send({
+            signedName: 'A Household Member', lat: 29.4097, lng: -98.5964,
+            courierFormFileId: await proofFor(id),
+        });
+
+        const who = (await srv.core.client.execute({
+            sql: 'SELECT assigned_to_username AS who FROM orders WHERE id = ?', args: [id],
+        })).rows[0].who;
+        expect(who).toBe('ren.courier');
+    });
+
+    it('leaves nothing on the row claiming the first attempt happened', async () => {
+        /* A pooled order still carrying its failure reason would be
+           described by every screen as work that the status says has not
+           been done. The CHAIN keeps it; the row is what is true now. */
+        const id = await failedAtTheDoor();
+        await admin.post(`${UH}/orders/${id}/events`)
+            .send({ type: 'unassigned', reason: 'Pulling it back.' });
+
+        const row = (await srv.core.client.execute({
+            sql: `SELECT status, failure_reason AS why, delivered_at AS done,
+                         arrived_at AS arrived, pickup_at AS got
+                    FROM orders WHERE id = ?`,
+            args: [id],
+        })).rows[0];
+        expect(row.status).toBe('ready');
+        expect(row.why).toBe('');
+        expect(row.done).toBeNull();
+        expect(row.arrived).toBeNull();
+        expect(row.got).toBeNull();
+
+        /* And the attempt is still on the record, because it happened. */
+        expect(await chainOf(id)).toContain('attempted:picked_up>failed');
+    });
+
+    it('refuses to undo finished work without saying why', async () => {
+        const id = await failedAtTheDoor();
+        const bare = await admin.post(`${UH}/orders/${id}/events`).send({ type: 'unassigned' });
+        expect(bare.status).toBe(409);
+        expect(bare.body.code).toBe('transition.reasonRequired');
+
+        /* Refused means refused: the stop is untouched, not half-pulled. */
+        const row = (await srv.core.client.execute({
+            sql: 'SELECT status, assigned_to_username AS who FROM orders WHERE id = ?', args: [id],
+        })).rows[0];
+        expect(row.status).toBe('failed');
+        expect(row.who).toBe('dee.courier');
+    });
+
+    it('takes back a DELIVERED stop too, which is what it is for', async () => {
+        /* Asked for explicitly on 2 December: a delivery pulled back for an
+           administrative reason. It stops being billable the moment it is
+           `ready`, which is the point of doing it. */
+        const id = await failedAtTheDoor();
+        await driver.post(`${UH}/orders/${id}/redeliver`).send({});
+        await driver.post(`${UH}/orders/${id}/deliver`).send({
+            signedName: 'A Household Member', lat: 29.4097, lng: -98.5964,
+            courierFormFileId: await proofFor(id),
+        });
+
+        const pulled = await admin.post(`${UH}/orders/${id}/events`).send({
+            type: 'unassigned', reason: 'Recorded against the wrong stop.',
+        });
+        expect(pulled.status, pulled.text).toBeLessThan(300);
+
+        const row = (await srv.core.client.execute({
+            sql: 'SELECT status, delivered_at AS done, received_by AS signer FROM orders WHERE id = ?',
+            args: [id],
+        })).rows[0];
+        expect(row.status).toBe('ready');
+        expect(row.done).toBeNull();
+        expect(row.signer).toBe('');
+
+        /* The delivery is not erased. It is on the chain, under the row
+           that says it was taken back. */
+        const chain = await chainOf(id);
+        expect(chain).toContain('delivered:failed>delivered');
+        expect(chain).toContain('unassigned:delivered>ready');
+    });
+
+    it('still takes an unstarted stop off a courier with no reason at all', async () => {
+        /* runs.ts rebuilds runs this way all day and passes none, so the
+           demand for a reason had to be conditional rather than part of the
+           rule's `requires`. This is the test that pins that difference. */
+        const created = await admin.post(`${UH}/orders`).send({
+            siteId, serviceType: 'adhoc', recipientName: 'Pooled Patient',
+            addressLine: '11 Rehearsal Way', city: 'San Antonio', state: 'TX', zip: '78215',
+            description: 'Oral solids', quantity: 1,
+        });
+        const id = created.body.id;
+        await admin.post(`${UH}/orders/${id}/events`)
+            .send({ type: 'assigned', courierUsername: 'dee.courier' });
+
+        const off = await admin.post(`${UH}/orders/${id}/events`).send({ type: 'unassigned' });
+        expect(off.status, off.text).toBeLessThan(300);
+    });
+});
