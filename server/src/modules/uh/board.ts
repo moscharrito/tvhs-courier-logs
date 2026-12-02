@@ -19,6 +19,7 @@ import { requireProjectRole } from '../../core/projects/middleware';
 import { todayIn } from '../../core/dates';
 import { evaluateSla, type OrderStatus } from './lifecycle';
 import { leadScope } from './lead-scope';
+import { handlingFlags, presentHandling } from './handling';
 import { coverList } from './roster';
 
 type Handler = (req: Request, res: Response) => Promise<void>;
@@ -74,6 +75,13 @@ const BOARD_COLUMNS = [
     'o.address_line', 'o.address_line2', 'o.city', 'o.zip', 'o.zone', 'o.status',
     'o.due_at', 'o.arrived_at', 'o.delivered_at', 'o.assigned_to_username',
     'o.signature_required',
+    /* WHAT THE PACKAGE IS. Two integers, added 2 December 2026 with the
+       handling filter beside them: a board narrowed to fridge items whose
+       cards do not say which ones are fridge items is a filter a
+       dispatcher cannot check against the screen. The note above this list
+       is about not reading forty columns for a card that shows eight --
+       these two are shown. */
+    'o.refrigerated', 'o.controlled', 'o.id_required', 'o.signature_rule',
     /* Not shown on a card. It decides whether the card is sent at all: see
        the delta note below. Maintained by a trigger, migration 0047. */
     'o.updated_at',
@@ -85,7 +93,25 @@ interface OrderRow {
     zone: number | null; status: string; due_at: string | null;
     arrived_at: string | null; delivered_at: string | null; assigned_to_username: string | null;
     signature_required: number; delivery_notes: string; updated_at: string | null;
+    /** drizzle/0051. See modules/uh/handling.ts: the words on the card are
+     *  built there, so a board cannot phrase a handling rule differently
+     *  from the courier's stop screen or the proof of delivery. */
+    refrigerated: number; controlled: number; id_required: number; signature_rule: string;
 }
+
+/**
+ * The short words a card shows, through the one presenter.
+ *
+ * `authorised_signers` IS DELIBERATELY NOT SELECTED and is passed empty.
+ * It holds the caregiver a patient nominated, by name, and the note above
+ * BOARD_COLUMNS is about not polling patient data onto a screen that does
+ * not show it. handlingFlags never reads it -- it reads the two flags, the
+ * ID stamp and the signature rule, all four of which the board does carry
+ * -- so the words here are the same words as the courier's stop screen
+ * and the proof of delivery, with nothing of a patient's in the payload.
+ */
+const flagsFor = (o: OrderRow): string[] =>
+    handlingFlags(presentHandling({ ...o, authorised_signers: '' }));
 
 /* ───────────────────────────────────────────────────────────── the delta
  *
@@ -132,6 +158,7 @@ const presentOrder = (o: OrderRow) => ({
     dueAt: o.due_at,
     assignedTo: o.assigned_to_username,
     signatureRequired: Boolean(o.signature_required),
+    handlingFlags: flagsFor(o),
     sla: evaluateSla({
         status: o.status as OrderStatus,
         dueAt: o.due_at ? new Date(o.due_at) : null,
@@ -165,6 +192,32 @@ export function createBoardRouter({ client }: { client: Client }): Router {
         const filterArgs: InValue[] = [];
         if (q['siteId']) { filters.push('o.site_id = ?'); filterArgs.push(Number(q['siteId'])); }
         if (q['serviceType']) { filters.push('o.service_type = ?'); filterArgs.push(String(q['serviceType'])); }
+        /* ── FRIDGE AND CONTROLLED, THE SAME TWO THE ORDER LIST TOOK ─────
+         *
+         * Added 2 December 2026 alongside the order screen's filter, and
+         * deliberately not left to that screen. Both screens draw a box
+         * labelled Service from the same three levels, and one of them
+         * offering two more options than the other is the inconsistency
+         * that arrives as "the filter is broken on the board".
+         *
+         * It is also the more urgent half of the question. The order list
+         * answers "which fridge items came back yesterday"; this answers
+         * "which fridge items are still in a van", while there is still
+         * something to do about it.
+         *
+         * Same OR semantics and the same dropping of unknown names as
+         * modules/uh/orders.ts, which carries the long reason why these
+         * are not service levels. */
+        if (q['handling']) {
+            const columns: Record<string, string> = {
+                refrigerated: 'o.refrigerated',
+                controlled: 'o.controlled',
+            };
+            const wanted = [...new Set(String(q['handling']).split(',').map((v) => v.trim()))]
+                .filter((v) => v in columns)
+                .map((v) => columns[v]!);
+            if (wanted.length > 0) filters.push(`(${wanted.map((c) => `${c} = 1`).join(' OR ')})`);
+        }
         if (q['zone'] === 'out_of_area') filters.push('o.zone IS NULL');
         else if (q['zone']) { filters.push('o.zone = ?'); filterArgs.push(Number(q['zone'])); }
         /* Last, so no query parameter can reach past it: a lead asking for

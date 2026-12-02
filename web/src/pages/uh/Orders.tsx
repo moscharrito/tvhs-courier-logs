@@ -9,7 +9,7 @@
  * header cannot disagree with the table under it.
  */
 
-import { useCallback, useEffect, useState } from 'react';
+import { Fragment, useCallback, useEffect, useState } from 'react';
 import { Link, useParams, useSearchParams } from 'react-router-dom';
 import { api } from '../../lib/api';
 import { clockFor, todayRange } from '../../lib/when';
@@ -54,6 +54,12 @@ export interface OrderRow {
      *  screen quoting the miles should say which kind they are. */
     payBasis?: string | null;
     status: string;
+    /** Fridge, Controlled, ID, Patient only -- the short words every
+     *  surface shows, built server-side by modules/uh/handling.ts so the
+     *  list cannot phrase a handling rule differently from the proof of
+     *  delivery. Optional: a server older than this build does not send it,
+     *  and most orders have none. */
+    handlingFlags?: string[];
     dueAt: string | null;
     assignedTo: string | null;
     /** The courier's name. Optional: a server older than this build does
@@ -173,7 +179,11 @@ export function Orders() {
            both ends, which is what this screen used to have to offer. */
         out.set('from', from);
         out.set('to', to);
-        for (const key of ['siteId', 'status', 'serviceType']) {
+        /* `handling` joined the four on 2 December 2026, at the same time
+           as the filter, and the client route learned it in the same
+           change. A narrowed list whose proof bundle quietly returns the
+           whole day is worse than a button that refuses. */
+        for (const key of ['siteId', 'status', 'serviceType', 'handling']) {
             const value = params.get(key);
             if (value) out.set(key, value);
         }
@@ -267,6 +277,42 @@ export function Orders() {
     };
     const get = (key: string) => params.get(key) ?? '';
 
+    /* ── ONE DROPDOWN, TWO PARAMETERS ─────────────────────────────────────
+     *
+     * The Service box offers the three service levels and, since 2 December
+     * 2026, the two handling flags. They are not the same kind of thing: a
+     * level is one value on the order, and Fridge and Controlled are two
+     * independent booleans that a STAT delivery can carry as well. So they
+     * travel as separate query parameters and the server never conflates
+     * them -- see the handling filter in modules/uh/orders.ts, which says
+     * at length why folding them into service_type would be wrong.
+     *
+     * What the single control costs is that the two cannot be combined from
+     * here: picking Fridge clears a service level and the other way round.
+     * That is the honest consequence of one box, and it is why BOTH are
+     * cleared on every change rather than only the one being replaced. A
+     * stale `serviceType` left behind a `handling` would silently narrow to
+     * the intersection, and the dropdown would show one of the two while
+     * filtering on both -- a screen disagreeing with itself.
+     *
+     * The URL can still express the pair, because the server takes them
+     * separately. Nothing here has to change on the day the screen wants to.
+     *
+     * NOT TWO CALLS TO `set`. It builds its next value from `params`, which
+     * does not update until the render after, so set('serviceType','') then
+     * set('handling','x') would drop the first of the two. One object, one
+     * setParams.
+     */
+    const HANDLING = 'handling:';
+    const serviceValue = get('handling') !== '' ? `${HANDLING}${get('handling')}` : get('serviceType');
+    const setService = (value: string) => {
+        const next = new URLSearchParams(params);
+        next.delete('serviceType');
+        next.delete('handling');
+        if (value.startsWith(HANDLING)) next.set('handling', value.slice(HANDLING.length));
+        else if (value !== '') next.set('serviceType', value);
+        setParams(next, { replace: true });
+    };
 
     return (
         <>
@@ -329,12 +375,24 @@ export function Orders() {
                             {STATUSES.map((s) => <option key={s} value={s}>{STATUS_LABEL[s]}</option>)}
                         </select>
                     </label>
+                    {/* The two groups are labelled rather than run together
+                        in one list, because "ad hoc" and "Fridge items" are
+                        answers to different questions and a flat list of
+                        five reads as five service levels. The browser draws
+                        an optgroup label as a non-selectable heading, which
+                        is exactly what this is. */}
                     <label className="izy-field">Service
-                        <select value={get('serviceType')} onChange={(e) => set('serviceType', e.target.value)}>
+                        <select value={serviceValue} onChange={(e) => setService(e.target.value)}>
                             <option value="">any</option>
-                            <option value="scheduled">scheduled</option>
-                            <option value="stat">STAT</option>
-                            <option value="adhoc">ad hoc</option>
+                            <optgroup label="Service level">
+                                <option value="scheduled">scheduled</option>
+                                <option value="stat">STAT</option>
+                                <option value="adhoc">ad hoc</option>
+                            </optgroup>
+                            <optgroup label="Handling">
+                                <option value={`${HANDLING}refrigerated`}>Fridge items</option>
+                                <option value={`${HANDLING}controlled`}>Controlled items</option>
+                            </optgroup>
                         </select>
                     </label>
                     {/* The placeholder says what it now accepts. It matched a
@@ -604,7 +662,36 @@ export function Orders() {
                                         <td>{o.recipientName}</td>
                                         <td>{o.address}<br /><span className="izy-muted">{o.city} {o.zip}</span></td>
                                         <td>{o.zone === null ? <span className="izy-pill warn">out of area</span> : o.zone}</td>
-                                        <td>{o.serviceType}</td>
+                                        {/* THE LEVEL, AND WHAT THE PACKAGE IS UNDER IT.
+                                            The flags were on the order page and the
+                                            courier's stop screen and nowhere on this
+                                            list, so filtering to fridge items gave a
+                                            table with nothing on it saying which rows
+                                            were fridge items -- a filter nobody could
+                                            check. Same presenter as every other
+                                            surface, so the words agree with the proof
+                                            of delivery. Fridge is the warn tone it
+                                            carries everywhere else: it is the one with
+                                            a clock on it. */}
+                                        <td>
+                                            {o.serviceType}
+                                            {(o.handlingFlags ?? []).length > 0 && <br />}
+                                            {/* THE SPACE IS LOAD-BEARING and jsdom will not
+                                                tell you. izy-pill is inline-block with no
+                                                margin, so two of them written adjacent --
+                                                which is what a bare .map emits -- render
+                                                with their rounded ends touching and read
+                                                as one smudged pill. Seen on the real page
+                                                on 2 December 2026; the suite was green
+                                                either way, exactly as the note on the Proof
+                                                of delivery label above warns. A leading
+                                                space collapses at the start of the line
+                                                after the <br />, so the first pill is not
+                                                indented by it. */}
+                                            {(o.handlingFlags ?? []).map((f) => (
+                                                <Fragment key={f}> <span className={`izy-pill ${f === 'Fridge' ? 'warn' : ''}`}>{f}</span></Fragment>
+                                            ))}
+                                        </td>
                                         <td>{STATUS_LABEL[o.status] ?? o.status}</td>
                                         {/* By name, with a number under it. The username
                                             behind it is an email address, which is why it is

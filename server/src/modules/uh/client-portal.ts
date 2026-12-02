@@ -698,6 +698,31 @@ export function createClientPortalRouter(
         /* The performance page slices by service level, so that slice has to
            be able to drill into its own rows like every other one. */
         if (q['serviceType']) { filters.push('o.service_type = ?'); args.push(String(q['serviceType'])); }
+        /* ── FRIDGE AND CONTROLLED, UNDERSTOOD HERE BECAUSE THE STAFF
+           SCREEN'S PROOF BUNDLE COMES THROUGH THIS FUNCTION.
+
+           Added 2 December 2026 beside the staff filter in modules/uh/
+           orders.ts. The order screen's "Export with proof of delivery"
+           button hands this route the filters that were on screen, so
+           without this a dispatcher who narrowed to fridge items and asked
+           for their proof would get a bundle of everything -- the file
+           disagreeing with the list it was asked for from, which is worse
+           than the button refusing.
+
+           No new disclosure: a pharmacy already sees these two on their own
+           rows as Fridge and Controlled pills, and this filters their own
+           orders and nothing else. Same OR semantics as the staff side, and
+           the same reason unknown names are dropped rather than passed. */
+        if (q['handling']) {
+            const columns: Record<string, string> = {
+                refrigerated: 'o.refrigerated',
+                controlled: 'o.controlled',
+            };
+            const wanted = [...new Set(String(q['handling']).split(',').map((v) => v.trim()))]
+                .filter((v) => v in columns)
+                .map((v) => columns[v]!);
+            if (wanted.length > 0) filters.push(`(${wanted.map((c) => `${c} = 1`).join(' OR ')})`);
+        }
         /* By reference only, never by patient name. A name in a query string
          * reaches browser history, proxies and referrer headers; the pharmacy
          * reference is what a caller reads out anyway. The staff-facing search

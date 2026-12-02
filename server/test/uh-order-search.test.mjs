@@ -562,3 +562,159 @@ describe('paging a day that does not fit', () => {
         expect(res.body.orders).toEqual([]);
     });
 });
+
+/* ───────────────── WHAT THE PACKAGE IS, AS A FILTER ─────────────────────
+ *
+ * Asked for on 2 December 2026 to answer two questions that were being
+ * worked out by eye off an exported spreadsheet: which fridge items came
+ * back to a pharmacy, and which controlled items were not delivered. The
+ * screen offers them from the Service dropdown; they are their own
+ * parameter here, because a STAT delivery can be refrigerated and the
+ * service level cannot hold both facts.
+ *
+ * SO THE TEST THAT MATTERS MOST is the one asserting the two compose --
+ * `serviceType=stat&handling=refrigerated`. If these ever become one
+ * column, that is the assertion that goes red.
+ */
+describe('filtering by what the package is', () => {
+    let coldStat;
+    let controlledAdhoc;
+    let both;
+    let plain;
+
+    beforeAll(async () => {
+        coldStat = await makeOrder({ externalRef: 'RX-7101', refrigerated: true });
+        controlledAdhoc = await makeOrder({ externalRef: 'RX-7102', serviceType: 'adhoc', controlled: true });
+        both = await makeOrder({ externalRef: 'RX-7103', refrigerated: true, controlled: true });
+        plain = await makeOrder({ externalRef: 'RX-7104' });
+    });
+
+    const idsOf = async (query) => (await admin.get(`${BASE}?${query}&limit=500`)).body.orders.map((o) => o.id);
+
+    it('lists the fridge items and nothing else', async () => {
+        const ids = await idsOf('handling=refrigerated');
+        expect(ids).toContain(coldStat.id);
+        expect(ids).toContain(both.id);
+        expect(ids).not.toContain(controlledAdhoc.id);
+        expect(ids).not.toContain(plain.id);
+    });
+
+    it('lists the controlled items and nothing else', async () => {
+        const ids = await idsOf('handling=controlled');
+        expect(ids).toContain(controlledAdhoc.id);
+        expect(ids).toContain(both.id);
+        expect(ids).not.toContain(coldStat.id);
+        expect(ids).not.toContain(plain.id);
+    });
+
+    it('narrows the rows rather than leaving a flag on them for somebody to read', async () => {
+        /* The filter is the claim. A list coming back with refrigerated
+           false on a row would mean the clause never ran -- which is what
+           an unrecognised value does, silently and on purpose. */
+        const rows = (await admin.get(`${BASE}?handling=refrigerated&limit=500`)).body.orders;
+        expect(rows.length).toBeGreaterThan(0);
+        expect(rows.every((o) => o.refrigerated === true)).toBe(true);
+        expect(rows.every((o) => o.handlingFlags.includes('Fridge'))).toBe(true);
+    });
+
+    it('takes both at once as everything needing special handling', async () => {
+        const ids = await idsOf('handling=refrigerated,controlled');
+        expect(ids).toContain(coldStat.id);
+        expect(ids).toContain(controlledAdhoc.id);
+        expect(ids).toContain(both.id);
+        expect(ids).not.toContain(plain.id);
+    });
+
+    it('is a different question from the service level, and composes with it', async () => {
+        /* THE ONE THAT GUARDS THE DATA MODEL. These are two independent
+           booleans beside a single-valued service_type, and the dropdown
+           showing them in one list is a screen decision that must not reach
+           the database. A cold STAT is both things at once. */
+        const ids = await idsOf('serviceType=stat&handling=refrigerated');
+        expect(ids).toContain(coldStat.id);
+        expect(ids).not.toContain(controlledAdhoc.id);
+        expect(ids).not.toContain(plain.id);
+    });
+
+    it('ignores a flag that does not exist rather than answering with nothing', async () => {
+        /* An unrecognised name is dropped, not passed through: `o.frozen = 1`
+           would return an empty list, which reads as "there are none"
+           rather than "you asked for something that is not a thing". */
+        const ids = await idsOf('handling=frozen');
+        expect(ids).toContain(plain.id);
+        expect(ids).toContain(coldStat.id);
+    });
+
+    it('counts the same set in the header that it lists in the table', async () => {
+        const summary = await admin.get(`${BASE}/summary?handling=controlled`);
+        const rows = await admin.get(`${BASE}?handling=controlled&limit=500`);
+        expect(summary.status, summary.text).toBe(200);
+        expect(summary.body.total).toBe(rows.body.orders.length);
+    });
+
+    it('records that the filter was used', async () => {
+        await admin.get(`${BASE}?handling=refrigerated`);
+        const audit = await sql(
+            "SELECT detail FROM audit_events WHERE action = 'order.list' ORDER BY id DESC LIMIT 1",
+        );
+        expect(JSON.parse(String(audit.rows[0].detail)).filters).toContain('handling');
+    });
+});
+
+/* ───────── THE SEARCH BOX, AND THE HEADER THAT COULD NOT COUNT IT ───────
+ *
+ * Found on 2 December 2026. The one search box looks at the pharmacy name,
+ * so filterFor can emit `s.name LIKE ?`; the list joined sites and the
+ * summary did not, so every filtered query worked except the count beside
+ * it, which answered SQLITE_ERROR: no such column: s.name.
+ *
+ * It was invisible from the server and total from the screen. The order
+ * page fires the list and the summary together and fails whole, so typing
+ * a reference into Search produced "Could not load orders." over an empty
+ * table -- a search box that appeared to find nothing, ever.
+ *
+ * These are regression tests for a 500, so they assert the status first and
+ * the answer second: a 200 returning the wrong rows is a different bug and
+ * should not be reported as this one.
+ */
+describe('the search box and the counts beside it', () => {
+    let found;
+
+    beforeAll(async () => {
+        found = await makeOrder({ externalRef: 'RX-7201' });
+    });
+
+    it('counts a search, rather than erroring on the pharmacy column', async () => {
+        const res = await admin.get(`${BASE}/summary?q=RX-7201`);
+        expect(res.status, res.text).toBe(200);
+        expect(res.body.total).toBe(1);
+    });
+
+    it('counts a search by pharmacy name, which is the column that was missing', async () => {
+        const res = await admin.get(`${BASE}/summary?q=Discharge`);
+        expect(res.status, res.text).toBe(200);
+        expect(res.body.total).toBeGreaterThan(0);
+    });
+
+    it('searches and counts in the one request a patient name has to use', async () => {
+        /* POST /search returns its own summary rather than making a second
+           request, so it ran the same broken query by a different route. */
+        const res = await admin.post(`${BASE}/search`).send({ q: 'RX-7201' });
+        expect(res.status, res.text).toBe(200);
+        expect(res.body.orders.map((o) => o.id)).toEqual([found.id]);
+        expect(res.body.summary.total).toBe(1);
+    });
+
+    it('agrees with its own table, which is the whole point of the count', async () => {
+        const summary = await admin.get(`${BASE}/summary?q=Discharge`);
+        const rows = await admin.get(`${BASE}?q=Discharge&limit=1000`);
+        expect(summary.status, summary.text).toBe(200);
+        expect(summary.body.total).toBe(rows.body.orders.length);
+    });
+
+    it('counts a search that matched no column as nothing, not as everything', async () => {
+        const res = await admin.get(`${BASE}/summary?q=nothing-is-called-this`);
+        expect(res.status, res.text).toBe(200);
+        expect(res.body.total).toBe(0);
+    });
+});

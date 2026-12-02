@@ -17,7 +17,7 @@
  * times a minute, into an empty room.
  */
 
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { Fragment, useCallback, useEffect, useRef, useState } from 'react';
 import { Link, useParams, useSearchParams } from 'react-router-dom';
 import { api, ApiError } from '../../lib/api';
 import { clockFor } from '../../lib/when';
@@ -45,6 +45,11 @@ interface BoardOrder {
     recipientName: string; address: string; city: string; zip: string;
     zone: number | null; status: string; dueAt: string | null;
     assignedTo: string | null; signatureRequired: boolean; sla: Sla;
+    /** Fridge, Controlled, ID, Patient only -- built server-side by
+     *  modules/uh/handling.ts so a card cannot phrase a handling rule
+     *  differently from the stop screen the courier reads at the door.
+     *  Optional: a server older than this build does not send it. */
+    handlingFlags?: string[];
 }
 
 interface Position {
@@ -324,7 +329,11 @@ export function Board() {
      * a response that is honest about it. Hiding them then would turn a
      * stated gap into a disappearance, so nothing is hidden while the board
      * says it is carrying a subset. */
-    const narrowed = ['siteId', 'serviceType', 'zone'].some((k) => (params.get(k) ?? '') !== '');
+    /* `handling` belongs in this list for the same reason the other three
+       do: it narrows the board, so a lane with nothing left in it is an
+       empty lane and not a driver with no work. Left out, filtering to
+       fridge items would keep every lane on screen with nothing under it. */
+    const narrowed = ['siteId', 'serviceType', 'zone', 'handling'].some((k) => (params.get(k) ?? '') !== '');
     const carryingAll = data?.carrying.truncated !== true;
     const hasWorkHere = (l: Lane) => !narrowed || !carryingAll || l.counts.total > 0;
     /** Every lane the filters leave standing, before the Find a driver box
@@ -369,6 +378,22 @@ export function Board() {
     };
     const get = (key: string) => params.get(key) ?? '';
 
+    /* ONE DROPDOWN, TWO PARAMETERS -- the same control the order list
+       grew on 2 December 2026, and the same reasoning. See Orders.tsx for
+       why a service level and a handling flag cannot share a parameter,
+       and why BOTH are cleared on every change rather than only the one
+       being replaced. Built in one URLSearchParams and set once, because
+       two calls to `set` would read a stale `params` for the second. */
+    const HANDLING = 'handling:';
+    const serviceValue = get('handling') !== '' ? `${HANDLING}${get('handling')}` : get('serviceType');
+    const setService = (value: string) => {
+        const next = new URLSearchParams(params);
+        next.delete('serviceType');
+        next.delete('handling');
+        if (value.startsWith(HANDLING)) next.set('handling', value.slice(HANDLING.length));
+        else if (value !== '') next.set('serviceType', value);
+        setParams(next, { replace: true });
+    };
 
     async function act(fn: () => Promise<unknown>, ok: string) {
         setBusy(true);
@@ -609,11 +634,17 @@ export function Board() {
                         anyLabel="any"
                     />
                     <label className="izy-field">Service
-                        <select value={get('serviceType')} onChange={(e) => set('serviceType', e.target.value)}>
+                        <select value={serviceValue} onChange={(e) => setService(e.target.value)}>
                             <option value="">any</option>
-                            <option value="scheduled">scheduled</option>
-                            <option value="stat">STAT</option>
-                            <option value="adhoc">ad hoc</option>
+                            <optgroup label="Service level">
+                                <option value="scheduled">scheduled</option>
+                                <option value="stat">STAT</option>
+                                <option value="adhoc">ad hoc</option>
+                            </optgroup>
+                            <optgroup label="Handling">
+                                <option value={`${HANDLING}refrigerated`}>Fridge items</option>
+                                <option value={`${HANDLING}controlled`}>Controlled items</option>
+                            </optgroup>
                         </select>
                     </label>
                     <label className="izy-field">Zone
@@ -1192,6 +1223,16 @@ function OrderCard({ order, sequence, current, action, draggable, onDragStart, o
                     ? <> <span className="izy-pill warn">out of area</span></>
                     : <> <span className="izy-pill muted">zone {order.zone}</span></>}
                 {label.text && <> <span className={`izy-pill ${label.tone === 'muted' ? 'muted' : label.tone}`}>{label.text}</span></>}
+                {/* WHAT THE PACKAGE IS, for the same reason the zone is
+                    here: the board offers a Handling filter since
+                    2 December 2026, and a card a dispatcher drags between
+                    vans that never says it is a cold pack is a card they
+                    have to open to load a van correctly. Fridge keeps the
+                    warn tone it has on every other surface -- it is the
+                    one with a clock running on it. */}
+                {(order.handlingFlags ?? []).map((f) => (
+                    <Fragment key={f}> <span className={`izy-pill ${f === 'Fridge' ? 'warn' : 'muted'}`}>{f}</span></Fragment>
+                ))}
             </div>
             <div className="izy-stop-row-who">
                 <div>{order.recipientName}</div>

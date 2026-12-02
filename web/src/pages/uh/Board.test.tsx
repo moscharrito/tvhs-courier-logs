@@ -930,6 +930,54 @@ describe('Board', () => {
         expect((screen.getByLabelText('Zone') as HTMLSelectElement).value).toBe('out_of_area');
     });
 
+    /* ── WHAT THE PACKAGE IS, ON THE BOARD ───────────────────────────────
+     *
+     * The Service box here grew the same two options as the order list on
+     * 2 December 2026, and the point of doing both at once is that two
+     * boxes with the same label offering different options is the thing
+     * that arrives as "the filter is broken on the board".
+     *
+     * The pair below about switching is the one that matters: a service
+     * level and a handling flag are different columns behind one control,
+     * so whichever is not chosen has to go or the board filters on both
+     * while showing one. */
+    it('offers the handling flags beside the service levels', async () => {
+        renderBoard();
+        await screen.findByRole('heading', { name: 'Dispatch board' });
+        expect(screen.getByRole('option', { name: 'Fridge items' })).toBeInTheDocument();
+        expect(screen.getByRole('option', { name: 'Controlled items' })).toBeInTheDocument();
+    });
+
+    it('asks the server for fridge items as handling, not as a service level', async () => {
+        const { calls } = renderBoard();
+        await screen.findByRole('heading', { name: 'Dispatch board' });
+        fireEvent.change(screen.getByLabelText('Service'), { target: { value: 'handling:refrigerated' } });
+        await waitFor(() => expect(calls.some((c) => c.includes('/uh/board?') && c.includes('handling=refrigerated'))).toBe(true));
+        expect(calls.some((c) => c.includes('/uh/board?') && c.includes('serviceType='))).toBe(false);
+    });
+
+    it('drops the service level when a handling flag is picked, and the other way round', async () => {
+        const { calls } = renderBoard(routes(), '/projects/uh/board?serviceType=stat');
+        await screen.findByRole('heading', { name: 'Dispatch board' });
+        fireEvent.change(screen.getByLabelText('Service'), { target: { value: 'handling:controlled' } });
+        await waitFor(() => expect(calls.some((c) => c.includes('handling=controlled'))).toBe(true));
+        const latest = calls.filter((c) => c.includes('/uh/board?')).pop() ?? '';
+        expect(latest, 'the service level was left behind').not.toContain('serviceType=');
+
+        fireEvent.change(screen.getByLabelText('Service'), { target: { value: 'adhoc' } });
+        await waitFor(() => {
+            const now = calls.filter((c) => c.includes('/uh/board?')).pop() ?? '';
+            expect(now).toContain('serviceType=adhoc');
+            expect(now, 'the handling flag was left behind').not.toContain('handling=');
+        });
+    });
+
+    it('reads a handling flag back out of the URL', async () => {
+        renderBoard(routes(), '/projects/uh/board?handling=controlled');
+        await screen.findByRole('heading', { name: 'Dispatch board' });
+        expect((screen.getByLabelText('Service') as HTMLSelectElement).value).toBe('handling:controlled');
+    });
+
     it('says plainly when there is nothing waiting', async () => {
         renderBoard(routes({
             'GET /api/projects/uh/uh/board*': boardData({ pool: [], summary: { ...boardData().summary, unassigned: 0 } }),

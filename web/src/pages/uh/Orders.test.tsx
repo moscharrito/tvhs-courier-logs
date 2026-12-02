@@ -610,3 +610,165 @@ describe('filtering the orders screen by a range', () => {
             .toContain('from=2026-09-01');
     });
 });
+
+/* ───────────── ONE DROPDOWN ASKING TWO DIFFERENT QUESTIONS ──────────────
+ *
+ * Added 2 December 2026. The Service box gained Fridge items and
+ * Controlled items beside the three service levels, because dispatch were
+ * answering "which fridge items came back" and "which controlled items
+ * were not delivered" by exporting a day and reading it by eye.
+ *
+ * WHAT THESE PIN IS THAT THE BOX IS ONE CONTROL AND NOT ONE PARAMETER.
+ * A service level is one value on the order; Fridge and Controlled are two
+ * independent booleans a STAT delivery can also carry. They travel as
+ * separate query parameters, and the pair of tests about switching between
+ * them is the whole reason this is worth testing at all: a stale
+ * serviceType left behind a handling would filter on both while the
+ * dropdown showed one, which is a screen lying about what it is listing.
+ */
+describe('the Service box, which also asks what the package is', () => {
+    const openOrders = async (initial?: string) => {
+        const mocked = mockFetch(baseRoutes);
+        render(
+            <MemoryRouter initialEntries={[initial ?? '/projects/uh/orders']}>
+                <AuthProvider>
+                    <Routes><Route path="/projects/:code/orders" element={<Orders />} /></Routes>
+                </AuthProvider>
+            </MemoryRouter>,
+        );
+        await screen.findByRole('heading', { name: 'Orders' });
+        return mocked;
+    };
+
+    const service = () => screen.getByLabelText('Service') as HTMLSelectElement;
+
+    it('offers the two handling flags alongside the service levels', async () => {
+        await openOrders();
+        for (const name of ['scheduled', 'STAT', 'ad hoc', 'Fridge items', 'Controlled items']) {
+            expect(screen.getByRole('option', { name }), name).toBeInTheDocument();
+        }
+    });
+
+    it('asks the server for fridge items, as handling and not as a service level', async () => {
+        /* `handling=` and NOT `serviceType=refrigerated`. The service level
+           is one column with three legal values; sending a flag as one
+           would be a filter the server drops on the floor, which comes
+           back as the unfiltered day and reads as "they are all fridge
+           items". */
+        const { calls } = await openOrders();
+        fireEvent.change(service(), { target: { value: 'handling:refrigerated' } });
+
+        await waitFor(() => {
+            expect(calls.some((c) => c.includes('/uh/orders?') && c.includes('handling=refrigerated'))).toBe(true);
+        });
+        expect(calls.some((c) => c.includes('/uh/orders?') && c.includes('serviceType='))).toBe(false);
+        /* And the header counts the same set, or it is describing rows
+           that are not in the table. */
+        expect(calls.some((c) => c.includes('/uh/orders/summary?') && c.includes('handling=refrigerated'))).toBe(true);
+    });
+
+    it('asks for controlled items the same way', async () => {
+        const { calls } = await openOrders();
+        fireEvent.change(service(), { target: { value: 'handling:controlled' } });
+        await waitFor(() => {
+            expect(calls.some((c) => c.includes('/uh/orders?') && c.includes('handling=controlled'))).toBe(true);
+        });
+    });
+
+    it('still sends a service level as a service level', async () => {
+        const { calls } = await openOrders();
+        fireEvent.change(service(), { target: { value: 'stat' } });
+        await waitFor(() => {
+            expect(calls.some((c) => c.includes('/uh/orders?') && c.includes('serviceType=stat'))).toBe(true);
+        });
+        expect(calls.some((c) => c.includes('handling='))).toBe(false);
+    });
+
+    it('drops the service level when a handling flag is picked', async () => {
+        /* THE ONE THAT MATTERS. Two parameters behind one box: whichever is
+           not chosen has to go, or the list narrows to the intersection
+           while the box shows one of the two. */
+        const { calls } = await openOrders('/projects/uh/orders?serviceType=stat');
+        fireEvent.change(service(), { target: { value: 'handling:controlled' } });
+
+        await waitFor(() => {
+            expect(calls.some((c) => c.includes('/uh/orders?') && c.includes('handling=controlled'))).toBe(true);
+        });
+        const latest = calls.filter((c) => c.includes('/uh/orders?')).pop() ?? '';
+        expect(latest, 'the service level was left behind').not.toContain('serviceType=');
+    });
+
+    it('drops the handling flag when a service level is picked', async () => {
+        const { calls } = await openOrders('/projects/uh/orders?handling=refrigerated');
+        fireEvent.change(service(), { target: { value: 'adhoc' } });
+
+        await waitFor(() => {
+            expect(calls.some((c) => c.includes('/uh/orders?') && c.includes('serviceType=adhoc'))).toBe(true);
+        });
+        const latest = calls.filter((c) => c.includes('/uh/orders?')).pop() ?? '';
+        expect(latest, 'the handling flag was left behind').not.toContain('handling=');
+    });
+
+    it('reads a handling flag back out of the URL, so the view can be shared', async () => {
+        await openOrders('/projects/uh/orders?handling=controlled');
+        expect(service().value).toBe('handling:controlled');
+    });
+
+    it('clears back to any', async () => {
+        const { calls } = await openOrders('/projects/uh/orders?handling=controlled');
+        fireEvent.change(service(), { target: { value: '' } });
+        await waitFor(() => {
+            const latest = calls.filter((c) => c.includes('/uh/orders')).pop() ?? '';
+            expect(latest).not.toContain('handling=');
+        });
+    });
+
+    it('carries the filter into both exports, so a file matches the list it came from', async () => {
+        /* The proof bundle is the one that could silently widen: it takes a
+           named handful of this screen's parameters and ignores the rest,
+           so a parameter added here and not there is a zip of the whole
+           day under a heading that says fridge items. */
+        await openOrders('/projects/uh/orders?handling=refrigerated');
+        expect(screen.getByRole('link', { name: 'Export to Excel' }).getAttribute('href'))
+            .toContain('handling=refrigerated');
+        expect(screen.getByRole('link', { name: 'Export with proof of delivery' }).getAttribute('href'))
+            .toContain('handling=refrigerated');
+    });
+
+    it('says on the row what the package is, so a filtered table can be checked', async () => {
+        /* A list of fridge items with nothing on it saying which rows are
+           fridge items is a filter nobody can verify from the screen. */
+        mockFetch({
+            ...baseRoutes,
+            'GET /api/projects/uh/uh/orders': page([
+                row({ id: 31, handlingFlags: ['Fridge', 'Controlled'] }),
+            ]),
+        });
+        render(
+            <MemoryRouter initialEntries={['/projects/uh/orders']}>
+                <AuthProvider>
+                    <Routes><Route path="/projects/:code/orders" element={<Orders />} /></Routes>
+                </AuthProvider>
+            </MemoryRouter>,
+        );
+        await screen.findByRole('heading', { name: 'Orders' });
+        const cell = (await screen.findByText('Fridge')).closest('td');
+        expect(cell).not.toBeNull();
+        expect(within(cell as HTMLElement).getByText('Controlled')).toBeInTheDocument();
+    });
+
+    it('renders a row from a server that sends no flags at all', async () => {
+        /* handlingFlags is optional on the row: the screen deploys before
+           the server on a bad day, and a map over undefined is a blank
+           page rather than a missing pill. */
+        mockFetch({ ...baseRoutes, 'GET /api/projects/uh/uh/orders': page([row({ id: 32 })]) });
+        render(
+            <MemoryRouter initialEntries={['/projects/uh/orders']}>
+                <AuthProvider>
+                    <Routes><Route path="/projects/:code/orders" element={<Orders />} /></Routes>
+                </AuthProvider>
+            </MemoryRouter>,
+        );
+        expect(await screen.findByText('#32')).toBeInTheDocument();
+    });
+});

@@ -8,7 +8,7 @@
    read-only: events are recorded by the dispatch board and the courier app,
    and the record itself cannot be edited at all. */
 
-import { useCallback, useEffect, useState } from 'react';
+import { Fragment, useCallback, useEffect, useState } from 'react';
 import { Link, useParams } from 'react-router-dom';
 import { api, ApiError } from '../../lib/api';
 import { stampFor } from '../../lib/when';
@@ -302,9 +302,15 @@ export function OrderDetail() {
                 || (order.authorisedSigners ?? '') !== '') && (
                 <div className="izy-card">
                     <h2>How the pharmacy sent it</h2>
+                    {/* The space between pills, which was missing here too and
+                        was found by looking at the real page on 2 December
+                        2026 rather than by any test. See the note at the same
+                        pills in Orders.tsx: inline-block with no margin means
+                        adjacent spans touch, and jsdom renders it as though
+                        they did not. */}
                     <p>
                         {(order.handlingFlags ?? []).map((f) => (
-                            <span key={f} className={`izy-pill ${f === 'Fridge' ? 'warn' : ''}`}>{f}</span>
+                            <Fragment key={f}> <span className={`izy-pill ${f === 'Fridge' ? 'warn' : ''}`}>{f}</span></Fragment>
                         ))}
                     </p>
                     {order.signingInstruction && <p>{order.signingInstruction}</p>}

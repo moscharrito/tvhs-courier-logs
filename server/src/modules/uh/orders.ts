@@ -72,6 +72,34 @@ const zipSchema = z.string().trim().regex(/^\d{5}(-\d{4})?$/, 'five digit ZIP, o
 const DUE_SENTINEL = '~';
 const DUE_KEY = `COALESCE(o.due_at, '${DUE_SENTINEL}')`;
 
+/**
+ * WHAT EVERY FILTERED QUERY SELECTS FROM, and why it is a constant.
+ *
+ * filterFor emits SQL against two aliases, not one. Most clauses are
+ * `o.something`, but the search box looks at the pharmacy name and emits
+ * `s.name LIKE ?` -- so a caller that builds its own FROM and forgets the
+ * join gets a WHERE referencing a table it never named.
+ *
+ * That is not hypothetical. The summary query selected `FROM orders o` with
+ * no join from the day the search box was added until 2 December 2026, so
+ * GET /summary?q= and POST /search carrying a q both answered
+ * "SQLITE_ERROR: no such column: s.name". The list beside them joined and
+ * worked perfectly, which is what hid it: the screen fires both at once and
+ * fails whole, so a dispatcher typing a reference into Search saw "Could
+ * not load orders." and an empty table rather than anything naming a
+ * pharmacy column.
+ *
+ * So the FROM travels with the filters. A new query that uses filterFor and
+ * this constant cannot reintroduce it, and one that does not use this
+ * constant is the thing to look at first.
+ *
+ * LEFT, and that is load-bearing rather than cautious. The counts in the
+ * header have to be over exactly the set in the table under them -- the
+ * module says so twice -- and an inner join would silently drop an order
+ * whose site row went missing from one of them and not the other.
+ */
+const ORDERS_FROM = 'orders o LEFT JOIN sites s ON s.id = o.site_id';
+
 /** The default page. Large enough that a quiet pharmacy needs one request. */
 const PAGE_DEFAULT = 200;
 /** The most one response may carry. A dispatcher does not read two thousand
@@ -839,6 +867,51 @@ export function createOrdersRouter(
                 applied.push('serviceType');
             }
         }
+        /* ── WHAT THE PACKAGE IS, WHICH IS NOT WHAT THE SERVICE LEVEL IS ──
+         *
+         * Asked for on 2 December 2026, to answer two questions that were
+         * being worked out by eye off an exported spreadsheet: which fridge
+         * items came back to a pharmacy, and which controlled items were
+         * not delivered.
+         *
+         * SEPARATE FROM serviceType ABOVE even though the screen offers
+         * both from one dropdown, because they are different facts about a
+         * row and the database holds them that way. A STAT delivery can be
+         * refrigerated; `service_type` has one value and these are two
+         * independent booleans (drizzle/0051). Folding them into the
+         * service level would make "STAT" and "Fridge" mutually exclusive
+         * in the data, which they are not, and would corrupt every invoice
+         * line that reads service_type.
+         *
+         * The dropdown being one control is a screen decision and reaches
+         * only as far as the screen: here they are their own parameter, so
+         * `?serviceType=stat&handling=refrigerated` is a question anybody
+         * can ask of the API and of the export, and the day somebody wants
+         * that pair in the UI nothing underneath has to change.
+         *
+         * A COMMA LIST ORs, matching serviceType beside it: `refrigerated,
+         * controlled` is "everything that needs special handling", which is
+         * what somebody listing a comma list means. The intersection is not
+         * expressible and deliberately so -- a dispatcher wanting cold
+         * controlled items wants the controlled list, which is short.
+         *
+         * Unknown names are dropped rather than passed through, for the
+         * reason written above serviceType: an unrecognised flag would
+         * otherwise become an empty list, which reads as "there are none"
+         * rather than "you asked for something that does not exist". */
+        if (q['handling']) {
+            const columns: Record<string, string> = {
+                refrigerated: 'o.refrigerated',
+                controlled: 'o.controlled',
+            };
+            const wanted = [...new Set(String(q['handling']).split(',').map((v) => v.trim()))]
+                .filter((v) => v in columns)
+                .map((v) => columns[v]!);
+            if (wanted.length > 0) {
+                where.push(`(${wanted.map((c) => `${c} = 1`).join(' OR ')})`);
+                applied.push('handling');
+            }
+        }
         if (q['assignedTo'] === 'unassigned') { where.push('o.assigned_to_username IS NULL'); applied.push('assignedTo'); }
         else if (q['assignedTo']) {
             const typed = String(q['assignedTo']).trim();
@@ -1057,8 +1130,7 @@ export function createOrdersRouter(
     router.get('/export.xlsx', readers, wrap(async (req, res) => {
         const { where, args, applied } = await filterFor(req);
         const rs = await client.execute({
-            sql: `SELECT o.*, s.name AS site_name FROM orders o
-                  LEFT JOIN sites s ON s.id = o.site_id
+            sql: `SELECT o.*, s.name AS site_name FROM ${ORDERS_FROM}
                   WHERE ${where.join(' AND ')}
                   ORDER BY o.service_date DESC, o.id
                   LIMIT ${EXPORT_MAX_ROWS + 1}`,
@@ -1079,12 +1151,31 @@ export function createOrdersRouter(
             /* The words rather than a blank: an empty cell for an
                out-of-area delivery reads as missing data. */
             zone: o.zone === null ? 'out of area' : Number(o.zone),
+            /* ── WHAT THE PACKAGE IS, IN THE FILE AND NOT ONLY IN THE
+               FILTER. Added 2 December 2026 with the handling filter: a
+               spreadsheet of fridge items that does not say which rows are
+               fridge items is a spreadsheet nobody can check the filter
+               against, and the two questions this was asked for are both
+               answered by sorting on a column.
+
+               The same presenter the screens use, so the words in the cell
+               are the words on the courier's stop screen and on the proof
+               of delivery. See modules/uh/handling.ts. */
+            handling: handlingFlags(presentHandling(o)).join(', '),
             courier: o.assigned_to_username ?? '',
             receivedAt: o.received_at ?? '',
             dueAt: o.due_at ?? '',
             pickedUpAt: o.pickup_at ?? '',
             deliveredAt: o.delivered_at ?? '',
             failureReason: String(o.failure_reason ?? '').replace(/_/g, ' '),
+            /* WHETHER THE MEDICATION GOT BACK, which is a different fact
+               from why the delivery failed and was in neither the file nor
+               any filter. Scope 1.2.9 sends undelivered packages back to a
+               pharmacy, and until this the only way to ask "what is still
+               in a van" was to open the Returns screen one row at a time.
+               Empty means not returned, which for a failed stop is the
+               row worth chasing. */
+            returnedAt: o.returned_at ?? '',
         }));
 
         await sendSpreadsheet(req, res, {
@@ -1100,12 +1191,14 @@ export function createOrdersRouter(
                 { header: 'City', key: 'city', width: 16 },
                 { header: 'ZIP', key: 'zip', width: 8 },
                 { header: 'Zone', key: 'zone', width: 10 },
+                { header: 'Handling', key: 'handling', width: 22 },
                 { header: 'Courier', key: 'courier', width: 16 },
                 { header: 'Requested', key: 'receivedAt', width: 22 },
                 { header: 'Due', key: 'dueAt', width: 22 },
                 { header: 'Collected', key: 'pickedUpAt', width: 22 },
                 { header: 'Delivered', key: 'deliveredAt', width: 22 },
                 { header: 'Not delivered because', key: 'failureReason', width: 22 },
+                { header: 'Returned to pharmacy', key: 'returnedAt', width: 22 },
             ],
             rows,
             filename: `orders-${dateIn(new Date(), req.project!.timezone)}.xlsx`,
@@ -1142,7 +1235,7 @@ export function createOrdersRouter(
            a day's eight hundred and said nothing, and a dispatcher reading it
            had no way to know the rest existed. */
         const totalRs = await client.execute({
-            sql: `SELECT COUNT(*) AS n FROM orders o LEFT JOIN sites s ON s.id = o.site_id
+            sql: `SELECT COUNT(*) AS n FROM ${ORDERS_FROM}
                   WHERE ${where.join(' AND ')}`,
             args,
         });
@@ -1167,7 +1260,7 @@ export function createOrdersRouter(
             /* The sites join is for the search box, which looks at the
                pharmacy name. LEFT, so an order whose site row went missing
                still appears rather than vanishing from a list. */
-            sql: `SELECT o.* FROM orders o LEFT JOIN sites s ON s.id = o.site_id
+            sql: `SELECT o.* FROM ${ORDERS_FROM}
                   WHERE ${page.join(' AND ')}
                   ORDER BY ${DUE_KEY}, o.id LIMIT ${limit + 1}`,
             args: pageArgs,
@@ -1255,7 +1348,11 @@ export function createOrdersRouter(
        /search so a name-filtered table and its header cannot disagree. */
     async function summaryOf(where: string[], args: InValue[]) {
         const rs = await client.execute({
-            sql: `SELECT o.status, o.due_at, o.arrived_at, o.delivered_at FROM orders o WHERE ${where.join(' AND ')}`,
+            /* THE JOIN IS NOT DECORATION HERE. See ORDERS_FROM: this query
+               is the one that went without it, and the search box emits a
+               clause naming `s`. */
+            sql: `SELECT o.status, o.due_at, o.arrived_at, o.delivered_at
+                    FROM ${ORDERS_FROM} WHERE ${where.join(' AND ')}`,
             args,
         });
 
