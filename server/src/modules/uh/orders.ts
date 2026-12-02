@@ -225,12 +225,46 @@ interface OrderRow {
     picked_up_by: string; received_by: string; failure_reason: string; returned_at: string | null;
     returned_to_site_id: number | null; returned_by: string;
     dedupe_key: string; status: string; created_at: string | null; updated_at: string | null;
+    /** The first attempt, when this row is the second one. Written only by
+     *  modules/uh/reattempt.ts. See `present` for why it is reported. */
+    reattempt_of_order_id: number | null;
 }
 
 const present = (o: OrderRow) => ({
     id: Number(o.id),
     siteId: Number(o.site_id),
     dailyListId: o.daily_list_id === null ? null : Number(o.daily_list_id),
+    /* ───────────────────────── WHICH DOOR THIS ORDER CAME IN THROUGH.
+     *
+     * These two travel with `dailyListId` above because the three of them
+     * are one fact between them, and only together: a list id means a
+     * spreadsheet import, a reattempt id means the driver-failed button,
+     * and neither set means somebody typed it into the manual form.
+     *
+     * ADDED 1 DECEMBER 2026 FOR duplicate-deliveries.mjs, which could find
+     * a duplicate and not say how it was made -- so the report named the
+     * money and could not name the cause, and every fix proposed off it
+     * was a guess about which door. The note above that script's grouping
+     * says it keys on recipient and address rather than on the reattempt
+     * column precisely BECAUSE this endpoint did not carry it; that reason
+     * is now gone, and the grouping stays as it is for the better reason
+     * it also gives, which is that it catches a duplicate however it arose.
+     *
+     * `createdAt` is here for the same question and is not `receivedAt`
+     * beside it. receivedAt is when the pharmacy handed the medication
+     * over -- a fact about the delivery, backdated freely on an import --
+     * and this is when the ROW was written. The gap between them is the
+     * whole signal: a duplicate born an hour after a driver recorded the
+     * original is dispatch re-typing an order they could not edit, and one
+     * born in the same second is a list entered twice or a double submit.
+     *
+     * No new disclosure. The client portal has reported the reattempt link
+     * to pharmacies since 4 November (client-portal.ts), and an order id
+     * and a row timestamp say nothing about a patient. */
+    reattemptOfOrderId: o.reattempt_of_order_id === null || o.reattempt_of_order_id === undefined
+        ? null
+        : Number(o.reattempt_of_order_id),
+    createdAt: o.created_at ?? null,
     externalRef: o.external_ref,
     serviceType: o.service_type,
     serviceDate: o.service_date,

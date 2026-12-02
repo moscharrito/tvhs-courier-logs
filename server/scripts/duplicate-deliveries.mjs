@@ -39,11 +39,47 @@
  * is a judgement about a medication handover. That belongs to a person with
  * the pharmacy on the phone, not to a script run at midnight.
  *
- * WHAT IT LOOKS FOR, and why that and not `reattempt_of_order_id`: the list
- * API does not expose the column, and keying on it would only find
- * duplicates made by this one bug. Same counter, same service date, same
- * recipient, same address, more than one delivered -- that catches a
- * duplicate however it arose, including an operator entering a list twice.
+ * WHAT IT LOOKS FOR, and why that and not `reattempt_of_order_id`: keying
+ * on it would only find duplicates made by this one bug. Same counter, same
+ * service date, same recipient, same address, more than one delivered --
+ * that catches a duplicate however it arose, including an operator entering
+ * a list twice.
+ *
+ * The first version of this note gave a second reason, that the list API did
+ * not expose the column. It does from 1 December 2026 -- see `present` in
+ * modules/uh/orders.ts -- which is what the ORIGIN column below is built on.
+ * The grouping did not change: finding duplicates by what they are rather
+ * than by how they were made is the reason that survived, and it is the
+ * better one.
+ *
+ * ─────────────────────────────────────────────────────────────────────────
+ * AND NOW: WHICH DOOR EACH ONE CAME IN THROUGH.
+ *
+ * Added 1 December 2026. This report could name the money and not the cause.
+ * It found a duplicate, printed the ids, and said nothing about whether a
+ * spreadsheet had been imported twice, a driver button pressed twice, or a
+ * dispatcher had re-typed an order by hand -- so a reading of it could not
+ * tell a bug that is fixed from one that is still open, and the fix proposed
+ * off it was an argument about which door rather than a fact.
+ *
+ * Three columns answer it, because three of them are one answer:
+ *
+ *   `dailyListId`         set -> it came off a spreadsheet import
+ *   `reattemptOfOrderId`  set -> it came off the driver-failed button
+ *   neither                   -> somebody typed it into the manual form
+ *
+ * and `createdAt` says WHEN the row was written, which is the discriminator
+ * that matters. It is not `receivedAt`: that is when the pharmacy handed the
+ * medication over, a fact about the delivery, freely backdated on an import.
+ * A duplicate written an hour after a driver recorded the original is
+ * dispatch re-entering an order they had no way to edit. One written in the
+ * same second as the original is a list taken in twice, or one form
+ * submitted twice.
+ *
+ * THE VERDICT LINE IS A READING AND SAYS SO. It states the door and the
+ * interval and stops there. Which of two medication handovers actually
+ * happened is still not this script's to decide, for all the reasons under
+ * READ-ONLY above.
  *
 * WHAT IT CANNOT SEE: A DUPLICATE DATED TO ANOTHER DAY. The grouping is
  * per service date, so two deliveries to one door on one day are a
@@ -205,6 +241,62 @@ for (const o of unique) {
     groups.get(k).push(o);
 }
 
+/* ───────────────────────────────────────────── WHERE A ROW CAME FROM.
+ *
+ * The three columns, read in the one order they can be read in: a reattempt
+ * carries a list id too when the order it reattempts came off a list, so
+ * asking about the list first would call every reattempt an import. The
+ * narrower fact wins.
+ */
+const DOORS = {
+    reattempt: 'the driver-failed button',
+    list: 'a spreadsheet import',
+    hand: 'the manual order form',
+};
+const doorOf = (o) => {
+    if (o.reattemptOfOrderId !== null && o.reattemptOfOrderId !== undefined) return 'reattempt';
+    if (o.dailyListId !== null && o.dailyListId !== undefined) return 'list';
+    return 'hand';
+};
+/* Said in the row, short enough to sit in a column. */
+const originCell = (o) => {
+    const d = doorOf(o);
+    if (d === 'reattempt') return `reattempt of #${o.reattemptOfOrderId}`;
+    if (d === 'list') return `list ${o.dailyListId}`;
+    return 'by hand';
+};
+
+/* HH:MM, and the date as well when the row was written on a different day
+   from the one it was delivered on -- which is itself worth seeing, because
+   an order typed the morning after is somebody reconciling, not dispatching. */
+const written = (o) => {
+    const c = o.createdAt ?? '';
+    /* SAID, NOT LEFT BLANK. An empty cell under a column headed `written`
+       reads as midnight or as a formatting fault; these rows predate the
+       column being populated and that is a fact about them. */
+    if (c === '') return 'not recorded';
+    return c.slice(0, 10) === (o.serviceDate ?? '') ? c.slice(11, 16) : `${c.slice(0, 10)} ${c.slice(11, 16)}`;
+};
+
+/* The gap between two timestamps, in words a person reads. Null when either
+   end is missing, which is not the same as zero and must not print as it. */
+const gap = (fromIso, toIso) => {
+    if (!fromIso || !toIso) return null;
+    const mins = Math.round((Date.parse(toIso) - Date.parse(fromIso)) / 60000);
+    if (!Number.isFinite(mins)) return null;
+    const a = Math.abs(mins);
+    const said = a < 60 ? `${a}m` : `${Math.floor(a / 60)}h ${String(a % 60).padStart(2, '0')}m`;
+    return { mins, said };
+};
+
+/* The first moment a DRIVER touched anything in this group. The question the
+   whole report is read for is whether the duplicate was created before or
+   after that, so it is computed per group rather than per row. */
+const firstDriverTouch = (rows) => rows
+    .flatMap((o) => [o.pickupAt, o.arrivedAt, o.deliveredAt])
+    .filter((t) => typeof t === 'string' && t !== '')
+    .sort()[0] ?? null;
+
 const suspects = [...groups.entries()]
     .map(([k, rows]) => ({
         k,
@@ -227,20 +319,56 @@ if (suspects.length === 0) {
 console.log(`${suspects.length} address${suspects.length === 1 ? '' : 'es'} delivered to more than once on the same day.\n`);
 console.log('NOT ALL OF THESE ARE DUPLICATES. A care home, a family, or a consignment the');
 console.log('pharmacy sent as two lines all look like this and all are real. What a duplicate');
-console.log('looks like: the same courier, minutes apart, with a failed one alongside.\n');
+console.log('looks like: the same courier, minutes apart, with a failed one alongside.');
+console.log('The last two columns say which door each row came in through and when it was');
+console.log('written, and the arrow under each group is what that reads as.\n');
 
 let billable = 0;
+/* How many extra delivery lines came in through each door. The tally is the
+   point of the three columns: one duplicate tells you nothing about where to
+   spend a day, and forty through one door tells you exactly. */
+const byDoor = { reattempt: 0, list: 0, hand: 0 };
+
 for (const g of suspects) {
     const [serviceDate, , recipient] = g.k.split(' | ');
     console.log(`${recipient}  ${serviceDate}`);
-    for (const o of g.rows.sort((a, b) => a.id - b.id)) {
+
+    const ordered = g.rows.sort((a, b) => a.id - b.id);
+    for (const o of ordered) {
         const when = o.deliveredAt ?? o.updatedAt ?? '';
         console.log(
             `   #${String(o.id).padEnd(6)} ${String(o.status).padEnd(10)}`
             + ` ${String(o.assignedToName ?? o.assignedTo ?? 'unassigned').padEnd(20)}`
-            + ` ${String(when).slice(11, 16).padEnd(6)} ${o.externalRef ?? ''}`,
+            + ` ${String(when).slice(11, 16).padEnd(6)}`
+            + ` ${String(o.externalRef ?? '').padEnd(14)}`
+            /* ───── THE THREE COLUMNS. Origin is one cell because the three
+               underlying fields are one answer; written is beside it because
+               neither is worth much without the other. */
+            + ` ${originCell(o).padEnd(22)} written ${written(o)}`,
         );
     }
+
+    /* ───── WHAT THAT READS AS.
+     *
+     * Only for the rows beyond the first, and only the delivered ones: the
+     * failed original in a reattempt group is not a duplicate of anything,
+     * and counting it would turn every ordinary second attempt into a
+     * finding. Sorted by id above, so the first delivered row is the one
+     * the others are extra to. */
+    const [, ...extras] = g.delivered.sort((a, b) => a.id - b.id);
+    const touch = firstDriverTouch(ordered);
+    for (const o of extras) {
+        const door = doorOf(o);
+        byDoor[door] += 1;
+        const g2 = gap(touch, o.createdAt);
+        const after = g2 === null
+            ? 'and no row timestamp to place it against the driver\'s work'
+            : g2.mins >= 0
+                ? `${g2.said} AFTER a driver first touched this delivery`
+                : `${g2.said} BEFORE a driver touched it`;
+        console.log(`   -> #${o.id} came in through ${DOORS[door]}, ${after}.`);
+    }
+
     /* Every delivery after the first at one door on one day is a line
        somebody has to decide about. */
     billable += g.delivered.length - 1;
@@ -250,4 +378,32 @@ for (const g of suspects) {
 console.log(`${billable} delivery line${billable === 1 ? '' : 's'} beyond the first at each door.`);
 console.log('Each one is billed to University Health and paid to a driver. Check them against');
 console.log('the chain of custody before changing anything: a delivery that happened is not');
-console.log('undone by a script, and two of these may well be real.');
+console.log('undone by a script, and two of these may well be real.\n');
+
+/* ───────────────────────────────────── AND WHICH DOOR TO GO AND SHUT.
+ *
+ * Printed last because it is what somebody acts on, and separately from the
+ * rows because a per-row reading is a judgement about one handover while
+ * this is a count. The three doors are not equally protected and the
+ * numbers are the only way to tell which gap is still being walked through:
+ * the reattempt path was guarded on 19 November, the importer checks two
+ * keys before it writes, and the manual form checks nothing at all. */
+console.log('Where those lines came from:');
+for (const [door, label] of Object.entries(DOORS)) {
+    const n = byDoor[door];
+    console.log(`   ${String(n).padStart(4)}  ${label}`);
+}
+console.log('');
+console.log('THESE ARE CANDIDATES AND SO IS THIS TALLY. A care home delivered to twice in a');
+console.log('day was typed by hand both times and counts on the manual line above exactly like');
+console.log('a re-entry does, because this script cannot tell those apart and does not try.');
+console.log('What it is for is the SHAPE: a count sitting on one door while the others stay');
+console.log('near zero says where to look, and the arrows above say which rows to read first.');
+if (byDoor.hand > 0) {
+    console.log('');
+    console.log('On that door in particular: the manual order form has no duplicate check, no');
+    console.log('idempotency key and no unique index behind it, and it is the only way to amend');
+    console.log('an order a driver has already worked, because there is no edit route. So an');
+    console.log('arrow above reading "by hand, AFTER a driver first touched this delivery" is');
+    console.log('the one to open first -- that is the gap, and the interval is the evidence.');
+}
