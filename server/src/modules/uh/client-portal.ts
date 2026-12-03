@@ -723,6 +723,27 @@ export function createClientPortalRouter(
                 .map((v) => columns[v]!);
             if (wanted.length > 0) filters.push(`(${wanted.map((c) => `${c} = 1`).join(' OR ')})`);
         }
+        /* ── OUT OF AREA, FOR THE SAME REASON THE TWO ABOVE ARE HERE ────
+         *
+         * Added 3 December 2026 with the order screen's Out of zone box.
+         * That screen's "Export with proof of delivery" button comes
+         * through this function, so a filter it understands and this one
+         * does not is a bundle of the whole day under a heading that says
+         * thirty-nine deliveries.
+         *
+         * `o.zone IS NULL` is the same definition the staff list uses and
+         * the same one the board's Zone dropdown sends. A numeric zone is
+         * taken too, because the parameter already carries both there and
+         * a route that honoured half of it would be the next surprise.
+         *
+         * No new disclosure: the zone is on a pharmacy's own rows and on
+         * their invoice, and this filters their own orders. */
+        if (q['zone'] === 'out_of_area') filters.push('o.zone IS NULL');
+        else if (q['zone'] && /^\d+$/.test(String(q['zone']))) {
+            filters.push('o.zone = ?');
+            args.push(Number(q['zone']));
+        }
+
         /* By reference only, never by patient name. A name in a query string
          * reaches browser history, proxies and referrer headers; the pharmacy
          * reference is what a caller reads out anyway. The staff-facing search

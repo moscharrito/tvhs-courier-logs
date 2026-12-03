@@ -50,6 +50,13 @@ export interface OrderRow {
      *  stop is the fault this field exists to end. */
     payZone?: number | null;
     payMiles?: number | null;
+    /** HOW FAR OUTSIDE THE ZONES, and not `payMiles` above it. payMiles is
+     *  the distance the courier is paid on, measured from the pickup
+     *  pharmacy; this is the distance Addendum 2 clause 9 prices an
+     *  unzoned delivery at. The server has sent it all along and this
+     *  screen never read it. Null when nobody has supplied one, which is
+     *  the state that blocks the invoice line. */
+    outOfAreaMiles?: number | null;
     /** 'road' or 'straight-line'. A straight line understates a drive, so a
      *  screen quoting the miles should say which kind they are. */
     payBasis?: string | null;
@@ -183,7 +190,7 @@ export function Orders() {
            as the filter, and the client route learned it in the same
            change. A narrowed list whose proof bundle quietly returns the
            whole day is worse than a button that refuses. */
-        for (const key of ['siteId', 'status', 'serviceType', 'handling']) {
+        for (const key of ['siteId', 'status', 'serviceType', 'handling', 'zone']) {
             const value = params.get(key);
             if (value) out.set(key, value);
         }
@@ -303,6 +310,12 @@ export function Orders() {
      * set('handling','x') would drop the first of the two. One object, one
      * setParams.
      */
+    /** Whether the Out of zone box is ticked. Read from the URL like every
+     *  other filter, so a shared link opens on the same table -- and read
+     *  here rather than at the row, because the Zone column changes what
+     *  it prints with it. */
+    const outOfZone = get('zone') === 'out_of_area';
+
     const HANDLING = 'handling:';
     const serviceValue = get('handling') !== '' ? `${HANDLING}${get('handling')}` : get('serviceType');
     const setService = (value: string) => {
@@ -464,6 +477,35 @@ export function Orders() {
                                 checked={get('noPhoto') === 'true'}
                                 onChange={(e) => set('noPhoto', e.target.checked ? 'true' : '')}
                             />{' '}delivered or failed with no photo, or never finished</span>
+                    </label>
+                    {/* ── THE DELIVERIES OUTSIDE EVERY PRICED ZONE ─────────
+                        Asked for on 3 December 2026.
+
+                        IT SENDS `zone=out_of_area`, THE PARAMETER THE BOARD
+                        HAS ALWAYS SENT, rather than anything new: the
+                        server reads it as `o.zone IS NULL`, which is the
+                        one definition of out of area in the system. A
+                        second parameter meaning the same thing is a second
+                        thing to keep in step with the zone table.
+
+                        A CHECKBOX AND NOT A SIXTH ENTRY IN A ZONE DROPDOWN,
+                        because this screen has no zone dropdown and the
+                        question is a yes/no one: Addendum 2 clause 9 makes
+                        these the stops that need prior authorisation
+                        before they can be billed, so "show me the ones
+                        that need chasing" is the whole use.
+
+                        Unticked it sends NOTHING, not `zone=`. An empty
+                        parameter is a filter the server has to decide to
+                        ignore, and the request with the box off is then
+                        not the request this screen made yesterday. */}
+                    <label className="izy-field" style={{ minWidth: 190 }}>Out of zone
+                        <span>
+                            <input
+                                type="checkbox"
+                                checked={get('zone') === 'out_of_area'}
+                                onChange={(e) => set('zone', e.target.checked ? 'out_of_area' : '')}
+                            />{' '}delivery address outside Zones 1 to 5</span>
                     </label>
                     <button
                         className="izy-btn secondary"
@@ -661,7 +703,25 @@ export function Orders() {
                                         </td>
                                         <td>{o.recipientName}</td>
                                         <td>{o.address}<br /><span className="izy-muted">{o.city} {o.zip}</span></td>
-                                        <td>{o.zone === null ? <span className="izy-pill warn">out of area</span> : o.zone}</td>
+                                        {/* THE MILES, BUT ONLY WHILE THE BOX IS TICKED.
+                                            Asked for that way on 3 December 2026: with
+                                            the filter off the column reads as it always
+                                            has, and with it on every row is unzoned, so
+                                            the distance is the one thing left that tells
+                                            them apart -- it is what clause 9 prices and
+                                            what has to be on the authorisation. One
+                                            decimal, and the words alone when nobody has
+                                            supplied a distance, which is the state that
+                                            stops the line being billed at all. */}
+                                        <td>{o.zone === null
+                                            ? (
+                                                <span className="izy-pill warn">
+                                                    {outOfZone
+                                                        ? `Out of zone${typeof o.outOfAreaMiles === 'number' ? ` · ${o.outOfAreaMiles.toFixed(1)} mi` : ''}`
+                                                        : 'out of area'}
+                                                </span>
+                                            )
+                                            : o.zone}</td>
                                         {/* THE LEVEL, AND WHAT THE PACKAGE IS UNDER IT.
                                             The flags were on the order page and the
                                             courier's stop screen and nowhere on this

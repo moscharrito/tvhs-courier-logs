@@ -758,6 +758,59 @@ describe('the filters the drill-down needs', () => {
         for (const o of res.body.orders) expect(o.serviceType).toBe('stat');
     });
 
+    /* ── OUT OF AREA, WHICH THIS ROUTE DID NOT UNDERSTAND ───────────────
+     *
+     * Added 3 December 2026 with the order screen's Out of zone box. That
+     * box was specified as a frontend-only change and was not one: the
+     * screen's "Export with proof of delivery" button hands its filters to
+     * this route, which read status, pharmacy, service level, reference
+     * and the search box, and silently ignored a zone. So the file would
+     * have been the whole day under a heading saying thirty-nine
+     * deliveries -- and a bundle that is wider than the list it came from
+     * is the kind of thing nobody checks until an invoice is argued over. */
+    it('filters to the deliveries outside every priced zone', async () => {
+        const pharmacist = await agentFor('uh.pharmacist', 'client-pass-1');
+        /* 78006 is Boerne, which is in no zone of the bid table. */
+        await delivered({ zip: '78006', externalRef: 'RX-9310' });
+
+        const res = await pharmacist.get(`${CLIENT}/orders?zone=out_of_area`);
+        expect(res.status, res.text).toBe(200);
+        expect(res.body.orders.length).toBeGreaterThan(0);
+        for (const o of res.body.orders) expect(o.zone).toBeNull();
+        expect(res.body.orders.map((o) => o.reference)).toContain('RX-9310');
+    });
+
+    it('still takes a numbered zone, rather than honouring half the parameter', async () => {
+        const pharmacist = await agentFor('uh.pharmacist', 'client-pass-1');
+        const res = await pharmacist.get(`${CLIENT}/orders?zone=1`);
+        expect(res.status, res.text).toBe(200);
+        for (const o of res.body.orders) expect(o.zone).toBe(1);
+    });
+
+    it('ignores a zone that is not a number and not the words', async () => {
+        /* Dropped rather than passed to SQL. The alternative is an empty
+           list, which reads as "there are none out there" rather than as a
+           broken link. */
+        const pharmacist = await agentFor('uh.pharmacist', 'client-pass-1');
+        const res = await pharmacist.get(`${CLIENT}/orders?zone=somewhere`);
+        expect(res.status, res.text).toBe(200);
+        expect(res.body.orders.length).toBeGreaterThan(0);
+    });
+
+    it('cannot reach another pharmacy with a zone filter either', async () => {
+        /* The scope is applied before every caller-set filter and this is
+           one more chance to get that ordering wrong. */
+        const pharmacist = await agentFor('uh.pharmacist', 'client-pass-1');
+        await delivered({ siteId: green.id, zip: '78006', recipientName: 'Other Counter Patient', externalRef: 'RX-9311' });
+
+        const res = await pharmacist.get(`${CLIENT}/orders?zone=out_of_area`);
+        expect(res.status).toBe(200);
+        for (const o of res.body.orders) {
+            expect(o.pharmacy).not.toBe('Robert B. Green Pharmacy');
+        }
+        expect(res.body.orders.map((o) => o.reference)).not.toContain('RX-9311');
+    });
+
     it('answers an unknown status with nothing rather than with everything', async () => {
         /* A typo in a link must not quietly widen the list. */
         const pharmacist = await agentFor('uh.pharmacist', 'client-pass-1');

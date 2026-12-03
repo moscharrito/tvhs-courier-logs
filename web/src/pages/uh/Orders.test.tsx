@@ -772,3 +772,160 @@ describe('the Service box, which also asks what the package is', () => {
         expect(await screen.findByText('#32')).toBeInTheDocument();
     });
 });
+
+/* ───────────── THE DELIVERIES OUTSIDE EVERY PRICED ZONE ────────────────
+ *
+ * Asked for on 3 December 2026. Addendum 2 clause 9 makes an unzoned
+ * delivery one that needs prior University Health authorisation before it
+ * can be billed, so "which ones are they" is a question with money behind
+ * it, and the screen could not ask it.
+ *
+ * IT REUSES `zone=out_of_area`, which the board has always sent and the
+ * server has always read as `o.zone IS NULL`. The test that guards that
+ * is the last one here: with the box off this screen's request must be
+ * the request it made before the box existed, because a filter that
+ * leaves an empty parameter behind is one the server has to decide to
+ * ignore.
+ */
+describe('the Out of zone box', () => {
+    const openOrders = async (initial?: string) => {
+        const mocked = mockFetch(baseRoutes);
+        render(
+            <MemoryRouter initialEntries={[initial ?? '/projects/uh/orders']}>
+                <AuthProvider>
+                    <Routes><Route path="/projects/:code/orders" element={<Orders />} /></Routes>
+                </AuthProvider>
+            </MemoryRouter>,
+        );
+        await screen.findByRole('heading', { name: 'Orders' });
+        return mocked;
+    };
+
+    const box = () => screen.getByLabelText(/Out of zone/);
+    const listCalls = (calls: string[]) => calls.filter((c) => c.includes('/uh/orders?') || c.endsWith('/uh/orders'));
+
+    it('asks the server for the unzoned deliveries when it is ticked', async () => {
+        const { calls } = await openOrders();
+        fireEvent.click(box());
+        await waitFor(() => {
+            expect(calls.some((c) => c.includes('/uh/orders?') && c.includes('zone=out_of_area'))).toBe(true);
+        });
+        /* The header has to count the same set, or it is describing rows
+           that are not in the table. */
+        expect(calls.some((c) => c.includes('/uh/orders/summary?') && c.includes('zone=out_of_area'))).toBe(true);
+    });
+
+    it('sends no zone parameter at all when it is unticked again', async () => {
+        /* Not `zone=`. An empty parameter is a filter the server has to
+           decide to ignore, and a request carrying one is not the request
+           this screen made before the box existed. */
+        const { calls } = await openOrders('/projects/uh/orders?zone=out_of_area');
+        fireEvent.click(box());
+        await waitFor(() => {
+            const latest = listCalls(calls).pop() ?? '';
+            expect(latest).not.toContain('zone');
+        });
+    });
+
+    it('is ticked when the URL says so, so the view can be shared', async () => {
+        await openOrders('/projects/uh/orders?zone=out_of_area');
+        expect((box() as HTMLInputElement).checked).toBe(true);
+    });
+
+    it('is cleared by Clear, along with everything else', async () => {
+        const { calls } = await openOrders('/projects/uh/orders?zone=out_of_area&status=failed');
+        fireEvent.click(screen.getByRole('button', { name: 'Clear' }));
+        await waitFor(() => expect((box() as HTMLInputElement).checked).toBe(false));
+        const latest = listCalls(calls).pop() ?? '';
+        expect(latest).not.toContain('zone');
+        expect(latest).not.toContain('status');
+    });
+
+    it('carries the filter into both exports, so a file matches the list it came from', async () => {
+        /* The proof bundle is the one that could silently widen: it takes
+           a named handful of this screen's parameters and ignores the
+           rest, so a zip of the whole day arrives under a heading that
+           says thirty-nine deliveries. */
+        await openOrders('/projects/uh/orders?zone=out_of_area');
+        expect(screen.getByRole('link', { name: 'Export to Excel' }).getAttribute('href'))
+            .toContain('zone=out_of_area');
+        expect(screen.getByRole('link', { name: 'Export with proof of delivery' }).getAttribute('href'))
+            .toContain('zone=out_of_area');
+    });
+
+    it('narrows rather than replaces what is already filtered', async () => {
+        /* A pharmacy and the box together is "which of this counter's
+           deliveries are out of area", which is the question somebody
+           reconciling one pharmacy's authorisations actually has. */
+        const { calls } = await openOrders('/projects/uh/orders?siteId=7');
+        fireEvent.click(box());
+        await waitFor(() => {
+            const latest = listCalls(calls).pop() ?? '';
+            expect(latest).toContain('zone=out_of_area');
+            expect(latest, 'the pharmacy was dropped').toContain('siteId=7');
+        });
+    });
+
+    it('prints how far outside the zones each one is, to one decimal', async () => {
+        /* With the box on every row is unzoned, so the distance is the one
+           thing left that tells them apart -- and it is what clause 9
+           prices. */
+        mockFetch({
+            ...baseRoutes,
+            /* THE SUMMARY WILDCARD GOES FIRST. mockFetch takes the first
+               key that matches, and `.../orders*` matches
+               `.../orders/summary?...` too -- which hands the header a
+               page of rows and renders nothing at all. */
+            'GET /api/projects/uh/uh/orders/summary*': summary,
+            'GET /api/projects/uh/uh/orders*': page([
+                row({ id: 41, zone: null, outOfAreaMiles: 14.23 }),
+                row({ id: 42, zone: null, outOfAreaMiles: null }),
+            ]),
+        });
+        render(
+            <MemoryRouter initialEntries={['/projects/uh/orders?zone=out_of_area']}>
+                <AuthProvider>
+                    <Routes><Route path="/projects/:code/orders" element={<Orders />} /></Routes>
+                </AuthProvider>
+            </MemoryRouter>,
+        );
+        await screen.findByRole('heading', { name: 'Orders' });
+        const table = await screen.findByRole('table');
+        expect(within(table).getByText('Out of zone · 14.2 mi')).toBeInTheDocument();
+        /* THE ONE WITH NO DISTANCE says so by saying nothing, rather than
+           printing a zero. A nought here would read as a stop next door
+           and it is the state that blocks the invoice line. */
+        expect(within(table).getByText('Out of zone')).toBeInTheDocument();
+    });
+
+    it('leaves the Zone column alone when the box is off', async () => {
+        mockFetch({
+            ...baseRoutes,
+            'GET /api/projects/uh/uh/orders': page([row({ id: 43, zone: null, outOfAreaMiles: 14.23 })]),
+        });
+        render(
+            <MemoryRouter initialEntries={['/projects/uh/orders']}>
+                <AuthProvider>
+                    <Routes><Route path="/projects/:code/orders" element={<Orders />} /></Routes>
+                </AuthProvider>
+            </MemoryRouter>,
+        );
+        await screen.findByRole('heading', { name: 'Orders' });
+        /* SCOPED TO THE TABLE, because the checkbox's own label says
+           "Out of zone" and is on screen whether or not it is ticked. An
+           unscoped query here passes for the wrong reason. */
+        const table = await screen.findByRole('table');
+        expect(within(table).getByText('out of area')).toBeInTheDocument();
+        expect(within(table).queryByText(/Out of zone/)).toBeNull();
+    });
+
+    it('asks for exactly what it asked for before the box existed', async () => {
+        /* THE REGRESSION THAT MATTERS. This screen is polled and its query
+           string is what every other filter rides on; a box that leaves a
+           trace when it is off changes the request for everybody who never
+           touches it. */
+        const { calls } = await openOrders();
+        const first = listCalls(calls)[0] ?? '';
+        expect(first).not.toContain('zone');
+    });
+});
