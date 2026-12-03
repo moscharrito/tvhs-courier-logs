@@ -505,7 +505,7 @@ export function Orders() {
                                 type="checkbox"
                                 checked={get('zone') === 'out_of_area'}
                                 onChange={(e) => set('zone', e.target.checked ? 'out_of_area' : '')}
-                            />{' '}delivery address outside Zones 1 to 5</span>
+                            />{' '}Deliveries made outside UH established zips</span>
                     </label>
                     <button
                         className="izy-btn secondary"
