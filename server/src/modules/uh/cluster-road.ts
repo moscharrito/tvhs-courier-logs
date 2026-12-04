@@ -382,7 +382,8 @@ export async function balanceByRoad(
     /** One solve, for a given number of drivers. Returns the membership of
      *  each non-empty round. */
     async function solveFor(seatCount: number): Promise<Array<Array<Clusterable & { lat: number; lng: number }>>> {
-        /* ── EVERY SEAT IS OFFERED, AND THE CAP IS TIGHT ENOUGH TO FILL THEM.
+        /* ── EVERY SEAT IS OFFERED, AND THE CAP IS THE ONLY THING THAT
+         *    MAKES THE SPLIT EVEN.
          *
          * Without a cap the solver gives one driver the lot whenever that
          * is the shortest total drive, which it often is: the cheapest
@@ -390,51 +391,86 @@ export async function balanceByRoad(
          * the others stay at the kerb. The dispatcher ticked these people
          * because they are standing there.
          *
-         * A CAP OF "EVEN SHARE x 1.25" WAS NOT ENOUGH, and 30 November
-         * 2026 showed why. Six drivers, 117 stops: the cap came out at 25,
-         * and five vehicles at 25 hold 125, so the solver could satisfy
-         * every constraint while leaving a seat empty -- and did. The
-         * slack meant to let a cluster be uneven was also permission to
-         * drop a driver.
+         * NOTHING ELSE PULLS TOWARDS EVENNESS. The objective is distance
+         * and distance alone; the solver has no reason to prefer 22/22/20
+         * over 28/27/9 and will take whichever is shorter. So whatever the
+         * cap is, the answer arrives sitting against it, and the last
+         * round gets the remainder.
          *
-         * So the cap is additionally held below the point where seatCount
-         * - 1 vehicles could carry the list. At 117 and six seats that is
-         * 23: five times 23 is 115, two short, so the sixth seat has to be
-         * used. The rounds then come out between 20 and 23 rather than
-         * 37/32/25/23, which is also what "distribute equally" means.
+         * WHICH IS WHY THE SLACK HAD TO GO, on 3 December 2026. The cap
+         * was "even share x 1.25", held below the point where one fewer
+         * vehicle could carry the lot. That fixed the empty seat and left
+         * the imbalance untouched, because a quarter of slack is exactly
+         * how lopsided the answer then came back. Five real lists that
+         * morning: 28/27/9 across three drivers, 24/23/22/21/21/11 across
+         * six, 18/18/17/15/6 across five, 21/21/21/14 across four,
+         * 19/19/19/19/18/17/16/15/11 across nine. In four of the five the
+         * heaviest round is the cap to the stop.
          *
-         * THE SLACK STILL APPLIES WHERE IT IS THE SMALLER OF THE TWO, so a
-         * fleet with room to spare keeps the freedom to make a tidy round
-         * uneven. And the even share is the floor of all this: a cap below
-         * it could not seat the list at all. */
-        const evenShare = Math.ceil(placed.length / seatCount);
-        const withSlack = Math.ceil(evenShare * 1.25);
-        /* The largest cap at which one fewer vehicle cannot hold the lot.
-           Infinite for a single seat, where there is nothing to force. */
-        const fillsEverySeat = seatCount > 1
-            ? Math.ceil(placed.length / (seatCount - 1)) - 1
-            : Number.POSITIVE_INFINITY;
-        const perDriver = Math.max(1, Math.min(withSlack, Math.max(evenShare, fillsEverySeat)));
-        const plan = validatePlan({
-            label: 'TAG/split',
-            depot: deps.depot,
-            shiftStart: formatTime(nowMs),
-            shiftEnd: formatTime(nowMs + 23 * 3600 * 1000),
-            drivers: Array.from({ length: seatCount }, (_, i) => ({ id: `V${i + 1}`, name: '' })),
-            stops: placed.map((o) => ({ id: String(o.id), lat: o.lat, lng: o.lng })),
-            maxStopsPerDriver: perDriver,
-        });
-        const [job] = planRequests(plan);
-        if (!job || job.body === null) return [];
+         * SO THE CAP IS THE EVEN SHARE, with nothing added. ceil(stops /
+         * seats) always seats the list -- that is what the ceiling is for
+         * -- and it is the tightest cap that does, so it is the most even
+         * split the solver can be asked for. The same five lists become
+         * 22/22/20, 21/21/20/20/20/20, 15/15/15/15/14, 20/19/19/19 and
+         * nine rounds of 17.
+         *
+         * PROXIMITY IS NOT TRADED AWAY BY THIS. The solver still minimises
+         * driving and still sees every doorstep; it is choosing the
+         * shortest set of routes it can from a smaller field of legal
+         * answers. Rounds get a little longer, which is the price of a
+         * driver not going home three hours early while another is still
+         * out.
+         *
+         * `fillsEverySeat` is gone with the slack rather than kept beside
+         * it. It existed to force the cap below the level at which a seat
+         * could be left empty, and the even share is at or below that
+         * level by construction whenever the list can fill the seats at
+         * all -- so keeping it would be a second name for a weaker version
+         * of this rule. */
+        const evenShare = Math.max(1, Math.ceil(placed.length / seatCount));
 
-        const answer = await deps.optimizer.optimize(job.body);
-        const solved = parseSolution(answer, job.drivers, job.stops);
-        assertEveryStopOnce(solved.routes, solved.skipped, job.stops.length);
+        /** One solve at a stated cap. Separated so the relief attempt
+         *  below is the same request with one number changed. */
+        const attempt = async (perDriver: number) => {
+            const plan = validatePlan({
+                label: 'TAG/split',
+                depot: deps.depot,
+                shiftStart: formatTime(nowMs),
+                shiftEnd: formatTime(nowMs + 23 * 3600 * 1000),
+                drivers: Array.from({ length: seatCount }, (_, i) => ({ id: `V${i + 1}`, name: '' })),
+                stops: placed.map((o) => ({ id: String(o.id), lat: o.lat, lng: o.lng })),
+                maxStopsPerDriver: perDriver,
+            });
+            const [job] = planRequests(plan);
+            if (!job || job.body === null) return null;
+            const answer = await deps.optimizer.optimize(job.body);
+            const solved = parseSolution(answer, job.drivers, job.stops);
+            assertEveryStopOnce(solved.routes, solved.skipped, job.stops.length);
+            return solved;
+        };
+
+        let solved = await attempt(evenShare);
+        if (solved === null) return [];
+
+        /* ── AND IF THE TIGHT CAP TURNS OUT TO BE TOO TIGHT, LOOSEN ONCE.
+         *
+         * By counting, the even share always fits. A skip therefore means
+         * some other constraint bit -- a stop the model could not reach
+         * inside the shift, most likely -- and the old quarter of slack is
+         * the cap that was known to work. One extra request, only on the
+         * path that would otherwise have thrown the whole list back to the
+         * ZIP engine, which is a far worse answer than a slightly uneven
+         * road one.
+         *
+         * Still refused if that does not place everything either: a split
+         * that silently drops a patient would be applied, the runs made,
+         * and nobody told. */
         if (solved.skipped.length > 0) {
-            /* With every seat offered and a cap above the even share there
-               is no honest reason to skip, so this is something the model
-               was not told. Refusing sends the endpoint to the engine that
-               will carry the whole list. */
+            const relief = Math.max(evenShare + 1, Math.ceil(evenShare * 1.25));
+            const second = await attempt(relief);
+            if (second !== null) solved = second;
+        }
+        if (solved.skipped.length > 0) {
             throw new RoadClusterError(
                 `${solved.skipped.length} of ${placed.length} deliveries could not be placed in a round.`,
                 'cluster.incomplete',

@@ -701,12 +701,16 @@ export interface BalanceSettings {
     /** How many piles to make: the drivers the dispatcher ticked. */
     drivers: number;
     /**
-     * How far above the average a round may run, as a fraction.
+     * How far above the average the FIRST pass may pack a round, as a
+     * fraction. 0.25 means a quarter more than the even share.
      *
-     * 0.25 means a round may carry a quarter more than its even share
-     * before the evening-out pass tries to move work off it. Zero would
-     * demand exact equality, which on most totals is unachievable and
-     * would spin, so the cap is always at least one whole stop of slack.
+     * This is a preference, not the evenness rule. It decides how much
+     * room the proximity-first pass has to keep a near group together
+     * rather than opening a thinner round further off; the evening-out
+     * pass that follows is driven by the gap between the biggest and
+     * smallest round and ignores this number entirely. Raising it buys
+     * tighter rounds at the cost of a worse starting spread, which the
+     * second pass then has more work to undo.
      */
     maxShareAboveMean: number;
     /** As proposeRuns: the width of a round, centre to centre, in miles. */
@@ -855,9 +859,44 @@ export function balanceAcross(
     }
 
     /* ── even it out, as far as geography allows ──────────────────────
-       Only ever OUT of a pile above the cap and INTO one that stays at or
-       below it, so the weight above the cap strictly falls and this cannot
-       cycle. The pass bound is belt and braces. */
+     *
+     * DRIVEN BY THE GAP BETWEEN THE BIGGEST AND SMALLEST ROUND, not by
+     * the cap. Until 3 December 2026 it was the cap: the loop broke the
+     * moment the heaviest pile was under it, and the cap is a quarter
+     * above the even share, so on most real totals no pile is ever over
+     * it and the loop did nothing at all. A thin round could not be
+     * topped up because nothing was over the limit -- there was an upper
+     * bound on a round and no lower bound anywhere.
+     *
+     * The five lopsided splits reported that morning -- 28/27/9,
+     * 24/23/22/21/21/11, 18/18/17/15/6, 21/21/21/14 and
+     * 19/19/19/19/18/17/16/15/11 -- came from the road engine, not from
+     * here; that cap was fixed in cluster-road.ts. This pass is the
+     * fallback's mirror image of the same fault, found while reading for
+     * it, and it would have produced the same shape on the same lists.
+     *
+     * IT MOVES HALF THE GAP, NOT A WHOLE GROUP. The old pass shifted a
+     * (counter, ZIP) group entire or not at all, and 78207's fifty-five
+     * deliveries are one group: nothing that big can move without making
+     * the receiver the new heavy round, so it never moved. Every delivery
+     * in a group is collected at the same counter and goes to the same
+     * ZIP, so any part of it is interchangeable with any other -- taking
+     * `floor((A - B) / 2)` of them off A and giving them to B costs
+     * nothing in distance and lands the two piles as close to level as
+     * whole deliveries allow.
+     *
+     * THAT QUANTITY CANNOT CYCLE. Moving k from A to B changes the sum of
+     * the squared pile sizes by `2k(B - A + k)`, which is negative for
+     * every k from 1 to A-B-1; half the gap is always inside that range
+     * when the gap is 2 or more, and the loop stops when it is 1 or less.
+     * A positive integer that strictly falls on every accepted move has
+     * nowhere to fall forever, so the 500 is a tripwire, not the rule.
+     *
+     * GEOGRAPHY IS STILL A HARD CONSTRAINT and that has not changed: a
+     * slice only moves somewhere it is close enough to sit, and the
+     * counter limit is still checked before distance. What did change is
+     * the meaning of "close enough" for a round that is already over the
+     * limit -- see `roomFor` below. */
     const groupsIn = (pile: Pile): Clusterable[][] => {
         const m = new Map<string, Clusterable[]>();
         for (const o of pile.orders) {
@@ -865,27 +904,60 @@ export function balanceAcross(
             const g = m.get(k);
             if (g) g.push(o); else m.set(k, [o]);
         }
-        /* Smallest first: shave the round, do not gut it. */
+        /* Smallest first: shave the round, do not gut it. A big group is
+           still reachable -- only a slice of it travels -- but the single
+           stray ZIP is the one whose departure costs the least. */
         return [...m.values()].sort((a, b) => a.length - b.length);
     };
 
+    /**
+     * Is a group this far out near enough to join that pile?
+     *
+     * The limit is the stated one, OR the pile's own current width where
+     * that is already greater. A round the first pass had to stretch is
+     * over the limit by definition, and testing it against the limit
+     * means nothing can ever be moved onto it again -- which is how a
+     * wide round and a thin round end up side by side, unable to help one
+     * another. Letting it take work that is already inside the span it
+     * drives does not make it one yard wider, and it is the move that
+     * evens the two out.
+     */
+    const roomFor = (pile: Pile, far: number): boolean => {
+        if (far <= settings.maxSpreadMiles) return true;
+        const already = spreadOf([...pile.zips], points);
+        return already !== null && far <= already;
+    };
+
     for (let pass = 0; pass < 500; pass += 1) {
-        const heavy = [...piles].sort((a, b) => b.orders.length - a.orders.length)[0]!;
-        if (heavy.orders.length <= cap) break;
+        const ranked = [...piles].sort((a, b) => b.orders.length - a.orders.length);
+        const heavy = ranked[0]!;
+        /* As even as whole deliveries allow. One apart is not an
+           imbalance, it is an odd number. */
+        if (heavy.orders.length - ranked[ranked.length - 1]!.orders.length <= 1) break;
+
         let moved = false;
         for (const group of groupsIn(heavy)) {
-            if (heavy.orders.length - group.length < 1) continue;
             const to = piles
-                .filter((p) => p !== heavy && p.orders.length + group.length <= cap)
+                .filter((p) => p !== heavy
+                    /* Two apart is the smallest gap a whole delivery can
+                       close; below that a move only swaps the two over. */
+                    && heavy.orders.length - p.orders.length >= 2
+                    && new Set([...p.sites, group[0]!.siteId]).size <= settings.maxSitesPerRun)
                 .map((p) => ({ p, far: reach(p, group) }))
-                .filter((s) => s.far <= settings.maxSpreadMiles)
+                .filter((s) => roomFor(s.p, s.far))
+                /* Lightest first, nearest to break the tie: the same
+                   preference the first pass uses. */
                 .sort((a, b) => (a.p.orders.length - b.p.orders.length) || (a.far - b.far))[0]?.p;
             if (!to) continue;
-            const ids = new Set(group.map((o) => o.id));
+
+            const take = Math.min(group.length, Math.floor((heavy.orders.length - to.orders.length) / 2));
+            if (take < 1) continue;
+            const slice = group.slice(0, take);
+            const ids = new Set(slice.map((o) => o.id));
             heavy.orders = heavy.orders.filter((o) => !ids.has(o.id));
             heavy.zips = new Set(heavy.orders.map((o) => o.zip));
             heavy.sites = new Set(heavy.orders.map((o) => o.siteId));
-            add(to, group);
+            add(to, slice);
             moved = true;
             break;
         }

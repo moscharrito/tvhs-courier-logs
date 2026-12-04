@@ -76,6 +76,44 @@ const evenSolve = (body) => {
     return out;
 };
 
+/** Seats everybody only once the cap reaches `need`, and otherwise leaves
+ *  the last stop out with a reason the real solver gives: a constraint the
+ *  cap is not, which is the case the one retry in solveFor exists for. */
+const needsCap = (need) => (body) => {
+    const { shipments, vehicles } = body.model;
+    const cap = Number(vehicles[0].loadLimits.stops.maxLoad);
+    const seated = cap >= need ? shipments.length : shipments.length - 1;
+    const each = Math.floor(seated / vehicles.length);
+    let at = 0;
+    const routes = vehicles.map((veh, vi) => {
+        const take = each + (vi < seated % vehicles.length ? 1 : 0);
+        const mine = shipments.map((sh, i) => ({ sh, i })).slice(at, at + take);
+        at += take;
+        const route = { vehicleLabel: veh.label };
+        if (vi !== 0) route.vehicleIndex = vi;
+        if (mine.length > 0) {
+            route.visits = mine.map(({ sh, i }) => {
+                const v = { shipmentLabel: sh.label };
+                if (i !== 0) v.shipmentIndex = i;
+                return v;
+            });
+            route.transitions = mine.map(() => ({ travelDuration: '300s', travelDistanceMeters: 1609.344 }));
+            route.metrics = { travelDuration: '600s', travelDistanceMeters: 3218.688 };
+        }
+        return route;
+    });
+    const out = { routes };
+    if (at < shipments.length) {
+        out.skippedShipments = shipments.slice(at).map((sh, j) => {
+            const row = { label: sh.label, reasons: [{ code: 'CANNOT_BE_PERFORMED_WITHIN_VEHICLE_TIME_WINDOW' }] };
+            const i = at + j;
+            if (i !== 0) row.index = i;
+            return row;
+        });
+    }
+    return out;
+};
+
 function optimizerOf(solve = evenSolve) {
     const bodies = [];
     return {
@@ -518,5 +556,75 @@ describe('a round too small to send anybody out for', () => {
             dayOf(40), { drivers: 8, maxSpreadMiles: 10, minStopsPerRun: 5 }, roadDeps(o),
         );
         expect(o.bodies.length).toBeLessThanOrEqual(3);
+    });
+});
+
+/* ───────────── HOW EVEN THE SPLIT IS, WHICH IS A PROPERTY OF THE CAP
+ *
+ * The solver's objective is distance and distance alone. It has no reason
+ * to prefer 22/22/20 over 28/27/9 and will take whichever is shorter, so
+ * the cap is the only thing in the request that pulls towards evenness --
+ * and whatever the cap is, the answer comes back sitting against it with
+ * the remainder on the last round.
+ *
+ * Until 3 December 2026 the cap was the even share plus a quarter. Five
+ * real splits that morning came back 28/27/9 across three drivers,
+ * 24/23/22/21/21/11 across six, 18/18/17/15/6 across five, 21/21/21/14
+ * across four and 19/19/19/19/18/17/16/15/11 across nine; in four of the
+ * five the heaviest round was the cap to the stop.
+ */
+describe('how evenly the work is shared out', () => {
+    const DEPOT = { lat: 29.5079, lng: -98.5756 };
+    const roadDeps = (o) => ({ optimizer: o.optimizer, depot: DEPOT, nowMs: Date.parse('2026-11-30T18:00:00Z') });
+    const dayOf = (n) => Array.from({ length: n }, () => order({ zip: '78207' }));
+
+    it('asks for the tightest cap that still seats the list', async () => {
+        /* Asserted as the arithmetic rather than against a number copied
+           out of the code: no smaller cap would hold the list, and this one
+           does. That pins it to exactly ceil(stops / drivers) without this
+           test agreeing with a mistake. */
+        const o = optimizerOf();
+        const out = await balanceByRoad(
+            dayOf(64), { drivers: 3, maxSpreadMiles: 10, minStopsPerRun: 0 }, roadDeps(o),
+        );
+        expect(o.bodies).toHaveLength(1);
+        const { vehicles, shipments } = o.bodies[0].model;
+        const cap = Number(vehicles[0].loadLimits.stops.maxLoad);
+        expect(cap * vehicles.length, 'a cap that cannot seat the list').toBeGreaterThanOrEqual(shipments.length);
+        expect((cap - 1) * vehicles.length, 'a stop of slack left in the cap').toBeLessThan(shipments.length);
+
+        const sizes = out.rounds.map((r) => r.run.orderIds.length);
+        expect(Math.max(...sizes) - Math.min(...sizes)).toBeLessThanOrEqual(1);
+        expect(out.rounds.flatMap((r) => r.run.orderIds)).toHaveLength(64);
+    });
+
+    it('loosens the cap once rather than throwing the day back to the ZIP engine', async () => {
+        /* By counting, the even share always seats the list -- that is what
+           the ceiling is for. A skip therefore means some other constraint
+           bit, most likely a stop the model could not reach inside the
+           shift, and the old quarter of slack is the cap that was known to
+           work. One extra request, only on the path that would otherwise
+           have refused the whole list. */
+        const o = optimizerOf(needsCap(9));
+        const stops = dayOf(24);
+        const out = await balanceByRoad(
+            stops, { drivers: 3, maxSpreadMiles: 10, minStopsPerRun: 0 }, roadDeps(o),
+        );
+        expect(o.bodies).toHaveLength(2);
+        const capOf = (b) => Number(b.model.vehicles[0].loadLimits.stops.maxLoad);
+        expect(capOf(o.bodies[0])).toBe(8);
+        expect(capOf(o.bodies[1]), 'the second question is the same one with more room').toBeGreaterThan(8);
+        expect(out.rounds.flatMap((r) => r.run.orderIds).sort((a, b) => a - b))
+            .toEqual(stops.map((x) => x.id).sort((a, b) => a - b));
+    });
+
+    it('refuses when even the looser cap leaves a patient out', async () => {
+        /* A split that silently drops somebody would be applied, the runs
+           made, and nobody told. Two attempts, then it says so. */
+        const o = optimizerOf(needsCap(999));
+        await expect(balanceByRoad(
+            dayOf(24), { drivers: 3, maxSpreadMiles: 10, minStopsPerRun: 0 }, roadDeps(o),
+        )).rejects.toThrow(/could not be placed in a round/);
+        expect(o.bodies, 'one retry, not a loop against a paid API').toHaveLength(2);
     });
 });

@@ -223,3 +223,92 @@ describe('a Tuesday at the busiest counter', () => {
         expect(Math.max(...counts(out))).toBeLessThanOrEqual(cap);
     });
 });
+
+/* ───────────── EVENING OUT A SPLIT THE CAP WOULD HAVE LEFT ALONE
+ *
+ * 3 December 2026. The evening-out pass was driven by the cap -- it broke
+ * out the moment the heaviest round was under it -- and the cap is a
+ * quarter above the even share, so on most real totals nothing is ever
+ * over it and the pass did nothing whatsoever. The upper bound on a round
+ * was enforced; there was no lower bound anywhere, so a thin round was
+ * never a reason to move anything.
+ *
+ * Both halves below fail against the old pass, for two different reasons:
+ * the first because no pile was over the cap, the second because the only
+ * group available to move is bigger than the whole gap and the old pass
+ * moved groups entire or not at all.
+ */
+describe('evening out a split the cap would have left alone', () => {
+    it('tops up the thin round rather than stopping at the cap', () => {
+        /* 64 deliveries, three drivers. The proximity pass packs 27/22/15
+           and every one of those is at or under the cap of 27, so the old
+           pass left it exactly so: a driver with twelve more stops than
+           another, and the note blaming geography for it. */
+        const orders = [...lot('78207', 40), ...lot('78228', 15), ...lot('78237', 9)];
+        const out = balanceAcross(orders, { ...SETTINGS, drivers: 3 }, POINTS);
+        const c = counts(out);
+        expect(c, 'these ZIPs are all within three miles of each other').toEqual([22, 21, 21]);
+        expect(Math.max(...c) - Math.min(...c)).toBeLessThanOrEqual(1);
+        expect(allIds(out)).toHaveLength(64);
+        expect(out.notes.join(' ')).not.toMatch(/not evened further/);
+    });
+
+    it('moves part of a group when the whole of it would never fit', () => {
+        /* 32 deliveries, two drivers, and the heavy round is one lump of
+           78207. Moving all of it makes the receiver the new heavy round,
+           so the old pass -- which could only move a whole group -- had
+           nowhere to put it and stopped at 20/12. Every delivery in that
+           lump is collected at the same counter and goes to the same ZIP,
+           so half the gap can travel and nothing gets wider. */
+        const orders = [...lot('78207', 30), ...lot('78228', 2)];
+        const out = balanceAcross(orders, { ...SETTINGS, drivers: 2 }, POINTS);
+        expect(counts(out)).toEqual([16, 16]);
+        expect(allIds(out)).toHaveLength(32);
+        for (const r of out.rounds) expect(r.stretched).toBe(false);
+    });
+
+    it('still will not even out across the county', () => {
+        /* THE LINE THAT DOES NOT MOVE. Twenty on the west side, six in the
+           far north, three drivers. Levelling to 9/9/8 can only be done by
+           sending somebody seventeen miles, so the thin round stays thin
+           and the note says why. Evenness is bought with slack, never with
+           somebody's afternoon. */
+        const orders = [...lot('78207', 20), ...lot('78266', 6)];
+        const out = balanceAcross(orders, { ...SETTINGS, drivers: 3 }, POINTS);
+        expect(counts(out)).toEqual([10, 10, 6]);
+        for (const r of out.rounds) {
+            expect(r.run.zips.includes('78207') && r.run.zips.includes('78266')).toBe(false);
+        }
+        expect(allIds(out)).toHaveLength(26);
+        expect(out.notes.join(' ')).toMatch(/Rounds run from 6 to 10 stops/);
+    });
+
+    it('lets an already-wide round take work it is passing anyway', () => {
+        /* A round the proximity pass had to stretch is over the width limit
+           by definition. Measured against the limit it can never be given
+           anything again, which is how a wide round and a thin one end up
+           side by side helping nobody. It may take work inside the span it
+           already drives -- that is free -- and here that is the move that
+           evens the two. */
+        const orders = [...lot('78207', 14), ...lot('78266', 4)];
+        const out = balanceAcross(orders, { ...SETTINGS, drivers: 2 }, POINTS);
+        expect(counts(out)).toEqual([9, 9]);
+        expect(allIds(out)).toHaveLength(18);
+    });
+
+    it('terminates on a list built to make it wander', () => {
+        /* The pass has a 500-iteration tripwire and must never reach it:
+           the quantity it moves strictly lowers the sum of the squared
+           round sizes, which is a positive integer. A list of many equal
+           lumps is where a naive "shift from biggest to smallest" ping-pongs
+           forever. */
+        const orders = [
+            ...lot('78207', 7), ...lot('78228', 7), ...lot('78237', 7),
+            ...lot('78201', 7), ...lot('78259', 7),
+        ];
+        const out = balanceAcross(orders, { ...SETTINGS, drivers: 4 }, POINTS);
+        const c = counts(out);
+        expect(allIds(out)).toHaveLength(35);
+        expect(Math.max(...c) - Math.min(...c)).toBeLessThanOrEqual(1);
+    });
+});
