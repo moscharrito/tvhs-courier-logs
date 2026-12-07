@@ -179,7 +179,7 @@ export async function buildDraft(
        28,200 rows and thrown away. Several are patient data that has no
        business in an invoicing path at all. */
     const rs = await client.execute({
-        sql: `SELECT o.id, o.service_date, o.service_type, o.status, o.zone, o.zip,
+        sql: `SELECT o.id, o.service_date, o.service_type, o.status, o.zone, o.zip, o.site_id,
                      o.out_of_area_miles, o.pay_miles, o.received_at, o.pickup_at, o.delivered_at,
                      o.external_ref, o.out_of_area_authorised_at, s.name AS site_name
                 FROM orders o JOIN sites s ON s.id = o.site_id
@@ -1698,31 +1698,62 @@ export function renderInvoice(
      *
      * So each row now carries the quantity its own amount is built from,
      * with the unit in the cell because the two rows no longer count the
-     * same thing. For the same reason the Total has no quantity: adding
-     * 3,944 deliveries to 223 items produces nothing anybody can use, and
-     * a figure that sums two units is how this started. The delivery count
-     * is still on the page -- the By service level table below totals it,
-     * and the header states it. */
+     * same thing.
+     *
+     * ───────── AND THE UNDELIVERED ROW CARRIES ITS DELIVERY COUNT TOO.
+     *
+     * 4 December 2026. The Total was left without a quantity on the
+     * reasoning that 3,944 deliveries plus 223 items sums two units and
+     * produces nothing anybody can use. That reasoning is sound and it
+     * sent the next reader down the same hole from the other end. With no
+     * total to check against, the two quantities were added anyway --
+     * 3,944 + 223 = 4,167 -- and 4,167 was then read as the Scheduled
+     * figure in the By service level table below, giving a grand total of
+     * 4,204 against the 4,044 the invoice actually states. The invoice was
+     * right and an afternoon went on proving it.
+     *
+     * A blank cell is not a caution. It is a gap, and a reader with a
+     * calculator fills it. So the undelivered row now states both figures
+     * -- the items its own amount multiplies, and the deliveries those
+     * items came from -- and the Total states the delivery count, which is
+     * the only quantity the two rows have in common. The column adds up on
+     * the page now: 3,944 and 100 make the 4,044 beneath them, and that is
+     * the same 4,044 the By service level table totals immediately below,
+     * so the two tables can be read against each other instead of one
+     * being reconstructed out of the other. */
     const out = view.byOutcome;
     const items = out.undelivered.items.toLocaleString('en-US');
     const unit = out.undelivered.items === 1 ? 'item' : 'items';
-    const deliveries = out.delivered.count.toLocaleString('en-US');
+    const plural = (count: number): string => (count === 1 ? 'delivery' : 'deliveries');
     tableHead('By outcome', 'Billed', 'Amount');
-    row('Delivered', `${deliveries} ${out.delivered.count === 1 ? 'delivery' : 'deliveries'}`,
+    row('Delivered', `${out.delivered.count.toLocaleString('en-US')} ${plural(out.delivered.count)}`,
         money(out.delivered.cents));
+    /* ITEMS FIRST, and the deliveries after them in brackets. The cell is
+       right-aligned, so whatever leads is what sits against the amount:
+       that has to be the figure the amount multiplies. The bracket is
+       doing real work -- it marks the delivery count as something to add
+       into the Total below, not something to multiply by $9.00, which is
+       the mistake the whole of this comment is about. */
     row(
         view.rates ? `Undelivered, at $${view.rates.dryRun.toFixed(2)} per item` : 'Undelivered, per item',
-        `${items} ${unit}`,
+        out.undelivered.count === 0
+            ? `${items} ${unit}`
+            : `${items} ${unit} (${out.undelivered.count.toLocaleString('en-US')} `
+                + `${plural(out.undelivered.count)})`,
         money(out.undelivered.cents),
     );
     rule();
-    row('Total', '', money(view.subtotalCents), true);
+    const outcomeCount = out.delivered.count + out.undelivered.count;
+    row('Total', `${outcomeCount.toLocaleString('en-US')} ${plural(outcomeCount)}`,
+        money(view.subtotalCents), true);
     y -= 8;
 
     for (const t of wrap(
         'An undelivered delivery is one a courier attempted and could not complete. Addendum No. 1 '
         + 'prices it per item instead of the zone delivery charge, not on top of it; the proof of '
-        + 'attempt is held with the delivery record. Attachment 1 splits both by zone.',
+        + 'attempt is held with the delivery record. The Total above counts deliveries, and agrees '
+        + 'with By service level below; the item count in brackets is what the undelivered amount '
+        + 'is priced on, not a figure to add. Attachment 1 splits both by zone.',
         'Helvetica', 7.5, RIGHT - MARGIN,
     )) {
         page.text(t, MARGIN, y, { size: 7.5, grey: 0.4 });

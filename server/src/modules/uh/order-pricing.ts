@@ -35,6 +35,9 @@ export interface PricedOrderRow {
     service_type: string;
     status: string;
     zone: number | null;
+    /** The dispatching pharmacy. Read only for the flat-zone rule below;
+     *  optional so a caller that never selected it prices as before. */
+    site_id?: number | bigint | null;
     /** Destination ZIP, for a zone 4 or 5 rate held against it. Optional so
      *  that callers which never had it keep pricing by zone. */
     zip?: string | null;
@@ -84,17 +87,85 @@ export type OrderPricing =
  * more coarsely than the date would bill part of the month at the wrong
  * rates. That is the kind of error nobody spots until a dispute.
  */
+/* ─────────────────── SITES WHOSE WORK IS NOT A COURIER RUN ───────────────
+ *
+ * BC3's list is not delivered by us. The packages go out by FedEx, and the
+ * patient address on the row is there for identification, not navigation --
+ * confirmed by the business owner on 7 December 2026. Nobody drives to it,
+ * so there is no distance for a zone to measure and nothing the ZIP of the
+ * destination can tell an invoice.
+ *
+ * WHY ZONE 1 AND NOT A NEW RATE. Zone 1 is the lowest band on the schedule,
+ * so this cannot over-bill University Health -- the same tie-break
+ * pricing.ts takes everywhere it is asked an unsettled question. Inventing a
+ * "FedEx handling" line would be inventing a rate that is in no addendum.
+ *
+ * WHY IT IS NOT A BACKFILL OF orders.zone. That column holds what University
+ * Health's published ZIP table says about the destination, which is a fact
+ * about the address and stays true whoever carries the package. Overwriting
+ * it would lose that, would not survive the next import, and -- because
+ * `zone === null` is how an unzoned destination reaches the per-mile branch
+ * -- would quietly change what a re-import prices. The rule belongs where
+ * the question is asked.
+ *
+ * DATED, BECAUSE AN INVOICE FOR OCTOBER MUST STILL PRICE AS OCTOBER DID. An
+ * issued invoice bills from its stored lines and never reprices, but a
+ * draft reopened for an earlier period would, and it should come out as it
+ * did at the time. */
+interface FlatZoneRule {
+    /** sites.code, lower case. */
+    readonly site: string;
+    readonly zone: Zone;
+    /** Inclusive, on service_date. ISO dates compare correctly as strings. */
+    readonly from: string;
+    readonly because: string;
+}
+
+export const FLAT_ZONE_SITES: readonly FlatZoneRule[] = [
+    {
+        site: 'bc3', zone: 1, from: '2026-11-15',
+        because: 'BC3 despatches by FedEx, so the patient address is identification rather than a '
+            + 'destination we drive to. Billed at the lowest band on the schedule.',
+    },
+];
+
+const flatZoneFor = (siteCode: string | null, serviceDate: string): FlatZoneRule | null =>
+    siteCode === null
+        ? null
+        : FLAT_ZONE_SITES.find((r) => r.site === siteCode.toLowerCase() && serviceDate >= r.from) ?? null;
+
 export interface PricingCache {
     /** Service date -> the schedule in effect, including "none". */
     readonly schedules: Map<string, Awaited<ReturnType<typeof scheduleOn>>>;
     /** Order id -> failed items, for callers that counted them in one go. */
     readonly failedItems: Map<number, number>;
+    /** sites.id -> sites.code, loaded once per project. Nine rows. */
+    readonly siteCodes: Map<number, string>;
 }
 
 export const createPricingCache = (): PricingCache => ({
     schedules: new Map(),
     failedItems: new Map(),
+    siteCodes: new Map(),
 });
+
+/** sites.code for an order's dispatching pharmacy, or null. */
+async function siteCodeFor(
+    client: Client, project: PricedProject, order: PricedOrderRow, cache?: PricingCache,
+): Promise<string | null> {
+    const id = order.site_id === null || order.site_id === undefined ? null : Number(order.site_id);
+    if (id === null || !Number.isFinite(id)) return null;
+    if (cache && cache.siteCodes.size > 0) return cache.siteCodes.get(id) ?? null;
+    /* The whole table, not one row: there are nine, and the caller pricing a
+       month would otherwise make one query per order to learn the same map. */
+    const rs = await client.execute({
+        sql: 'SELECT id, code FROM sites WHERE project_id = ?', args: [project.id],
+    });
+    const map = new Map<number, string>();
+    for (const row of rs.rows) map.set(Number(row['id']), String(row['code'] ?? ''));
+    if (cache) for (const [k, v] of map) cache.siteCodes.set(k, v);
+    return map.get(id) ?? null;
+}
 
 export async function priceOrder(
     client: Client, order: PricedOrderRow, project: PricedProject,
@@ -204,7 +275,16 @@ export async function priceOrder(
      */
     let zone = (order.zone === null ? null : Number(order.zone)) as Zone | null;
     let zoneNote: string | null = null;
-    if (settings.zoneBasis === 'distance' && zone !== null) {
+
+    /* FIRST, AND IT WINS OVER THE BASIS. A site billed flat is one we do not
+       drive to, so re-banding it by road miles would be measuring a journey
+       nobody made; and leaving it null would send it to the per-mile branch,
+       which is the same mistake with a bigger number on it. */
+    const flat = flatZoneFor(await siteCodeFor(client, project, order, cache), order.service_date);
+    if (flat !== null) {
+        zone = flat.zone;
+        zoneNote = `Zone ${flat.zone} flat, from ${flat.from}: ${flat.because}`;
+    } else if (settings.zoneBasis === 'distance' && zone !== null) {
         const miles = order.pay_miles === null || order.pay_miles === undefined ? null : Number(order.pay_miles);
         const banded = payZoneForMiles(miles);
         if (banded === null) {

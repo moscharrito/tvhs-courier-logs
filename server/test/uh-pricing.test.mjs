@@ -619,4 +619,105 @@ describe('seeded data and endpoints', () => {
             expect(priced.base).toBe(12.5);
         });
     });
+
+    describe('BC3 bills flat at zone 1, because FedEx carries it', () => {
+        /* The packages on BC3's list go out by FedEx and the patient address
+           is identification, not a destination. Owner's instruction, 7
+           December 2026. Dated from 15 November 2026 so an earlier period
+           reopened as a draft still prices as it did at the time. */
+        let uh;
+        let bc3;
+        let other;
+        beforeAll(async () => {
+            const pr = await srv.core.client.execute("SELECT id FROM projects WHERE code = 'uh'");
+            uh = Number(pr.rows[0].id);
+            const find = async (code) => {
+                const rs = await srv.core.client.execute({
+                    sql: 'SELECT id FROM sites WHERE project_id = ? AND code = ?', args: [uh, code],
+                });
+                return rs.rows.length > 0 ? Number(rs.rows[0].id) : null;
+            };
+            bc3 = await find('bc3');
+            if (bc3 === null) {
+                await srv.core.client.execute({
+                    sql: `INSERT INTO sites (project_id, code, name, address_line, city, state, zip)
+                          VALUES (?, 'bc3', 'Business Center III', '4502 Medical Dr', 'San Antonio', 'TX', '78229')`,
+                    args: [uh],
+                });
+                bc3 = await find('bc3');
+            }
+            other = await find('green');
+            if (other === null) {
+                await srv.core.client.execute({
+                    sql: `INSERT INTO sites (project_id, code, name, address_line, city, state, zip)
+                          VALUES (?, 'green', 'Robert B. Green', '903 W Martin St', 'San Antonio', 'TX', '78207')`,
+                    args: [uh],
+                });
+                other = await find('green');
+            }
+        });
+
+        const project = (settings = {}) => ({ id: uh, settings, timezone: 'America/Chicago' });
+        const at = (date, over = {}) => ({
+            id: 1, service_date: date, service_type: 'scheduled', status: 'delivered',
+            zone: 3, zip: '78109', out_of_area_miles: null, pay_miles: null,
+            received_at: `${date}T15:00:00.000Z`, pickup_at: `${date}T15:10:00.000Z`,
+            delivered_at: `${date}T16:00:00.000Z`, ...over,
+        });
+
+        it('prices a BC3 delivery as zone 1 from 15 November', async () => {
+            const priced = await priceOrder(srv.core.client, at('2026-11-15', { site_id: bc3 }), project());
+
+            expect(priced.available).toBe(true);
+            expect(priced.zone).toBe(1);
+        });
+
+        it('leaves 14 November alone, so a reopened draft prices as it did', async () => {
+            const priced = await priceOrder(srv.core.client, at('2026-11-14', { site_id: bc3 }), project());
+
+            expect(priced.available).toBe(true);
+            expect(priced.zone).toBe(3);
+        });
+
+        it('does not touch any other pharmacy on the same day', async () => {
+            const priced = await priceOrder(srv.core.client, at('2026-11-20', { site_id: other }), project());
+
+            expect(priced.available).toBe(true);
+            expect(priced.zone).toBe(3);
+        });
+
+        it('rescues a BC3 row with no ZIP from per-mile billing', async () => {
+            /* BC3's list has no ZIP column, so these arrive unzoned and would
+               otherwise fall to the out-of-area branch and bill per mile --
+               the same mistake as the ZIP table, with a bigger number. */
+            const priced = await priceOrder(
+                srv.core.client,
+                at('2026-11-20', { site_id: bc3, zone: null, zip: null, out_of_area_miles: 31 }),
+                project(),
+            );
+
+            expect(priced.available).toBe(true);
+            expect(priced.zone).toBe(1);
+            expect(priced.notes.join(' ')).not.toMatch(/per one-way loaded mile/);
+        });
+
+        it('wins over billing by distance, since nobody drove it', async () => {
+            const priced = await priceOrder(
+                srv.core.client,
+                at('2026-11-20', { site_id: bc3, pay_miles: 44 }),
+                project({ pricing: { zoneBasis: 'distance' } }),
+            );
+
+            /* 44 miles would band as zone 3 on the pay table. */
+            expect(priced.zone).toBe(1);
+            expect(priced.notes.join(' ')).not.toMatch(/by distance: /);
+        });
+
+        it('says why on the line, so an invoice reader need not ask', async () => {
+            const priced = await priceOrder(srv.core.client, at('2026-11-20', { site_id: bc3 }), project());
+
+            expect(priced.notes.join(' ')).toMatch(/Zone 1 flat, from 2026-11-15/);
+            expect(priced.notes.join(' ')).toMatch(/FedEx/);
+        });
+    });
 });
