@@ -279,3 +279,12 @@ ooa.ps1
 # items. Read-only, GETs only. Prompts for the admin password and clears
 # it; never holds one.
 dryruns.ps1
+
+# Where the deliveries on an invoice went: the four places the count can be
+# lost -- orders in the period, lines at issue, lines stored now, and what
+# the PDF's own tables add up to -- printed side by side. Read-only, GETs
+# only. Prompts for the admin password and clears it; never holds one.
+# The output names a pharmacy and a period, so it stays out of the repo.
+invoice-check.ps1
+invoice-check.txt
+open-invoice.ps1
