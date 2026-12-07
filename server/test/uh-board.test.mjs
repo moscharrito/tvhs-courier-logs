@@ -334,6 +334,31 @@ describe('the board', () => {
         expect(res.body.pool.flatMap((g) => g.orders).every((o) => o.zone === null)).toBe(true);
     });
 
+    it('leaves out a counter that bills flat, which has no out-of-area rate', async () => {
+        /* BC3 goes by FedEx, so its unzoned rows bill the flat band and
+           there is nothing to chase on them. "Show me what needs
+           authorising" must not return a hundred of them.
+
+           This filter is shared by four queries on this endpoint -- two
+           aggregates and two row reads -- and it names the sites table, so
+           all four have to join it. They did not, and the first run of this
+           change returned a 500 here. */
+        const site = await srv.core.client.execute(
+            "SELECT s.id FROM sites s JOIN projects p ON p.id = s.project_id WHERE p.code = 'uh' AND s.code = 'bc3'",
+        );
+        if (site.rows.length === 0) return; // no BC3 on this seed, nothing to assert
+
+        const flat = await makeOrder({ siteId: Number(site.rows[0].id), zip: '78006' });
+        const real = await makeOrder({ zip: '78006' });
+
+        const res = await board('?zone=out_of_area');
+        expect(res.status).toBe(200);
+        const ids = res.body.pool.flatMap((g) => g.orders.map((o) => Number(o.id)));
+
+        expect(ids).toContain(Number(real.id));
+        expect(ids).not.toContain(Number(flat.id));
+    });
+
     it('shows another day when asked', async () => {
         const res = await board('?serviceDate=2001-01-01');
         expect(res.body.serviceDate).toBe('2001-01-01');

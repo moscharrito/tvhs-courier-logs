@@ -27,7 +27,7 @@ import {
 } from './pod-photos';
 import { leadScope, leadMaySee } from './lead-scope';
 import type { FileStorage } from '../../core/files/storage';
-import { priceOrder } from './order-pricing';
+import { priceOrder, flatZoneFor, FLAT_ZONE_SITES } from './order-pricing';
 import { sendPdf } from './client-portal';
 import { presentHandling, signingInstruction, handlingFlags } from './handling';
 import { SIGNATURE_RULES, SERVICE_TYPES } from '../../db/schema/uh';
@@ -230,6 +230,17 @@ interface OrderRow {
     city: string; state: string; zip: string; delivery_notes: string;
     lat: number | null; lng: number | null; geocode_status: string;
     zone: number | null; out_of_area_miles: number | null; signature_required: number;
+    /** THE PHARMACY'S CODE, joined in rather than looked up, and REQUIRED
+     *  rather than optional on purpose.
+     *
+     *  present() needs it to answer what a delivery actually bills at, and
+     *  present() is fed from five different queries. An optional field would
+     *  have let the three that do not join `sites` -- findOrder's bare
+     *  SELECT, the create response, the update response -- compute "no flat
+     *  rule applies" in silence and send the ZIP's band as the billing band.
+     *  That is the exact bug this is fixing, so the compiler is made to
+     *  enumerate the call sites instead of trusting anybody to remember. */
+    site_code: string | null;
     /** THE COURIER'S BAND, which is not `zone` above. `zone` is University
      *  Health's bid-table band for the destination ZIP and is what they are
      *  invoiced on; this is the offer letter's distance from the pickup
@@ -306,6 +317,34 @@ const present = (o: OrderRow) => ({
     zip: o.zip,
     deliveryNotes: o.delivery_notes,
     zone: o.zone === null ? null : Number(o.zone),
+    /* ── WHAT IT BILLS AT, WHICH IS NOT ALWAYS THE ZIP'S BAND ─────────
+     *
+     * `zone` above is the destination ZIP's band off the bid table, and it
+     * stays exactly that: the pay row is measured against it, geocoding
+     * fills it, and rewriting the column would destroy the record of what
+     * the address actually mapped to.
+     *
+     * But a pharmacy can bill flat regardless of it -- BC3 despatches by
+     * FedEx, so its patient addresses are identification and not a
+     * destination -- and until now nothing told a screen that. The order
+     * page drew `zone` under the heading "Zone (billing)" while the charges
+     * table under it, priced by the same function the invoice uses, said
+     * Zone 1. Two answers, one page, and the hospital only ever sees one of
+     * them.
+     *
+     * So the server answers it once, here, from the rule in
+     * order-pricing.ts. `zipZone` is kept alongside so the screen can show
+     * the band it would otherwise have billed rather than quietly swapping
+     * one number for another. */
+    billingZone: ((): {
+        zone: number | null; flat: boolean; zipZone: number | null; because: string;
+    } => {
+        const zipZone = o.zone === null || o.zone === undefined ? null : Number(o.zone);
+        const flat = flatZoneFor(o.site_code ?? null, o.service_date);
+        return flat === null
+            ? { zone: zipZone, flat: false, zipZone, because: '' }
+            : { zone: flat.zone, flat: true, zipZone, because: flat.because };
+    })(),
     /* SENT BESIDE `zone` AND NEVER INSTEAD OF IT. A screen showing one
        unlabelled "Zone 1" is how a fourteen-mile stop was paid the bottom
        rate for a week, and the order page is where somebody goes to argue
@@ -335,7 +374,11 @@ const present = (o: OrderRow) => ({
        null, and it may not be driven or billed until University Health have
        said yes. Reported on every order so a board can show the ones waiting
        rather than a dispatcher finding out from an invoice. */
-    outOfArea: o.zone !== null ? null : {
+    /* NULL ONCE A FLAT RULE COVERS IT. A delivery billing zone 1 with no
+       mileage is not outside a priced zone, whatever its ZIP mapped to, and
+       a board showing it as one is a board sending somebody to chase an
+       authorisation that cannot change a figure. */
+    outOfArea: o.zone !== null || flatZoneFor(o.site_code ?? null, o.service_date) !== null ? null : {
         authorised: o.out_of_area_authorised_at !== null,
         authorisedBy: String(o.out_of_area_authorised_by ?? ''),
         authorisedAt: o.out_of_area_authorised_at,
@@ -415,7 +458,13 @@ export function createOrdersRouter(
     const isCourier = (req: Request) => roleOf(req) === 'courier';
 
     async function findOrder(projectId: number, id: number): Promise<OrderRow | null> {
-        const rs = await client.execute({ sql: 'SELECT * FROM orders WHERE project_id = ? AND id = ?', args: [projectId, id] });
+        /* o.* AND THE PHARMACY'S CODE. A bare SELECT * was enough while
+           present() only echoed columns; it answers what a delivery bills
+           at now, and that needs to know which counter it came from. */
+        const rs = await client.execute({
+            sql: `SELECT o.*, s.code AS site_code FROM ${ORDERS_FROM} WHERE o.project_id = ? AND o.id = ?`,
+            args: [projectId, id],
+        });
         const r = rs.rows[0];
         return r ? (Object.fromEntries(Object.entries(r)) as unknown as OrderRow) : null;
     }
@@ -629,7 +678,20 @@ export function createOrdersRouter(
                 body.readyAt ?? null,
             ],
         });
-        const created = Object.fromEntries(Object.entries(orderRs.rows[0]!)) as unknown as OrderRow;
+        /* THE PHARMACY'S CODE CARRIED IN BY HAND, because this row came from
+           an INSERT ... RETURNING on `orders` alone and there is no join to
+           take it from. `site` is right here in scope.
+
+           Spelled out because the cast below would have swallowed its
+           absence: `as unknown as OrderRow` silences the compiler, so a
+           manual BC3 order would have answered this 201 with the ZIP's band
+           under the heading "Zone (billing)" while every other screen said
+           Zone 1. The required field on OrderRow catches the queries; only
+           reading the code catches a cast. */
+        const created = {
+            ...Object.fromEntries(Object.entries(orderRs.rows[0]!)),
+            site_code: String(site['code']),
+        } as unknown as OrderRow;
 
         await client.execute({
             sql: `INSERT INTO packages (project_id, order_id, description, quantity, signature_required)
@@ -976,7 +1038,27 @@ export function createOrdersRouter(
             args.push(`%${wanted}%`);
             applied.push('recipientName');
         }
-        if (q['zone'] === 'out_of_area') { where.push('o.zone IS NULL'); applied.push('zone'); }
+        if (q['zone'] === 'out_of_area') {
+            /* ── BUILT FROM THE RULE, NOT FROM A SITE CODE TYPED IN SQL ───
+             *
+             * "Out of area" means a destination outside every priced zone,
+             * and that is still `o.zone IS NULL`. What changed is that a
+             * pharmacy billing flat has no out-of-area rate to begin with,
+             * so its unzoned rows are not answers to this question and a
+             * dispatcher asking "what needs chasing" should not be handed
+             * a hundred FedEx despatches.
+             *
+             * The predicate is generated from FLAT_ZONE_SITES so the rule
+             * stays in the one array. Spelling `bc3` into this query would
+             * be the second copy, and the second copy is the one that gets
+             * forgotten when a third pharmacy is added. */
+            where.push('o.zone IS NULL');
+            for (const rule of FLAT_ZONE_SITES) {
+                where.push(`NOT (o.service_date >= ? AND LOWER(COALESCE(s.code, '')) = ?)`);
+                args.push(rule.from, rule.site);
+            }
+            applied.push('zone');
+        }
         else if (q['zone']) { where.push('o.zone = ?'); args.push(Number(q['zone'])); applied.push('zone'); }
 
         /* Open and past due. Delivered, failed and cancelled orders are
@@ -1130,7 +1212,7 @@ export function createOrdersRouter(
     router.get('/export.xlsx', readers, wrap(async (req, res) => {
         const { where, args, applied } = await filterFor(req);
         const rs = await client.execute({
-            sql: `SELECT o.*, s.name AS site_name FROM ${ORDERS_FROM}
+            sql: `SELECT o.*, s.name AS site_name, s.code AS site_code FROM ${ORDERS_FROM}
                   WHERE ${where.join(' AND ')}
                   ORDER BY o.service_date DESC, o.id
                   LIMIT ${EXPORT_MAX_ROWS + 1}`,
@@ -1148,9 +1230,19 @@ export function createOrdersRouter(
             address: [o.address_line, o.address_line2].filter(Boolean).join(', '),
             city: o.city,
             zip: o.zip,
-            /* The words rather than a blank: an empty cell for an
+            /* THE BAND IT BILLS AT, which is the column somebody reconciles
+               an invoice against. A pharmacy billing flat reads as that flat
+               band here for the same reason it does on the order page: a
+               spreadsheet saying "out of area" beside an invoice line saying
+               Zone 1 is a spreadsheet that starts an argument.
+
+               The words rather than a blank: an empty cell for an
                out-of-area delivery reads as missing data. */
-            zone: o.zone === null ? 'out of area' : Number(o.zone),
+            zone: ((): string | number => {
+                const flat = flatZoneFor(o.site_code ?? null, o.service_date);
+                if (flat !== null) return flat.zone;
+                return o.zone === null ? 'out of area' : Number(o.zone);
+            })(),
             /* ── WHAT THE PACKAGE IS, IN THE FILE AND NOT ONLY IN THE
                FILTER. Added 2 December 2026 with the handling filter: a
                spreadsheet of fridge items that does not say which rows are
@@ -1260,7 +1352,7 @@ export function createOrdersRouter(
             /* The sites join is for the search box, which looks at the
                pharmacy name. LEFT, so an order whose site row went missing
                still appears rather than vanishing from a list. */
-            sql: `SELECT o.* FROM ${ORDERS_FROM}
+            sql: `SELECT o.*, s.code AS site_code FROM ${ORDERS_FROM}
                   WHERE ${page.join(' AND ')}
                   ORDER BY ${DUE_KEY}, o.id LIMIT ${limit + 1}`,
             args: pageArgs,
@@ -1423,6 +1515,32 @@ export function createOrdersRouter(
             res.status(409).json({
                 error: 'That delivery is inside a priced zone, so it needs no out-of-area authorisation.',
                 code: 'outOfArea.notApplicable',
+            });
+            return;
+        }
+
+        /* ── A PHARMACY THAT BILLS FLAT HAS NO OUT-OF-AREA RATE ───────────
+         *
+         * Clause 9 exists so a long drive is agreed before it is driven and
+         * before it is billed at the per-mile rate. Neither half applies to
+         * a counter that despatches by FedEx: nobody drives it, and the
+         * line bills the flat band however far out the patient's address
+         * lands. An authorisation recorded here would be a reference
+         * obtained from a hospital against a charge that does not exist.
+         *
+         * Refused with the rule named rather than accepted and ignored. A
+         * 200 on this would leave somebody believing they had cleared the
+         * order for billing, and the next person would find an unused
+         * approval on the row and have to work out which of the two was
+         * wrong. Any authorisation already recorded is LEFT ALONE: it was
+         * really given, the audit rows say so, and it simply stops bearing
+         * on the figure. */
+        const flat = flatZoneFor(order.site_code ?? null, order.service_date);
+        if (flat !== null) {
+            res.status(409).json({
+                error: `That pharmacy bills every delivery at zone ${flat.zone} from ${flat.from}, `
+                    + 'so there is no out-of-area rate to authorise. ' + flat.because,
+                code: 'outOfArea.flatZone',
             });
             return;
         }

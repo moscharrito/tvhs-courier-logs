@@ -17,7 +17,7 @@ import { Loading } from '../../app/Loading';
 import { Pager, usePaged } from '../../app/Pager';
 import { Thread } from '../../app/Thread';
 import { Section } from '../../app/Section';
-import { slaLabel, type OrderRow, type Sla } from './Orders';
+import { slaLabel, billedZone, type OrderRow, type Sla } from './Orders';
 import { CardAnchor, Chip, Context, Panel, Screen, ScreenHeader, Sheet } from '../../app/Glass';
 import { displayName, handleUnder } from '../../lib/people';
 import { CourierPhone } from '../../lib/CourierPhone';
@@ -276,6 +276,10 @@ export function OrderDetail() {
 
     const sla = slaLabel(order.sla);
     const p = order.pricing;
+    /* What this delivery bills at, and whether a flat rule decided it. Read
+       once here so the billing row, the pay row's fallback note and the chip
+       cannot drift apart on the same screen. */
+    const billed = billedZone(order);
 
     /* ONE SCREEN, TWO SHAPES, and this one is the lookup rather than the
        work. A courier opens it from Details on their own stop to settle a
@@ -453,11 +457,40 @@ export function OrderDetail() {
                             carries the miles, because a band nobody can check
                             against their offer letter is how this went unseen
                             since go-live. */}
+                        {/* ── THE BAND IT BILLS AT, FROM THE SERVER ────────────
+                            This row is headed "billing", and it used to print
+                            `zone` -- the destination ZIP's band straight off
+                            the column. For a counter that bills flat that is
+                            not what the hospital is charged, so the row said
+                            Zone 3 while the charges table immediately below
+                            it, priced by the function that writes the
+                            invoice, said Zone 1. Two answers on one page, and
+                            this is the page somebody opens to argue with a
+                            hospital about exactly this figure.
+
+                            It now shows what the delivery bills at and, when
+                            a flat rule decided that, says so and why -- with
+                            the ZIP's own band still named, because hiding the
+                            number somebody expected is how you get asked
+                            whether the system is wrong. */}
                         <tr>
                             <th>Zone (billing)</th>
                             <td>
-                                {order.zone === null ? <span className="izy-pill warn">out of area, needs a distance</span> : `Zone ${order.zone}`}
-                                <div className="izy-muted izy-field-note">University Health's band for this ZIP. Not what the courier is paid on.</div>
+                                {billed.flat
+                                    ? <>
+                                        {`Zone ${billed.zone}`}
+                                        {' '}<span className="izy-pill muted">flat</span>
+                                        <div className="izy-muted izy-field-note">
+                                            {billed.because}
+                                            {billed.zipZone !== null
+                                                ? ` This ZIP's own band is zone ${billed.zipZone}, which is not what it bills.`
+                                                : ' This ZIP has no band of its own, and none is needed.'}
+                                        </div>
+                                      </>
+                                    : <>
+                                        {billed.zone === null ? <span className="izy-pill warn">out of area, needs a distance</span> : `Zone ${billed.zone}`}
+                                        <div className="izy-muted izy-field-note">University Health's band for this ZIP. Not what the courier is paid on.</div>
+                                      </>}
                             </td>
                         </tr>
                         <tr>
@@ -469,9 +502,9 @@ export function OrderDetail() {
                                     ? <>
                                         <span className="izy-pill warn">not measured</span>
                                         <div className="izy-muted izy-field-note">
-                                            {order.zone === null
+                                            {billed.zone === null
                                                 ? 'Outside every zone, so there is no distance to band.'
-                                                : `Paying the billing band (Zone ${order.zone}) until the distance from the pharmacy is measured.`}
+                                                : `Paying the billing band (Zone ${billed.zone}) until the distance from the pharmacy is measured.`}
                                         </div>
                                       </>
                                     : <>
@@ -659,7 +692,13 @@ export function OrderDetail() {
                                     tone={sla.tone === 'off' ? 'bad' : sla.tone === 'ok' ? 'good' : sla.tone === 'warn' ? 'warn' : 'neutral'}
                                 />
                             )}
-                            {order.zone === null && <Chip label="out of area" tone="warn" />}
+                            {/* The chip is a claim about the bill, so it
+                                follows the bill. A flat-band delivery is not
+                                outside a priced zone however its ZIP mapped,
+                                and a warning chip on one sends somebody to
+                                chase an authorisation that cannot move a
+                                figure. */}
+                            {billedZone(order).zone === null && <Chip label="out of area" tone="warn" />}
                             {order.externalRef && <Chip label={order.externalRef} />}
                         </div>
                     </Panel>

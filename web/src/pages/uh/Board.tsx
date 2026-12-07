@@ -44,6 +44,12 @@ interface BoardOrder {
     id: number; siteId: number; externalRef: string; serviceType: string;
     recipientName: string; address: string; city: string; zip: string;
     zone: number | null; status: string; dueAt: string | null;
+    /** WHAT IT BILLS AT, which the destination ZIP does not always decide.
+     *  Sent by the server (order-pricing.ts: FLAT_ZONE_SITES) rather than
+     *  worked out here: a card that reasoned about the rule itself would be
+     *  a third copy of it, after the invoice and the order page. Optional
+     *  for an older server, which `zone` alone then answers for. */
+    billingZone?: { zone: number | null; flat: boolean };
     assignedTo: string | null; signatureRequired: boolean; sla: Sla;
     /** Fridge, Controlled, ID, Patient only -- built server-side by
      *  modules/uh/handling.ts so a card cannot phrase a handling rule
@@ -1219,9 +1225,15 @@ function OrderCard({ order, sequence, current, action, draggable, onDragStart, o
                     board offered a zone filter while the cards a dispatcher
                     drags between vans never said which zone they were in,
                     which is the one thing you are splitting the work by. */}
-                {order.zone === null
-                    ? <> <span className="izy-pill warn">out of area</span></>
-                    : <> <span className="izy-pill muted">zone {order.zone}</span></>}
+                {(() => {
+                    /* THE BAND IT BILLS AT, not the ZIP's. A FedEx counter's
+                       cards all read "out of area" while every one of them
+                       billed zone 1, which is a warning tone on a hundred
+                       cards a dispatcher can do nothing about. */
+                    const bz = order.billingZone ?? { zone: order.zone, flat: false };
+                    if (bz.zone === null) return <> <span className="izy-pill warn">out of area</span></>;
+                    return <> <span className="izy-pill muted">zone {bz.zone}{bz.flat ? ' flat' : ''}</span></>;
+                })()}
                 {label.text && <> <span className={`izy-pill ${label.tone === 'muted' ? 'muted' : label.tone}`}>{label.text}</span></>}
                 {/* WHAT THE PACKAGE IS, for the same reason the zone is
                     here: the board offers a Handling filter since

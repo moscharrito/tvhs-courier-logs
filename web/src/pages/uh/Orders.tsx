@@ -38,9 +38,27 @@ export interface OrderRow {
     address: string;
     city: string;
     zip: string;
-    /** UNIVERSITY HEALTH'S BAND for the destination ZIP, which is what they
-     *  are invoiced on. Not what the courier is paid on: see payZone. */
+    /** THE DESTINATION ZIP'S BAND off the bid table. What they are invoiced
+     *  on most of the time, which is why it is no longer read as the billing
+     *  band on its own: see billingZone. Not what the courier is paid on
+     *  either -- see payZone. */
     zone: number | null;
+    /** WHAT IT ACTUALLY BILLS AT, decided by the server.
+     *
+     *  A pharmacy can bill flat whatever the destination ZIP says -- BC3
+     *  despatches by FedEx, so its addresses identify a patient rather than
+     *  name somewhere we drive -- and `zone` above cannot express that. The
+     *  rule lives on the server (order-pricing.ts: FLAT_ZONE_SITES) and the
+     *  answer is sent; no screen re-derives it, because a rule in two places
+     *  is two rules.
+     *
+     *  Optional for an older server, and billedZone() below falls back to
+     *  `zone` when it is missing. `zipZone` is carried so a screen can show
+     *  the band it would otherwise have billed rather than silently swapping
+     *  one number for another. */
+    billingZone?: {
+        zone: number | null; flat: boolean; zipZone: number | null; because: string;
+    };
     /** THE COURIER'S BAND -- the offer letter's distance from the pickup
      *  pharmacy, in miles, banded 0-10 / 11-25 / 26-50 / 51+.
      *
@@ -108,6 +126,18 @@ const STATUS_LABEL: Record<string, string> = {
 };
 
 /** Time left, or how late it is. The thing a dispatcher reads first. */
+/** The band a delivery bills at, and whether a flat rule decided it.
+ *
+ *  Every screen that used to read `zone` and call it the billing band comes
+ *  through here instead, so the order page, the board, this list and the
+ *  invoice cannot disagree. Falls back to `zone` for a server that predates
+ *  the field -- which is the same answer that server would have given. */
+export function billedZone(o: Pick<OrderRow, 'zone'> & Partial<Pick<OrderRow, 'billingZone'>>): {
+    zone: number | null; flat: boolean; zipZone: number | null; because: string;
+} {
+    return o.billingZone ?? { zone: o.zone, flat: false, zipZone: o.zone, because: '' };
+}
+
 export function slaLabel(sla: Sla): { text: string; tone: 'ok' | 'warn' | 'off' | 'muted' } {
     switch (sla.state) {
         case 'overdue': return { text: `${Math.abs(sla.minutesToDue ?? 0)} min late`, tone: 'off' };
@@ -713,15 +743,29 @@ export function Orders() {
                                             decimal, and the words alone when nobody has
                                             supplied a distance, which is the state that
                                             stops the line being billed at all. */}
-                                        <td>{o.zone === null
-                                            ? (
-                                                <span className="izy-pill warn">
-                                                    {outOfZone
-                                                        ? `Out of zone${typeof o.outOfAreaMiles === 'number' ? ` · ${o.outOfAreaMiles.toFixed(1)} mi` : ''}`
-                                                        : 'out of area'}
-                                                </span>
-                                            )
-                                            : o.zone}</td>
+                                        <td>{(() => {
+                                            /* A FLAT BAND IS A BAND, NOT A
+                                               MISSING ONE. A FedEx counter's
+                                               unzoned rows filled this column
+                                               with "out of area" while the
+                                               invoice billed them zone 1, so
+                                               the one column somebody
+                                               reconciles a bill against was
+                                               the column disagreeing with it. */
+                                            const bz = billedZone(o);
+                                            if (bz.flat) {
+                                                return <>{bz.zone}{' '}<span className="izy-pill muted" title={bz.because}>flat</span></>;
+                                            }
+                                            return bz.zone === null
+                                                ? (
+                                                    <span className="izy-pill warn">
+                                                        {outOfZone
+                                                            ? `Out of zone${typeof o.outOfAreaMiles === 'number' ? ` · ${o.outOfAreaMiles.toFixed(1)} mi` : ''}`
+                                                            : 'out of area'}
+                                                    </span>
+                                                )
+                                                : bz.zone;
+                                        })()}</td>
                                         {/* THE LEVEL, AND WHAT THE PACKAGE IS UNDER IT.
                                             The flags were on the order page and the
                                             courier's stop screen and nowhere on this

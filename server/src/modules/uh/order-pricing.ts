@@ -112,7 +112,7 @@ export type OrderPricing =
  * issued invoice bills from its stored lines and never reprices, but a
  * draft reopened for an earlier period would, and it should come out as it
  * did at the time. */
-interface FlatZoneRule {
+export interface FlatZoneRule {
     /** sites.code, lower case. */
     readonly site: string;
     readonly zone: Zone;
@@ -129,7 +129,18 @@ export const FLAT_ZONE_SITES: readonly FlatZoneRule[] = [
     },
 ];
 
-const flatZoneFor = (siteCode: string | null, serviceDate: string): FlatZoneRule | null =>
+/* EXPORTED, because a rule that lives in two places is two rules.
+ *
+ * The invoice was not the only screen claiming to know what a delivery
+ * bills at. orders.ts sends `zone` -- the ZIP's band, straight off the
+ * column -- and the order page draws it under the heading "Zone (billing)".
+ * So a BC3 delivery read Zone 3 in one table and "Zone 1 delivery" in the
+ * charges table underneath it, off this same function, and a dispatcher
+ * arguing with a hospital had two answers on one page.
+ *
+ * The fix is not for the screen to learn the rule. It is for the screen to
+ * be told the answer, from here. */
+export const flatZoneFor = (siteCode: string | null, serviceDate: string): FlatZoneRule | null =>
     siteCode === null
         ? null
         : FLAT_ZONE_SITES.find((r) => r.site === siteCode.toLowerCase() && serviceDate >= r.from) ?? null;

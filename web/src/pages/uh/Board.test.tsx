@@ -242,6 +242,46 @@ describe('Board', () => {
         expect(within(pool).getByText('out of area')).toBeInTheDocument();
     });
 
+    it('shows the band a flat-billing counter actually bills', async () => {
+        /* A FedEx counter's cards every one read "out of area" -- a warning
+           tone on a hundred stops a dispatcher can do nothing about -- while
+           every one of them billed zone 1. The server decides this now
+           (order-pricing.ts: FLAT_ZONE_SITES); the card shows the answer. */
+        renderBoard(routes({
+            'GET /api/projects/uh/uh/board*': boardData({
+                pool: [{
+                    site: { id: 9, code: 'bc3', name: 'Business Center III' },
+                    orders: [order({
+                        id: 11, zone: null,
+                        billingZone: { zone: 1, flat: true },
+                    })],
+                    overdue: 0,
+                }],
+            }),
+        }));
+        await screen.findByRole('heading', { name: 'Dispatch board' });
+        const pool = screen.getByRole('region', { name: 'Unassigned pool' });
+
+        expect(within(pool).getByText('zone 1 flat')).toBeInTheDocument();
+        expect(within(pool).queryByText('out of area')).toBeNull();
+    });
+
+    it('still warns on a stop that really is outside every zone', async () => {
+        renderBoard(routes({
+            'GET /api/projects/uh/uh/board*': boardData({
+                pool: [{
+                    site: { id: 7, code: 'discharge', name: 'Discharge Pharmacy' },
+                    orders: [order({ id: 12, zone: null, billingZone: { zone: null, flat: false } })],
+                    overdue: 0,
+                }],
+            }),
+        }));
+        await screen.findByRole('heading', { name: 'Dispatch board' });
+        const pool = screen.getByRole('region', { name: 'Unassigned pool' });
+
+        expect(within(pool).getByText('out of area')).toBeInTheDocument();
+    });
+
     /* ─────────────────────────────────────────────────────────────────────
      * A LIST OF DRIVERS, NOT A WALL OF CARDS (4 November 2026).
      *

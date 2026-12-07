@@ -506,3 +506,147 @@ describe('the miles, with nobody having run anything', () => {
         }
     });
 });
+
+/* ─────────────────────────────────────────────────────────────────────────
+ * A PHARMACY THAT BILLS FLAT HAS NOTHING OUT OF AREA TO AUTHORISE.
+ *
+ * Clause 9 exists to get a long drive agreed before somebody drives it and
+ * before it is billed per mile. BC3 despatches by FedEx: nobody drives it,
+ * and from 15 November 2026 every one of its lines bills the flat band
+ * however far out the patient's address sits.
+ *
+ * The rule went in on the invoice first, and that left the app disagreeing
+ * with the bill -- the order page drew the ZIP's band under the heading
+ * "Zone (billing)" while the charges table beneath it, priced by the
+ * function that writes the invoice, said Zone 1. These are the tests that
+ * the whole system now gives one answer.
+ */
+describe('a counter that bills flat, across the app', () => {
+    let uh;
+    let bc3;
+    let flatSeq = 0;
+
+    beforeAll(async () => {
+        const pr = await srv.core.client.execute("SELECT id FROM projects WHERE code = 'uh'");
+        uh = Number(pr.rows[0].id);
+        const find = async () => {
+            const rs = await srv.core.client.execute({
+                sql: "SELECT id FROM sites WHERE project_id = ? AND code = 'bc3'", args: [uh],
+            });
+            return rs.rows.length > 0 ? Number(rs.rows[0].id) : null;
+        };
+        bc3 = await find();
+        if (bc3 === null) {
+            await srv.core.client.execute({
+                sql: `INSERT INTO sites (project_id, code, name, address_line, city, state, zip)
+                      VALUES (?, 'bc3', 'Business Center III', '4502 Medical Dr', 'San Antonio', 'TX', '78229')`,
+                args: [uh],
+            });
+            bc3 = await find();
+        }
+    });
+
+    /** A BC3 order. 78109 carries a band; 78006 is outside every zone. */
+    async function bc3Order(over = {}) {
+        flatSeq += 1;
+        const res = await admin.post(ORDERS).send({
+            siteId: bc3, serviceType: 'adhoc', recipientName: `Flat ${flatSeq}`,
+            addressLine: `${flatSeq} Rehearsal Way`, zip: '78109',
+            description: 'Oral solids', quantity: 1, externalRef: `FLAT-${flatSeq}`, ...over,
+        });
+        expect(res.status, JSON.stringify(res.body)).toBe(201);
+        return res.body;
+    }
+
+    it('bills the flat band, whatever the destination ZIP maps to', async () => {
+        const made = await bc3Order();
+        const got = await admin.get(`${ORDERS}/${made.id}`);
+
+        expect(got.status).toBe(200);
+        expect(got.body.billingZone.zone).toBe(1);
+        expect(got.body.billingZone.flat).toBe(true);
+    });
+
+    it('names the ZIP band it is NOT billing, rather than hiding it', async () => {
+        /* Swapping one number for another with no explanation is how
+           somebody concludes the system is wrong. */
+        const made = await bc3Order();
+        const got = await admin.get(`${ORDERS}/${made.id}`);
+
+        expect(got.body.billingZone.zipZone).toBe(got.body.zone);
+        expect(got.body.billingZone.because).toMatch(/FedEx/);
+    });
+
+    it('leaves the ZIP column itself untouched', async () => {
+        /* `zone` is what the address mapped to and stays the record of it:
+           the pay band is measured against it and geocoding fills it. */
+        const made = await bc3Order();
+        const got = await admin.get(`${ORDERS}/${made.id}`);
+
+        expect(got.body.zone).not.toBeNull();
+        expect(got.body.zone).not.toBe(got.body.billingZone.zone);
+    });
+
+    it('stops reporting an unzoned one as waiting on an authorisation', async () => {
+        const made = await bc3Order({ zip: '78006' });
+        const got = await admin.get(`${ORDERS}/${made.id}`);
+
+        expect(got.body.zone).toBeNull();
+        expect(got.body.billingZone.zone).toBe(1);
+        expect(got.body.outOfArea).toBeNull();
+    });
+
+    it('refuses to record an authorisation, and names the rule in the refusal', async () => {
+        /* A 200 here would leave somebody believing they had cleared the
+           order for billing, against a charge that does not exist. */
+        const made = await bc3Order({ zip: '78006' });
+        const res = await admin.post(`${ORDERS}/${made.id}/out-of-area`)
+            .send({ reference: 'EMAIL-1', authorisedBy: 'Someone at UH' });
+
+        expect(res.status).toBe(409);
+        expect(res.body.code).toBe('outOfArea.flatZone');
+        expect(res.body.error).toMatch(/zone 1 from 2026-11-15/);
+    });
+
+    it('keeps its unzoned deliveries out of the out-of-area filter', async () => {
+        /* "Show me what needs chasing" must not hand a dispatcher a hundred
+           FedEx despatches they can do nothing about. */
+        const flat = await bc3Order({ zip: '78006' });
+        const real = await order('78006');
+
+        const res = await admin.get(`${ORDERS}?zone=out_of_area&limit=1000`);
+        expect(res.status).toBe(200);
+        const ids = res.body.orders.map((o) => Number(o.id));
+
+        expect(ids).toContain(Number(real.id));
+        expect(ids).not.toContain(Number(flat.id));
+    });
+
+    it('prices a delivery from before the rule started exactly as it did then', async () => {
+        /* Dated, so a November draft reopened in March still comes out as
+           it did at the time. */
+        const made = await bc3Order({ serviceDate: '2026-11-14' });
+        const got = await admin.get(`${ORDERS}/${made.id}`);
+
+        expect(got.body.billingZone.flat).toBe(false);
+        expect(got.body.billingZone.zone).toBe(got.body.zone);
+    });
+
+    it('leaves another pharmacy on the same day alone', async () => {
+        const made = await order('78109');
+        const got = await admin.get(`${ORDERS}/${made.id}`);
+
+        expect(got.body.billingZone.flat).toBe(false);
+        expect(got.body.billingZone.zone).toBe(got.body.zone);
+    });
+
+    it('answers the same on the 201 from creating one by hand', async () => {
+        /* The create response is built from an INSERT ... RETURNING on
+           `orders` with no join to take the pharmacy's code from, and the
+           cast to OrderRow would have swallowed its absence. */
+        const made = await bc3Order();
+
+        expect(made.billingZone.zone).toBe(1);
+        expect(made.billingZone.flat).toBe(true);
+    });
+});

@@ -362,6 +362,22 @@ describe('Orders', () => {
         renderOrders({ ...baseRoutes, 'GET /api/projects/uh/uh/orders': page([row({ zone: null })]) });
         expect(await screen.findByText('out of area')).toBeInTheDocument();
     });
+
+    it('shows a flat-billing counter at the band it bills, not its ZIP band', async () => {
+        /* This is the column somebody reconciles an invoice against, so
+           "out of area" here beside an invoice line reading Zone 1 is the
+           column disagreeing with the bill it is being checked against. */
+        renderOrders({
+            ...baseRoutes,
+            'GET /api/projects/uh/uh/orders': page([row({
+                zone: null,
+                billingZone: { zone: 1, flat: true, zipZone: null, because: 'Carried by FedEx.' },
+            })]),
+        });
+
+        expect(await screen.findByText('flat')).toBeInTheDocument();
+        expect(screen.queryByText('out of area')).toBeNull();
+    });
 });
 
 const detail = {

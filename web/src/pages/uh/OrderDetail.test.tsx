@@ -483,3 +483,89 @@ describe('dispatch sending a finished stop back out with another driver', () => 
         expect(screen.queryByRole('button', { name: /Return to the pool/ })).toBeNull();
     });
 });
+
+/* ─────────────────────────────────────────────────────────────────────────
+ * THE ROW HEADED "BILLING" HAS TO AGREE WITH THE BILL.
+ *
+ * A pharmacy can bill flat whatever the destination ZIP says: BC3 goes out
+ * by FedEx, so its addresses identify a patient rather than name somewhere
+ * a courier drives. The rule landed on the invoice first, and for a while
+ * this page printed the ZIP's band under the heading "Zone (billing)" while
+ * the charges table immediately below it -- priced by the function that
+ * writes the invoice -- said Zone 1. This is the page somebody opens to
+ * argue with a hospital about that exact figure.
+ *
+ * The server now answers it, so these tests are about the screen showing
+ * the answer rather than working the rule out for itself.
+ */
+describe('a delivery that bills a flat band', () => {
+    const flat = {
+        zone: 3,
+        billingZone: {
+            zone: 1, flat: true, zipZone: 3,
+            because: 'BC3 despatches by FedEx, so the patient address is identification.',
+        },
+    };
+
+    it('shows the band it bills, not the band of its ZIP', async () => {
+        renderAs(asLead, flat);
+        await screen.findByRole('heading', { name: 'Order #4182' });
+
+        expect(screen.getByText('Zone 1')).toBeInTheDocument();
+        expect(screen.getByText('flat')).toBeInTheDocument();
+    });
+
+    it('says why, and names the ZIP band it is not billing', async () => {
+        /* Swapping one number for another in silence is how somebody
+           concludes the screen is broken and rings about it. */
+        renderAs(asLead, flat);
+        await screen.findByRole('heading', { name: 'Order #4182' });
+
+        expect(screen.getByText(/despatches by FedEx/)).toBeInTheDocument();
+        expect(screen.getByText(/This ZIP's own band is zone 3, which is not what it bills/)).toBeInTheDocument();
+    });
+
+    it('does not call an unzoned one out of area when it bills a flat band', async () => {
+        /* The chip is a claim about the bill. A warning on a delivery that
+           bills zone 1 with no mileage sends somebody chasing an
+           authorisation that cannot move the figure. */
+        renderAs(asLead, {
+            zone: null,
+            billingZone: { zone: 1, flat: true, zipZone: null, because: 'Carried by FedEx.' },
+        });
+        await screen.findByRole('heading', { name: 'Order #4182' });
+
+        expect(screen.queryByText('out of area')).toBeNull();
+        expect(screen.queryByText('out of area, needs a distance')).toBeNull();
+    });
+
+    it('still warns on one that really is outside every zone', async () => {
+        renderAs(asLead, {
+            zone: null,
+            billingZone: { zone: null, flat: false, zipZone: null, because: '' },
+        });
+        await screen.findByRole('heading', { name: 'Order #4182' });
+
+        expect(screen.getByText('out of area, needs a distance')).toBeInTheDocument();
+    });
+
+    it('falls back to the ZIP band when an older server sends no answer', async () => {
+        /* Same figure that server would have shown. A screen that rendered
+           "flat" off a missing field would be inventing a rule. */
+        renderAs(asLead, { zone: 3, billingZone: undefined });
+        await screen.findByRole('heading', { name: 'Order #4182' });
+
+        expect(screen.getByText('Zone 3')).toBeInTheDocument();
+        expect(screen.queryByText('flat')).toBeNull();
+    });
+
+    it('quotes the billed band in the pay row, not one it is not charging', async () => {
+        /* The pay row stands in with the BILLING band until a distance is
+           measured, so it has to stand in with the one being billed. */
+        renderAs(asLead, { ...flat, payZone: null, payMiles: null, payBasis: null });
+        await screen.findByRole('heading', { name: 'Order #4182' });
+
+        expect(screen.getByText(/Paying the billing band \(Zone 1\)/)).toBeInTheDocument();
+        expect(screen.queryByText(/Paying the billing band \(Zone 3\)/)).toBeNull();
+    });
+});

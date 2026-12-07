@@ -21,6 +21,7 @@ import { evaluateSla, type OrderStatus } from './lifecycle';
 import { leadScope } from './lead-scope';
 import { handlingFlags, presentHandling } from './handling';
 import { coverList } from './roster';
+import { flatZoneFor, FLAT_ZONE_SITES } from './order-pricing';
 
 type Handler = (req: Request, res: Response) => Promise<void>;
 const wrap = (fn: Handler) => (req: Request, res: Response, next: NextFunction) => { fn(req, res).catch(next); };
@@ -73,6 +74,11 @@ const BOARD_MAX = 2000;
 const BOARD_COLUMNS = [
     'o.id', 'o.site_id', 'o.external_ref', 'o.service_type', 'o.recipient_name',
     'o.address_line', 'o.address_line2', 'o.city', 'o.zip', 'o.zone', 'o.status',
+    /* THE COUNTER AND THE DATE, for the band the card shows. A pharmacy can
+       bill flat regardless of the destination ZIP, and a card reading "out
+       of area" beside an invoice line reading Zone 1 is the disagreement
+       this is here to stop. See order-pricing.ts: FLAT_ZONE_SITES. */
+    's.code AS site_code', 'o.service_date',
     'o.due_at', 'o.arrived_at', 'o.delivered_at', 'o.assigned_to_username',
     'o.signature_required',
     /* WHAT THE PACKAGE IS. Two integers, added 2 December 2026 with the
@@ -88,6 +94,9 @@ const BOARD_COLUMNS = [
 ].join(', ');
 
 interface OrderRow {
+    /** The pharmacy's code and the date, together, because what a delivery
+     *  bills at can depend on both. See presentOrder's billingZone. */
+    site_code: string | null; service_date: string;
     id: number; site_id: number; external_ref: string; service_type: string;
     recipient_name: string; address_line: string; address_line2: string; city: string; zip: string;
     zone: number | null; status: string; due_at: string | null;
@@ -154,6 +163,14 @@ const presentOrder = (o: OrderRow) => ({
     city: o.city,
     zip: o.zip,
     zone: o.zone === null ? null : Number(o.zone),
+    /* What it BILLS at, which the ZIP does not always decide. Answered here
+       rather than on the card, so the board cannot phrase the rule
+       differently from the order page or the invoice. */
+    billingZone: ((): { zone: number | null; flat: boolean } => {
+        const zipZone = o.zone === null || o.zone === undefined ? null : Number(o.zone);
+        const flat = flatZoneFor(o.site_code ?? null, o.service_date);
+        return flat === null ? { zone: zipZone, flat: false } : { zone: flat.zone, flat: true };
+    })(),
     status: o.status,
     dueAt: o.due_at,
     assignedTo: o.assigned_to_username,
@@ -218,7 +235,16 @@ export function createBoardRouter({ client }: { client: Client }): Router {
                 .map((v) => columns[v]!);
             if (wanted.length > 0) filters.push(`(${wanted.map((c) => `${c} = 1`).join(' OR ')})`);
         }
-        if (q['zone'] === 'out_of_area') filters.push('o.zone IS NULL');
+        if (q['zone'] === 'out_of_area') {
+            /* Generated from FLAT_ZONE_SITES, same as orders.ts. A counter
+               that bills flat has no out-of-area rate, so its unzoned rows
+               are not what this question is asking about. */
+            filters.push('o.zone IS NULL');
+            for (const rule of FLAT_ZONE_SITES) {
+                filters.push(`NOT (o.service_date >= ? AND LOWER(COALESCE(s.code, '')) = ?)`);
+                filterArgs.push(rule.from, rule.site);
+            }
+        }
         else if (q['zone']) { filters.push('o.zone = ?'); filterArgs.push(Number(q['zone'])); }
         /* Last, so no query parameter can reach past it: a lead asking for
            another pharmacy's siteId gets their own sites ANDed with it, which
@@ -256,6 +282,7 @@ export function createBoardRouter({ client }: { client: Client }): Router {
         const tallies = await client.execute({
             sql: `SELECT o.site_id, o.status, COUNT(*) AS n, MAX(o.updated_at) AS last_changed
                     FROM orders o
+                    LEFT JOIN sites s ON s.id = o.site_id
                    WHERE o.project_id = ? AND o.service_date = ?${filterSql}
                    GROUP BY o.site_id, o.status`,
             args: [project.id, serviceDate, ...filterArgs],
@@ -268,6 +295,7 @@ export function createBoardRouter({ client }: { client: Client }): Router {
            query gets cheaper exactly as the board gets busier. */
         const atRisk = await client.execute({
             sql: `SELECT o.site_id, o.status, o.due_at FROM orders o
+                    LEFT JOIN sites s ON s.id = o.site_id
                    WHERE o.project_id = ? AND o.service_date = ?${filterSql}
                      AND o.status NOT IN ('delivered', 'failed', 'cancelled')
                      AND o.due_at IS NOT NULL`,
@@ -333,6 +361,7 @@ export function createBoardRouter({ client }: { client: Client }): Router {
 
         const slotRows = await client.execute({
             sql: `SELECT ${since === null ? BOARD_COLUMNS : SLOT_COLUMNS} FROM orders o
+                  LEFT JOIN sites s ON s.id = o.site_id
                   WHERE o.project_id = ? AND o.service_date = ?${filterSql}
                   ${ordering}`,
             args: [project.id, serviceDate, ...filterArgs],
@@ -367,6 +396,7 @@ export function createBoardRouter({ client }: { client: Client }): Router {
             ? kept
             : (await client.execute({
                 sql: `SELECT ${BOARD_COLUMNS} FROM orders o
+                      LEFT JOIN sites s ON s.id = o.site_id
                       WHERE o.project_id = ? AND o.service_date = ?${filterSql}
                         AND o.updated_at >= ?
                       ${ordering}`,
