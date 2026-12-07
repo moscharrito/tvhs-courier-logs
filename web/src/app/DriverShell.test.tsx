@@ -131,10 +131,20 @@ describe('everybody else', () => {
            roster, the audit log and the user directory away from the person
            who administers them. */
         renderAt('/', admin, asAdmin);
-        await waitFor(() => {
-            expect(screen.queryByRole('navigation', { name: 'Your work' })).toBeNull();
-        });
-        expect(screen.getByRole('navigation', { name: 'Main' })).toBeInTheDocument();
+        /* WAIT FOR THE PROJECTS, NOT FOR AN ABSENCE. This used to wait for
+           the tab bar to be missing, which is true of an empty document, so
+           it passed before anything had loaded and then looked for the rail
+           on whatever tick it happened to be -- green on a fast machine and
+           red on a slow one, with the same commit.
+
+           The project link is the thing to wait for: the rail only lists a
+           project once /api/me/projects has answered, and that answer is
+           what decides whether this account gets tabs. Asked any earlier,
+           "no tab bar" is a statement about a page that has not made up its
+           mind. */
+        const rail = await screen.findByRole('navigation', { name: 'Main' });
+        await within(rail).findByRole('link', { name: 'UH Pharmacy Courier' });
+        expect(screen.queryByRole('navigation', { name: 'Your work' })).toBeNull();
     });
 });
 
