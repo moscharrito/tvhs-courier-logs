@@ -572,9 +572,17 @@ describe('the kinds the table accepts', () => {
         }
 
         /* And nothing else, so a kind that was removed from the code cannot
-           linger in the schema as something that would still insert. */
+           linger in the schema as something that would still insert.
+
+           'reply' IS NOT A STAGE and is listed here by hand on purpose.
+           STAGE_NAMES is what the scheduler can send at a point in a
+           delivery; a reply is a sentence a dispatcher picks from the
+           replies screen, written by 0072, and it has no place in the
+           stage map, the settings form or the per-delivery cost estimate.
+           Adding it to STAGE_NAMES to make this line shorter would put it
+           in all three. */
         const listed = [...sql.matchAll(/'([a-z_]+)'/g)].map((m) => m[1]);
-        expect(listed.sort()).toEqual([...STAGE_NAMES].sort());
+        expect(listed.sort()).toEqual([...STAGE_NAMES, 'reply'].sort());
     });
 
     it('actually refuses a kind nobody defined', async () => {

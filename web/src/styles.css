@@ -2200,3 +2200,14 @@ body {
    checking what was already answered. */
 .izy-reply.is-handled { opacity: 0.72; }
 .izy-reply.is-handled .izy-reply-body { border-left-color: var(--izy-muted, #888); }
+
+/* ── WHAT WE ARE ABOUT TO SAY BACK, which must not read as something the
+   patient wrote. Same shape so the length is honest -- a dispatcher should
+   see that our sentence is longer than the button promised -- and a green
+   rule rather than grey so the two quotes on the card are never confused
+   at a glance. */
+.izy-reply-answer { margin: 8px 0 12px; }
+.izy-reply-draft {
+    border-left-color: var(--izy-green, #166534);
+    font-size: 1rem;
+}

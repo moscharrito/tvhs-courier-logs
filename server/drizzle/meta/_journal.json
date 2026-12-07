@@ -505,6 +505,13 @@
       "when": 1794536799000,
       "tag": "0071_patient_sms_receipts",
       "breakpoints": true
+    },
+    {
+      "idx": 72,
+      "version": "6",
+      "when": 1794623199000,
+      "tag": "0072_patient_canned_replies",
+      "breakpoints": true
     }
   ]
 }

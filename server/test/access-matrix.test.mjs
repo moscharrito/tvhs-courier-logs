@@ -443,6 +443,10 @@ const MATRIX = [
        modules/uh/patient-replies.ts. */
     ['GET', `${UH}/patient-replies`, UH_DISPATCH, 'what patients texted back, and what is still outstanding'],
     ['POST', `${UH}/patient-replies/999999/handled`, UH_DISPATCH, 'mark one dealt with, reversibly'],
+    /* THE ONLY WRITE ON THIS SCREEN THAT LEAVES THE BUILDING. Same roles
+       as reading them, deliberately: a reply is dispatch's to see and
+       dispatch's to answer, and a counter gets neither. */
+    ['POST', `${UH}/patient-replies/999999/reply`, UH_DISPATCH, 'send one of the fixed answers'],
     /* The outbound half, dispatch-only for a narrower reason than the
        replies above it. The message is our own template and names no
        pharmacy and no drug, so the BODY is not what decides this; the page

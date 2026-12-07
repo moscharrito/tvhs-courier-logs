@@ -504,7 +504,11 @@ export function bootLegacy(config: Config, database: Database, logger: Logger = 
     legacy.app.use(
         '/api/projects/:pid/uh/patient-replies',
         requireProject,
-        createPatientRepliesRouter({ client: database.client }),
+        /* The texter, because this router now sends as well as reads: the
+           canned-reply buttons go out through the same Twilio path as the
+           morning sweep, so there is one place a message to a patient can
+           come from. */
+        createPatientRepliesRouter({ client: database.client, texter, logger }),
     );
     /* The other direction: what we texted them, and whether it arrived.
        Same roles and the same reasoning, one step narrower -- see the

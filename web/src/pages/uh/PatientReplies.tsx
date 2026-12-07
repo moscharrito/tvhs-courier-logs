@@ -58,10 +58,22 @@ interface Reply {
     order: ReplyOrder | null;
 }
 
+/** One of the fixed sentences dispatch may send. Served with the list so
+ *  there is no second copy of the wording in this bundle to drift. */
+interface Canned {
+    id: string;
+    label: string;
+    body: string;
+}
+
 interface Replies {
     replies: Reply[];
     outstanding: number;
     truncated: boolean;
+    canned: Canned[];
+    repliesEnabled: boolean;
+    /** Empty when texting works; the reason when it does not. */
+    texting: string;
 }
 
 /** 2105559876 as a person would read it back. */
@@ -78,7 +90,12 @@ export function PatientReplies() {
     const [data, setData] = useState<Replies | null>(null);
     const [showAll, setShowAll] = useState(false);
     const [msg, setMsg] = useState<string | null>(null);
+    const [sent, setSent] = useState<string | null>(null);
     const [busy, setBusy] = useState<number | null>(null);
+    /* WHICH REPLY, AND WHICH SENTENCE, awaiting a second press. Held as one
+       object rather than two pieces of state so that picking a sentence on
+       another card cannot leave the first one half-armed. */
+    const [pending, setPending] = useState<{ replyId: number; canned: Canned } | null>(null);
 
     /* DECIDED BEFORE THE FETCH, not after it. The server refuses a
        pharmacy, so asking anyway would be a 403 on every visit from a
@@ -133,6 +150,30 @@ export function PatientReplies() {
         }
     };
 
+    /* THE SECOND PRESS. The first one only chose a sentence and showed it;
+       nothing has left the building until this runs. A text to a patient
+       cannot be recalled, which is the whole reason there are two. */
+    const send = async (reply: Reply, canned: Canned) => {
+        setBusy(reply.id);
+        setMsg(null);
+        setSent(null);
+        try {
+            await api(`/api/projects/${code}/uh/patient-replies/${reply.id}/reply`, {
+                method: 'POST', json: { reply: canned.id },
+            });
+            setPending(null);
+            /* SAID OUT LOUD AND LEFT ON THE SCREEN. The card is about to
+               disappear -- answering marks it done -- so a dispatcher who
+               looked away needs the page to still be telling them it went. */
+            setSent(`Sent: "${canned.body}"`);
+            await load();
+        } catch (err) {
+            setMsg(err instanceof ApiError ? err.message : 'Could not send that reply.');
+        } finally {
+            setBusy(null);
+        }
+    };
+
     return (
         <div>
             <header className="izy-row-between">
@@ -141,6 +182,7 @@ export function PatientReplies() {
             </header>
 
             {msg !== null && <div className="izy-alert error" role="alert">{msg}</div>}
+            {sent !== null && <div className="izy-alert ok" role="status">{sent}</div>}
             {data === null ? <Loading /> : (
                 <>
                     <p className="izy-muted">
@@ -217,6 +259,100 @@ export function PatientReplies() {
                                     <div><dt>Date</dt><dd>{r.order.serviceDate}</dd></div>
                                     <div><dt>State</dt><dd>{r.order.status}</dd></div>
                                 </dl>
+                            )}
+
+                            {/* ─────────────────────────────────────────────
+                                ANSWERING, WHICH IS ONLY OFFERED WHERE IT IS
+                                BOTH ALLOWED AND TRUTHFUL.
+
+                                Not on a handled card, because the question
+                                has been dealt with. Not on an unplaceable
+                                one: every sentence below asserts something
+                                about a delivery and we do not know which one
+                                they mean, so the honest action there is the
+                                tel: link above. Not when the setting is off,
+                                and not when texting is broken -- a button
+                                that 409s teaches a dispatcher to distrust
+                                the screen. */}
+                            {!r.handled && r.order !== null && data.repliesEnabled
+                                && data.texting === '' && r.kind !== 'stop' && (
+                                pending !== null && pending.replyId === r.id ? (
+                                    <div className="izy-reply-answer">
+                                        <p className="izy-muted">
+                                            This is exactly what they will receive:
+                                        </p>
+                                        {/* THE WHOLE SENTENCE, NOT THE LABEL.
+                                            The button said "Still coming
+                                            today"; what lands on the lock
+                                            screen is longer, and the press
+                                            that matters should be made
+                                            against the real words. */}
+                                        <blockquote className="izy-reply-body izy-reply-draft">
+                                            {pending.canned.body}
+                                        </blockquote>
+                                        <p className="izy-chips">
+                                            <button
+                                                className="izy-btn"
+                                                type="button"
+                                                disabled={busy === r.id}
+                                                onClick={() => { void send(r, pending.canned); }}
+                                            >
+                                                {busy === r.id ? 'Sending…' : 'Send this text'}
+                                            </button>
+                                            <button
+                                                className="izy-btn secondary"
+                                                type="button"
+                                                disabled={busy === r.id}
+                                                onClick={() => { setPending(null); }}
+                                            >
+                                                Cancel
+                                            </button>
+                                        </p>
+                                    </div>
+                                ) : (
+                                    <p className="izy-chips">
+                                        {data.canned.map((c) => (
+                                            <button
+                                                key={c.id}
+                                                className="izy-btn secondary small"
+                                                type="button"
+                                                disabled={busy === r.id}
+                                                onClick={() => { setPending({ replyId: r.id, canned: c }); }}
+                                            >
+                                                {c.label}
+                                            </button>
+                                        ))}
+                                    </p>
+                                )
+                            )}
+
+                            {/* WHY THE BUTTONS ARE NOT THERE, on the cards
+                                where somebody would look for them. Silence
+                                reads as a bug; a sentence reads as a
+                                decision. */}
+                            {/* SOMEBODY WHO JUST SAID STOP. The server refuses
+                                this anyway -- the webhook writes the opt-out
+                                before the reply row, and sendCannedReply reads
+                                that table before it reads Twilio -- so this is
+                                not the guard. It is that a button which can
+                                only ever fail teaches a dispatcher to distrust
+                                every other button on the page. */}
+                            {!r.handled && r.kind === 'stop' && (
+                                <p className="izy-muted">
+                                    They have opted out of texts, so there is nothing to send. Ring them instead.
+                                </p>
+                            )}
+
+                            {!r.handled && r.order !== null && r.kind !== 'stop' && !data.repliesEnabled && (
+                                <p className="izy-muted">
+                                    Answering by text is switched off for this project. Ring them instead.
+                                </p>
+                            )}
+                            {!r.handled && r.order !== null && r.kind !== 'stop'
+                                && data.repliesEnabled && data.texting !== '' && (
+                                <p className="izy-muted">
+                                    Cannot text right now: {data.texting} Ring them instead.
+                                </p>
                             )}
 
                             <p className="izy-row-between">

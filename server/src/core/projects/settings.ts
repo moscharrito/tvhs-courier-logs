@@ -482,6 +482,24 @@ export interface PatientSmsSettings {
      * alone rather than sent. Turning it on is a deliberate act, audited like
      * every other setting. */
     paused: boolean;
+    /**
+     * Whether dispatch may answer a patient from the replies screen.
+     *
+     * ─────────────────────────────────────────────────────────────────
+     * SEPARATE FROM `paused`, AND THAT SEPARATION IS THE POINT.
+     *
+     * The two switches turn off different things and the useful state is
+     * one of each. On 6 December 2026 the 10DLC campaign was refusing 97%
+     * of outbound traffic and the right response was to stop the automatic
+     * several-hundred-a-day while still answering the fifteen people who
+     * had written in. A single switch cannot express that.
+     *
+     * OFF BY DEFAULT, like everything else that can reach a patient. The
+     * wording is fixed and minimal (see CANNED in modules/uh/
+     * patient-replies.ts) so this is not a decision about what will be
+     * said, only about whether anybody may say it.
+     */
+    replies: boolean;
     /** One per point in the delivery. See core/notify/sms-template STAGES for
      *  what each is and why all but the first start switched off. */
     stages: Record<Stage, PatientSmsStage>;
@@ -698,6 +716,8 @@ export const DEFAULT_PROJECT_SETTINGS: ProjectSettings = {
         /* Until the pharmacy team have agreed the wording and somebody says
            go. Proving the campaign works is not the same as being ready. */
         paused: true,
+        /* Nobody answers a patient by hand until somebody decides they may. */
+        replies: false,
         stages: Object.fromEntries(STAGE_NAMES.map((name) => [name, {
             enabled: STAGES[name].enabledByDefault,
             template: STAGES[name].template,
@@ -838,6 +858,10 @@ export const SettingsPatch = z.object({
     }).strict().optional(),
     patientSms: z.object({
         paused: z.boolean().optional(),
+        /* No wording travels with this: the replies are constants, checked
+           against assertMinimal at module load. Turning it on grants the
+           right to send one of them, not the right to compose one. */
+        replies: z.boolean().optional(),
         /* Validated by the same rules the message would be sent under, so a
            wording that could never go out is refused while somebody is
            editing it rather than discovered by a silent send failure at 8am.
@@ -920,6 +944,7 @@ function patientSmsSection(raw: unknown): PatientSmsSettings {
     const defaults = DEFAULT_PROJECT_SETTINGS.patientSms;
     const flat = section(raw, {
         paused: defaults.paused,
+        replies: defaults.replies,
         windowStart: defaults.windowStart,
         windowEnd: defaults.windowEnd,
         callMinutes: defaults.callMinutes,

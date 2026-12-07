@@ -7,6 +7,8 @@
  *   node server/scripts/set-patient-sms.mjs --dispatch-phone "832-715-8986" --apply
  *   ... --stage delivered --disable --apply              stop sending that one
  *   ... --stage delivery_today --template "..." --apply  change the wording
+ *   ... --replies-on  --apply        dispatch may answer a reply by text
+ *   ... --replies-off --apply        they may not
  *   ... --base https://logs.izyglobalservices.com --i-mean-production --apply
  *
  * ─────────────────────────────────────────────────────────────────────────
@@ -114,13 +116,37 @@ if (settingTemplate && template.trim() === '') {
     process.exit(1);
 }
 
+/* ── ANSWERING ONE BY HAND, WHICH IS NOT THE SAME SWITCH AS `paused`.
+ *
+ * `paused` governs the scheduler: six stages, several hundred messages a
+ * day, nobody deciding each one. This governs whether a dispatcher may
+ * press one of five fixed sentences at a reply that is already on their
+ * screen.
+ *
+ * They are separate because the useful state on 6 December 2026 was one of
+ * each -- the 10DLC campaign was refusing most outbound traffic, so the
+ * automatic flood was the thing to stop, while fifteen people who had
+ * written in were still owed an answer. A single flag cannot say that.
+ *
+ * NO BLAST COUNT AND NO SECOND CONFIRMATION for this one, unlike --on.
+ * Turning it on sends nothing: it puts buttons on a screen, and each press
+ * is its own decision by a named person, audited. The size of --on is
+ * everybody on today's list at once; the size of this is one. */
+const repliesOn = has('replies-on');
+const repliesOff = has('replies-off');
+const settingReplies = repliesOn || repliesOff;
+if (repliesOn && repliesOff) {
+    console.error('\n  --replies-on and --replies-off together. Pick one.\n');
+    process.exit(1);
+}
+
 const settingPhone = args.includes('--dispatch-phone');
 
 /* BOTH DIRECTIONS HAVE TO BE TYPED, as in set-auto-assign.mjs and for the
    same reason: the dangerous direction must never be the one you get by
    forgetting an argument. Here it is --on, and the cost of it is a text to
    every patient on the next list somebody clusters. */
-if (apply && !settingPhone && !settingStage && has('off') === has('on')) {
+if (apply && !settingPhone && !settingStage && !settingReplies && has('off') === has('on')) {
     console.error('\n  Say which: --on (patients are texted) or --off (nothing is sent).\n');
     process.exit(1);
 }
@@ -203,6 +229,10 @@ async function main() {
     /* PRINTED WHETHER OR NOT IT IS BEING CHANGED, because an empty one is
        the reason --on will be refused and the error alone does not say
        which project it was reading. */
+    /* READ FROM THE SERVER, NOT ASSUMED. An older build has no such key
+       and `!== true` reads it as off, which is what that build does. */
+    say(`  Hand replies: ${sms.replies === true ? 'ON  -- dispatch may answer from the replies screen' : 'off -- the buttons are not shown'}`);
+
     const phoneNow = typeof sms.dispatchPhone === 'string' ? sms.dispatchPhone.trim() : '';
     say(`  Dispatch number: ${phoneNow || '(none — --on will be refused while every live stage quotes one)'}`);
     /* The quoted stages, by name. "Set a dispatch number" is advice; "these
@@ -231,7 +261,7 @@ async function main() {
        dispatch number had, one flag along. Found by running it against a
        paused project rather than by reading it: production happens to be
        live, so every real run so far slipped past this guard. */
-    if (!settingPhone && !settingStage && current === !wanted) {
+    if (!settingPhone && !settingStage && !settingReplies && current === !wanted) {
         say(`  Already ${wanted ? 'live' : 'paused'}. Nothing to do.`);
         return 0;
     }
@@ -325,11 +355,12 @@ async function main() {
      * exactly right, and it was describing a change it was not making. */
     if (has('on') || has('off')) {
         say(`  Would set: ${describe(!wanted)}`);
-    } else if (settingStage || settingPhone) {
+    } else if (settingStage || settingPhone || settingReplies) {
         const bits = [];
         if (settingTemplate) bits.push(`the wording of ${stage}`);
         if (settingSwitch) bits.push(`${stage} ${enabling ? 'ON' : 'off'}`);
         if (settingPhone) bits.push('the dispatch number');
+        if (settingReplies) bits.push(`hand replies ${repliesOn ? 'ON' : 'off'}`);
         say(`  Would set: ${bits.join(', ')}.`);
         say(`  Patient texts stay ${describe(current)}`);
     }
@@ -412,6 +443,48 @@ async function main() {
         }
         say(`  ${stage}: ${got.enabled === true ? 'ON' : 'off'}`);
         if (settingTemplate) say(`  wording stored.`);
+        if (!has('on') && !has('off')) {
+            say();
+            say(`  Nothing else was changed. Patient texts are still ${describe(current)}`);
+            return 0;
+        }
+        say();
+    }
+
+    /* ── HAND REPLIES, BEFORE THE PAUSE FLIP, like the others.
+     *
+     * Its own request for the same reason: the unpause rule is judged
+     * against the merged result, and keeping each switch a separate write
+     * means a refusal names the one thing that was refused.
+     *
+     * READ BACK AND COMPARED. A server that predates this setting rejects
+     * the key outright -- the patientSms schema is `.strict()`, and its own
+     * comment says why: "an unknown key is a typo or a stale client, and
+     * silently storing it would leave a setting that looks applied and is
+     * not." That is a 400 here rather than a cheerful line about a flag
+     * nothing reads. */
+    if (settingReplies) {
+        const res3 = await call('PATCH', `/api/projects/${project}/settings`, {
+            patientSms: { replies: repliesOn },
+        });
+        if (res3.status !== 200) {
+            say(`  FAILED setting hand replies: HTTP ${res3.status}`);
+            say('  ' + JSON.stringify(res3.body?.details ?? res3.body?.error ?? res3.body));
+            if (res3.status === 400) {
+                say();
+                say('  A 400 here usually means THIS SERVER DOES NOT HAVE THE SETTING YET.');
+                say('  The section is strict, so an unknown key is refused rather than stored.');
+                say('  Deploy the build that adds it, then run this again.');
+            }
+            return 2;
+        }
+        const after3 = await call('GET', `/api/projects/${project}/settings`);
+        const got3 = after3.body?.settings?.patientSms?.replies === true;
+        if (got3 !== repliesOn) {
+            say(`  THAT IS NOT WHAT WAS ASKED FOR. Hand replies are ${got3 ? 'ON' : 'off'}.`);
+            return 2;
+        }
+        say(`  Hand replies: ${got3 ? 'ON' : 'off'}`);
         if (!has('on') && !has('off')) {
             say();
             say(`  Nothing else was changed. Patient texts are still ${describe(current)}`);
