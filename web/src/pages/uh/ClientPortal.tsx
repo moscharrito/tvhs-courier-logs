@@ -378,6 +378,13 @@ export function ClientPortal() {
                    must not be able to take the deliveries list down with
                    it, which is what the page is actually for. */
                 api<DriversResponse>(`${base}/drivers?date=${encodeURIComponent(from)}`)
+                    /* A 200 WITHOUT LANES IS THE SAME ABSENCE. A server or
+                       a proxy that answers this path with some other body
+                       has not served the section either, and the render
+                       below reads `lanes.length` on anything that is not
+                       null -- so it is made null here, once, rather than
+                       guarded at every place the lanes are read. */
+                    .then((d) => (Array.isArray(d?.lanes) ? d : null))
                     .catch(() => null),
             ]);
             setSummary(s);

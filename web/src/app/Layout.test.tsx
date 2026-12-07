@@ -296,6 +296,13 @@ describe('the sort bench on a counter rail', () => {
                 pharmacies: [{ id: 7, code: 'discharge', name: 'Discharge Pharmacy' }],
                 orders: [], truncated: false, notes: [],
             },
+            'GET /api/projects/uh/uh/client/drivers*': {
+                serviceDate: '2026-09-14', lanes: [],
+            },
+            'GET /api/projects/uh/uh/list-drops*': {
+                drops: [], total: 0, returned: 0, status: 'outstanding',
+                pharmacies: [{ id: 7, code: 'discharge', name: 'Discharge Pharmacy' }],
+            },
             '*': {},
         });
         render(
