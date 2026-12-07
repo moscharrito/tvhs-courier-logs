@@ -157,15 +157,42 @@ export class Page {
     private readonly ops: string[] = [];
     private readonly names = new Set<string>();
 
-    text(value: string, x: number, y: number, opts: { font?: FontName; size?: number; grey?: number; rgb?: Rgb } = {}): void {
-        const { font = 'Helvetica', size = 10, grey = 0, rgb } = opts;
+    /**
+     * `rotate` turns the text about (x, y), anticlockwise, in degrees.
+     *
+     * ─────────────────────────────────────────────────────────────────
+     * ONLY THE FOUR RIGHT ANGLES, and that is the whole feature.
+     *
+     * A general angle needs sin and cos in the text matrix and a caller
+     * who thinks about where the baseline ends up. Every rotated label in
+     * this system is a side tab on a form -- SHIPPER and RECIPIENT, read
+     * bottom to top -- so the four quarter turns are exact integers in
+     * the matrix and there is nothing to round wrong.
+     *
+     * 0 is the default and emits exactly what it emitted before this
+     * parameter existed, so no existing page moves by a point.
+     */
+    text(
+        value: string, x: number, y: number,
+        opts: { font?: FontName; size?: number; grey?: number; rgb?: Rgb; rotate?: 0 | 90 | 180 | 270 } = {},
+    ): void {
+        const { font = 'Helvetica', size = 10, grey = 0, rgb, rotate = 0 } = opts;
         const content = toLatin(value);
         if (content === '') return;
+        /* a b c d of the text matrix, which for a quarter turn is only
+           ever 0, 1 or -1 -- no trigonometry and no floating point. */
+        const turn: Record<number, readonly [number, number, number, number]> = {
+            0: [1, 0, 0, 1],
+            90: [0, 1, -1, 0],
+            180: [-1, 0, 0, -1],
+            270: [0, -1, 1, 0],
+        };
+        const [a, b, c, d] = turn[rotate] ?? turn[0]!;
         this.ops.push(
             'BT',
             fillColour(grey, rgb),
             `/${font === 'Helvetica-Bold' ? 'F2' : 'F1'} ${round(size)} Tf`,
-            `1 0 0 1 ${round(x)} ${round(y)} Tm`,
+            `${a} ${b} ${c} ${d} ${round(x)} ${round(y)} Tm`,
             `${pdfString(content)} Tj`,
             'ET',
             '0 g',

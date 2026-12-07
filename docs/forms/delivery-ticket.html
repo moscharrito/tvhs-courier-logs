@@ -60,15 +60,10 @@ body {
     font-family: var(--display); font-weight: 700; font-size: 2.1em;
     letter-spacing: .04em; color: var(--ink); line-height: 1; white-space: nowrap;
 }
-.services { font-size: .92em; letter-spacing: .14em; color: var(--ink); line-height: 1.6; margin-top: .5em; }
-.services span { display: block; }
+.mast-contact { text-align: right; }
 
 .stub { text-align: right; }
-.ticket-no {
-    font-family: var(--mono); font-weight: 600; font-size: 2.3em;
-    color: var(--ticket); letter-spacing: .02em; line-height: 1;
-}
-.stub table { width: 100%; border-collapse: collapse; margin-top: .5em; }
+.stub table { width: 100%; border-collapse: collapse; }
 .stub th, .stub td { border: .09em solid var(--rule); padding: .2em .3em; }
 .stub th {
     font-size: .85em; font-weight: 600; letter-spacing: .05em;
@@ -94,7 +89,9 @@ body {
 }
 
 /* service ticks, stacked down the left exactly as the incumbent has them */
-.levels { display: flex; flex-direction: column; justify-content: flex-start; gap: .5em; }
+/* space-between, not flex-start: on the pad the five boxes run the whole
+   depth of the sheet, so a thumb on the edge never covers more than one. */
+.levels { display: flex; flex-direction: column; justify-content: space-between; }
 .lv { display: flex; align-items: center; gap: .35em; }
 .lv b {
     font-family: var(--display); font-weight: 700; font-size: .9em;
@@ -115,14 +112,25 @@ body {
 .ref .lab { white-space: nowrap; }
 .ref .fill { flex: 1; border-bottom: .09em solid var(--rule); height: 1.3em; }
 
-.party { border: .11em solid var(--rule); }
+/* SHIPPER AND RECIPIENT SIT SIDE BY SIDE, each named by a tab turned a
+   quarter turn up the left edge of its own block. That is how the pad is
+   printed, and it is why the cells inside say NAME and PHONE rather than
+   SHIPPER NAME and RECIPIENT PHONE: the tab has already said which. */
+.parties { display: grid; grid-template-columns: 1fr 1fr; gap: .55em; }
+.party { border: .11em solid var(--rule); display: flex; min-width: 0; }
 .party .hd {
     font-family: var(--display); font-weight: 700; font-size: 1.05em;
-    letter-spacing: .3em; text-transform: uppercase; padding: .15em .4em;
-    border-bottom: .09em solid var(--rule);
+    letter-spacing: .18em; text-transform: uppercase;
+    border-right: .09em solid var(--rule); flex: none;
+    display: flex; align-items: center; justify-content: center;
+    padding: .3em .15em;
+    /* vertical-rl then a half turn reads bottom-to-top, which is the way
+       round a side tab is printed when the sheet is the right way up. */
+    writing-mode: vertical-rl; transform: rotate(180deg);
 }
-.grid4 { display: grid; grid-template-columns: 2.1fr 1.2fr .5fr .7fr; }
-.grid2 { display: grid; grid-template-columns: 1fr 1fr; }
+.party .rows { flex: 1; min-width: 0; }
+.grid3 { display: grid; grid-template-columns: 1.6fr 1fr 1fr; }
+.grid1 { display: grid; grid-template-columns: 1fr; }
 .cell { border-right: .07em solid var(--hair); padding: .12em .35em .25em; min-width: 0; }
 .cell:last-child { border-right: 0; }
 .cell.t { border-top: .07em solid var(--hair); }
@@ -137,9 +145,14 @@ body {
 .notes .cap { padding: .12em .35em 0; }
 
 .cod { display: grid; grid-template-columns: 1.6fr 1fr; border: .11em solid var(--rule); }
-.fine { font-size: .78em; color: var(--ink-soft); line-height: 1.3; padding: .2em .1em 0; }
+.fine {
+    font-size: .78em; color: var(--ink-soft); line-height: 1.3;
+    padding: .2em .1em 0; text-transform: uppercase; letter-spacing: .02em;
+}
 
-.signs { display: grid; grid-template-columns: 1fr 1fr; gap: .9em; margin-top: .1em; }
+/* Two rows of two on the pad: who received it, and the patient's own
+   signature with the date beside it. */
+.signs { display: grid; grid-template-columns: 1fr 1fr; gap: .45em .9em; margin-top: .1em; }
 .sign .cap { font-size: .82em; font-weight: 600; }
 .sign .fill { border-bottom: .11em solid var(--rule); height: 1.7em; }
 
@@ -154,10 +167,6 @@ body {
 .right td { height: 1.22em; }
 .right td.name { font-size: .88em; font-weight: 600; letter-spacing: .03em; width: 58%; }
 .right tr.total td { border-top: .18em solid var(--rule); font-weight: 700; }
-.office {
-    font-size: .78em; color: var(--ink-soft); text-align: center;
-    letter-spacing: .08em; text-transform: uppercase; margin-top: .1em;
-}
 
 /* ─── the note above the ticket, screen only ─────────────────────── */
 
@@ -184,15 +193,15 @@ body {
   <div class="shell">
   <div class="about">
     <h1>Izy Delivery Ticket</h1>
-    <p>Quick Courier's ticket, field for field and in the same order, with Izy's letterhead on it.
-      A technician who has filled one of these in for years finds every box where their hand
-      already goes.</p>
+    <p>The pad in use, field for field and in the same order. A technician who has filled one of
+      these in for years finds every box where their hand already goes.</p>
     <ul>
-      <li><strong>8.5 × 5.5in landscape</strong>, the incumbent's shape — their stock is continuous
-        pin-feed carbonless and this is one ticket off that roll.</li>
+      <li><strong>8.5 × 5.5in landscape</strong> — the stock is continuous pin-feed
+        carbonless and this is one ticket off that roll.</li>
       <li><strong>One impression, three plies</strong> — white, yellow, pink. Written once.</li>
-      <li><strong>Two things could not be copied literally</strong>, and both are noted below the
-        ticket.</li>
+      <li><strong>The charges column is on the white ply only.</strong> That is the single
+        difference between the three, and it is deliberate: a driver and a patient holding
+        their copies are not holding the price.</li>
     </ul>
   </div>
 
@@ -207,22 +216,15 @@ body {
           sales@izyglobalservices.com
         </div>
       </div>
-      <div>
+      <div class="mast-contact">
         <div class="phone">832-715-8986</div>
-        <div class="services">
-          <span>&#9830; PHARMACY DELIVERY</span>
-          <span>&#9830; SCHEDULED ROUTES</span>
-          <span>&#9830; STAT &amp; AFTER HOURS</span>
-          <span>&#9830; COLD CHAIN</span>
-          <span>&#9830; CUSTOM ROUTES</span>
-        </div>
       </div>
       <div class="stub">
-        <div class="ticket-no">No.</div>
         <table>
-          <tr><th>Date</th><td></td></tr>
-          <tr><th>Pickup time</th><td></td></tr>
-          <tr><th>Delivery time</th><td></td></tr>
+          <tr><th colspan="2">Date</th></tr>
+          <tr><td colspan="2"></td></tr>
+          <tr><th>Pickup time</th><th>Delivery time</th></tr>
+          <tr><td></td><td></td></tr>
         </table>
       </div>
     </div>
@@ -250,31 +252,40 @@ body {
           <span class="ref"><span class="lab">Reference:</span><span class="fill"></span></span>
         </div>
 
-        <div class="party">
-          <div class="hd">Shipper</div>
-          <div class="grid4">
-            <div class="cell"><span class="cap">Name</span><div class="wr"></div></div>
-            <div class="cell"><span class="cap">Address</span><div class="wr"></div></div>
-            <div class="cell"><span class="cap">City</span><div class="wr"></div></div>
-            <div class="cell"><span class="cap">State / ZIP</span><div class="wr"></div></div>
+        <div class="parties">
+          <div class="party">
+            <div class="hd">Shipper</div>
+            <div class="rows">
+              <div class="grid1">
+                <div class="cell"><span class="cap">Name</span><div class="wr"></div></div>
+              </div>
+              <div class="grid1">
+                <div class="cell t"><span class="cap">Address</span><div class="wr"></div></div>
+              </div>
+              <div class="grid3">
+                <div class="cell t"><span class="cap">City</span><div class="wr"></div></div>
+                <div class="cell t"><span class="cap">State</span><div class="wr"></div></div>
+                <div class="cell t"><span class="cap">ZIP</span><div class="wr"></div></div>
+              </div>
+              <div class="grid1">
+                <div class="cell t"><span class="cap">Phone (important)</span><div class="wr"></div></div>
+              </div>
+            </div>
           </div>
-          <div class="grid2">
-            <div class="cell t"><span class="cap">Phone (important)</span><div class="wr"></div></div>
-            <div class="cell t"><span class="cap">Pharmacy contact</span><div class="wr"></div></div>
-          </div>
-        </div>
 
-        <div class="party">
-          <div class="hd">Recipient</div>
-          <div class="grid4">
-            <div class="cell"><span class="cap">Name</span><div class="wr"></div></div>
-            <div class="cell"><span class="cap">Address</span><div class="wr"></div></div>
-            <div class="cell"><span class="cap">City</span><div class="wr"></div></div>
-            <div class="cell"><span class="cap">State / ZIP</span><div class="wr"></div></div>
-          </div>
-          <div class="grid2">
-            <div class="cell t"><span class="cap">Phone (important)</span><div class="wr"></div></div>
-            <div class="cell t"><span class="cap">Who may sign</span><div class="wr"></div></div>
+          <div class="party">
+            <div class="hd">Recipient</div>
+            <div class="rows">
+              <div class="grid1">
+                <div class="cell"><span class="cap">Name</span><div class="wr"></div></div>
+              </div>
+              <div class="grid1">
+                <div class="cell t"><span class="cap">Delivery address</span><div class="wr"></div></div>
+              </div>
+              <div class="grid1">
+                <div class="cell t"><span class="cap">Phone (important)</span><div class="wr"></div></div>
+              </div>
+            </div>
           </div>
         </div>
 
@@ -294,12 +305,14 @@ body {
         </div>
 
         <div class="fine">
-          $50 declared value unless specified, not to exceed $500.00.
+          $50 dollars declared value unless specified not to exceed $500.00
         </div>
 
         <div class="signs">
           <div class="sign"><span class="cap">Received in good order (print)</span><div class="fill"></div></div>
           <div class="sign"><span class="cap">Return (print)</span><div class="fill"></div></div>
+          <div class="sign"><span class="cap">Patient signature</span><div class="fill"></div></div>
+          <div class="sign"><span class="cap">Date</span><div class="fill"></div></div>
         </div>
       </div>
 
@@ -312,7 +325,7 @@ body {
           <tr><td></td></tr>
         </table>
         <table>
-          <tr><th>Services</th><th>Charges</th></tr>
+          <tr><th colspan="2">Services</th></tr>
           <tr><td class="name">Scheduled</td><td></td></tr>
           <tr><td class="name">Stat</td><td></td></tr>
           <tr><td class="name">Zone 1&ndash;5</td><td></td></tr>
@@ -323,7 +336,6 @@ body {
           <tr><td class="name">Wait time</td><td></td></tr>
           <tr class="total"><td class="name">Total</td><td></td></tr>
         </table>
-        <div class="office">Izy office use only</div>
       </div>
 
     </div>

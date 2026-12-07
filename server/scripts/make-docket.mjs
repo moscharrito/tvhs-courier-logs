@@ -592,11 +592,18 @@ const T = {
 };
 const TICKET_RED = { r: 0.70, g: 0.19, b: 0.10 };
 
-/** A labelled cell with a rule to write on, inside a boxed block. */
-function cell(page, x, y, w, label, { h = 15 } = {}) {
+/** A labelled cell with a rule to write on, inside a boxed block.
+ *
+ *  `as` NAMES THE FIELD WHEN THE PRINTED WORD CANNOT. The shipper and
+ *  recipient blocks both say NAME, ADDRESS and PHONE (IMPORTANT) on the
+ *  paper -- the side tab is what tells them apart, and repeating "SHIPPER"
+ *  inside a block already labelled SHIPPER is the kind of helpfulness a
+ *  printed form does not want. Two fields cannot share a name in the PDF,
+ *  though, so the field keeps the long form and only the ink is short. */
+function cell(page, x, y, w, label, { h = 15, as = '' } = {}) {
     page.text(label.toUpperCase(), x + 2.5, y - 5.5, { size: 4.6, grey: SOFT });
     page.line(x + 2.5, y - h + 2, x + w - 2.5, y - h + 2, { width: 0.4, grey: 0.78 });
-    addField('text', label, [x + 2.5, y - h + 3, x + w - 2.5, y - 6], { size: 7 });
+    addField('text', as === '' ? label : as, [x + 2.5, y - h + 3, x + w - 2.5, y - 6], { size: 7 });
 }
 
 /** A row of cells inside a bordered block, with hairlines between. */
@@ -606,7 +613,7 @@ function cellRow(page, x, y, w, cols, { h = 15, top = false } = {}) {
     if (top) page.line(x, y, x + w, y, { width: 0.4, grey: 0.78 });
     cols.forEach((c, i) => {
         const cw = (w * c.w) / total;
-        cell(page, cx, y, cw, c.label, { h });
+        cell(page, cx, y, cw, c.label, { h, as: c.as ?? '' });
         if (i < cols.length - 1) page.line(cx + cw, y, cx + cw, y - h, { width: 0.4, grey: 0.78 });
         cx += cw;
     });
@@ -639,29 +646,32 @@ function ticketSheet(page, { charges = true, ply = '', paper = '' } = {}) {
     /* ── masthead ───────────────────────────────────────────────────── */
     let y = T.top;
     page.text('IZY GLOBAL SERVICES', T.left, y - 14, { font: 'Helvetica-Bold', size: 17, rgb: IZY_GREEN });
-    page.text('500 Navarro St, 2nd Floor  •  San Antonio, Texas 78205', T.left, y - 23, { size: 6, grey: SOFT });
-    page.text('sales@izyglobalservices.com', T.left, y - 31, { size: 6, grey: SOFT });
+    page.text('500 Navarro St, 2nd Floor  -  San Antonio, Texas 78205', T.left, y - 23, { size: 6, grey: SOFT });
 
+    /* THE PHONE IS THE BIGGEST THING AFTER THE NAME, and the email sits
+       under it rather than under the address. That is how the printed pad
+       reads and it is the right way round: the number is what somebody
+       uses when a delivery is going wrong in front of them. */
     const midX = T.left + 236;
+    const phoneW = textWidth('832-715-8986', 'Helvetica-Bold', 15);
     page.text('832-715-8986', midX, y - 14, { font: 'Helvetica-Bold', size: 15, grey: INK });
-    const services = ['PHARMACY DELIVERY', 'SCHEDULED ROUTES', 'STAT & AFTER HOURS', 'COLD CHAIN', 'CUSTOM ROUTES'];
-    services.forEach((line, i) => {
-        page.text('◆ ' + line, midX, y - 24 - i * 7.2, { size: 5.4, grey: INK });
+    page.textRight('sales@izyglobalservices.com', midX + phoneW, y - 23, { size: 6, grey: SOFT });
+
+    /* The stub: DATE across the top, then the two times side by side. */
+    const stubX = T.right - 150;
+    page.rect(stubX, y - 17, T.right - stubX, 17, { grey: RULE });
+    page.text('DATE', stubX + 3, y - 7, { size: 5, grey: SOFT });
+    addField('text', 'Date', [stubX + 3, y - 16, T.right - 2, y - 8], { size: 8 });
+
+    const timeW = (T.right - stubX) / 2;
+    ['Pickup time', 'Delivery time'].forEach((label, i) => {
+        const x = stubX + i * timeW;
+        page.rect(x, y - 34, timeW, 17, { grey: RULE });
+        page.text(label.toUpperCase(), x + 3, y - 24, { size: 5, grey: SOFT });
+        addField('text', label, [x + 3, y - 33, x + timeW - 2, y - 25], { size: 8 });
     });
 
-    /* The stub: number in red, then the three times, exactly as theirs. */
-    const stubX = T.right - 150;
-    page.text('No.', stubX, y - 13, { font: 'Helvetica-Bold', size: 13, rgb: TICKET_RED });
-    addField('text', 'Ticket no', [stubX + 22, y - 16, T.right, y - 3], { size: 12 });
-    let sy = y - 22;
-    for (const label of ['Date', 'Pickup time', 'Delivery time']) {
-        page.rect(stubX, sy - 13, T.right - stubX, 13, { grey: RULE });
-        page.text(label.toUpperCase(), stubX + 3, sy - 9, { size: 5, grey: SOFT });
-        addField('text', label, [stubX + 52, sy - 12, T.right - 2, sy - 2], { size: 8 });
-        sy -= 13;
-    }
-
-    y = Math.min(y - 62, sy) - 4;
+    y = y - 40;
     page.line(T.left, y, T.right, y, { width: 1.8, rgb: IZY_GREEN });
     y -= 10;
 
@@ -672,14 +682,30 @@ function ticketSheet(page, { charges = true, ply = '', paper = '' } = {}) {
     const midR = T.right - rightW - 8;
     const midW = midR - midL;
 
-    /* Service ticks down the left, in the incumbent's position. */
-    let ly = y;
-    for (const label of ['Scheduled', 'Stat', 'After hour', 'Re-attempt', 'Return']) {
+    /* ── SERVICE TICKS DOWN THE WHOLE LEFT EDGE, not clustered at the top.
+     *
+     * They are spread over the full height of the body on the printed pad,
+     * which is not decoration: the thumb holding the ticket against a
+     * steering wheel sits on that strip, and five boxes bunched under it
+     * are five boxes nobody can tick without shifting their grip. */
+    const levelLabels = ['Scheduled', 'Stat', 'After hour', 'Re-attempt', 'Return'];
+    const levelSpan = y - (T.bottom + 30);
+    const levelGap = levelSpan / levelLabels.length;
+    levelLabels.forEach((label, i) => {
+        const ly = y - i * levelGap - 6;
         page.rect(T.left, ly - 8, 8, 8, { grey: INK });
         addField('check', label, [T.left, ly - 8, T.left + 8, ly]);
-        page.text(label.toUpperCase(), T.left + 11, ly - 6.5, { font: 'Helvetica-Bold', size: 5.6, grey: INK });
-        ly -= 15;
-    }
+        /* Two words go on two lines rather than shrinking: AFTER HOUR and
+           RE-ATTEMPT are both too wide for the strip at a readable size. */
+        const words = label.toUpperCase().split(/[\s-]/);
+        if (words.length === 1) {
+            page.text(words[0], T.left + 11, ly - 6.5, { font: 'Helvetica-Bold', size: 5.6, grey: INK });
+        } else {
+            page.text(words[0] + (label.includes('-') ? '-' : ''), T.left + 11, ly - 3.5,
+                { font: 'Helvetica-Bold', size: 5.6, grey: INK });
+            page.text(words[1], T.left + 11, ly - 10, { font: 'Helvetica-Bold', size: 5.6, grey: INK });
+        }
+    });
 
     /* Billing and reference. */
     let my = y;
@@ -697,24 +723,78 @@ function ticketSheet(page, { charges = true, ply = '', paper = '' } = {}) {
     addField('text', 'Reference', [refX, my - 8, midR, my - 0.5], { size: 7 });
     my -= 14;
 
-    /* Shipper and recipient, each a bordered block with a banner. */
-    const parties = [['Shipper', 'Pharmacy contact'], ['Recipient', 'Who may sign']];
-    for (const [who, extra] of parties) {
-        const blockTop = my;
-        const h = 11 + 15 + 15;
-        page.rect(midL, blockTop - h, midW, h, { grey: RULE });
-        page.text(who.toUpperCase(), midL + 3, blockTop - 8, { font: 'Helvetica-Bold', size: 7, grey: INK });
-        page.line(midL, blockTop - 11, midL + midW, blockTop - 11, { width: 0.5, grey: RULE });
-        let ry2 = blockTop - 11;
-        ry2 = cellRow(page, midL, ry2, midW, [
-            { label: who + ' name', w: 2.1 }, { label: 'Address', w: 2.2 },
-            { label: 'City', w: 1 }, { label: 'State / ZIP', w: 1 },
-        ]);
-        cellRow(page, midL, ry2, midW, [
-            { label: who + ' phone (important)', w: 1 }, { label: extra, w: 1 },
-        ], { top: true });
-        my = blockTop - h - 5;
+    /* ── SHIPPER AND RECIPIENT SIDE BY SIDE, WITH THE WORD ON ITS EDGE.
+     *
+     * Two blocks across rather than two bands down, which is what the pad
+     * in circulation does and is why this was redrawn on 7 December 2026.
+     * Stacking them was tidier on screen and wrong on paper: a technician
+     * reads the two addresses against each other, and one above the other
+     * makes that a scan down the sheet instead of a glance across.
+     *
+     * THE TAB IS ROTATED TEXT, not stacked letters. Page.text grew a
+     * quarter-turn for this; letters set one above the other read as an
+     * acrostic and are a third taller than the block has room for.
+     *
+     * NO `PHARMACY CONTACT` AND NO `WHO MAY SIGN`. Both were additions of
+     * ours that never reached the printed pad, and the instruction on
+     * 7 December was to match the paper exactly. Worth knowing what went
+     * with them: `who may sign` was the only place on the sheet that
+     * recorded who was authorised to take the package, which is what
+     * Addendum 2 clause 4 is about. That control now lives only in the app
+     * and in what drivers are told. */
+    const TAB = 13;
+    const partyH = 11 + 15 + 15 + 15;
+    const gap = 8;
+    const halfW = (midW - gap) / 2;
+    const partyTop = my;
+
+    const parties = [
+        {
+            who: 'Shipper', x: midL,
+            rows: [
+                [{ label: 'Name', as: 'Shipper name', w: 1 }],
+                [{ label: 'Address', as: 'Shipper address', w: 1 }],
+                [{ label: 'City', as: 'Shipper city', w: 1.6 },
+                    { label: 'State', as: 'Shipper state', w: 1 },
+                    { label: 'ZIP', as: 'Shipper ZIP', w: 1 }],
+                [{ label: 'Phone (important)', as: 'Shipper phone', w: 1 }],
+            ],
+        },
+        {
+            who: 'Recipient', x: midL + halfW + gap,
+            /* ONE WIDE DELIVERY ADDRESS, not address/city/state/zip. The
+               pad gives the patient's address a full line because that is
+               what gets written there -- a flat number, an apartment, a
+               cross street -- and four small boxes make a technician
+               choose which part to abbreviate. */
+            rows: [
+                [{ label: 'Name', as: 'Recipient name', w: 1 }],
+                [{ label: 'Delivery address', as: 'Delivery address', w: 1 }],
+                [{ label: 'Phone (important)', as: 'Recipient phone', w: 1 }],
+            ],
+        },
+    ];
+
+    for (const { who, x, rows } of parties) {
+        page.rect(x, partyTop - partyH, halfW, partyH, { grey: RULE });
+        page.line(x + TAB, partyTop, x + TAB, partyTop - partyH, { width: 0.5, grey: RULE });
+        /* Bottom to top and centred in the block, which is how a side tab
+           reads when the sheet is the right way up. Centred by measuring
+           the word rather than by eye: SHIPPER and RECIPIENT differ by
+           three characters and a fixed offset leaves one of them low. */
+        const tabW = textWidth(who.toUpperCase(), 'Helvetica-Bold', 6.5);
+        page.text(who.toUpperCase(), x + 9, partyTop - (partyH + tabW) / 2,
+            { font: 'Helvetica-Bold', size: 6.5, grey: INK, rotate: 90 });
+
+        const innerX = x + TAB;
+        const innerW = halfW - TAB;
+        const rowH = partyH / rows.length;
+        let ry2 = partyTop;
+        rows.forEach((cols, i) => {
+            ry2 = cellRow(page, innerX, ry2, innerW, cols, { h: rowH, top: i > 0 });
+        });
     }
+    my = partyTop - partyH - 5;
 
     /* Pieces, description, weight. */
     page.rect(midL, my - 15, midW, 15, { grey: RULE });
@@ -724,8 +804,8 @@ function ticketSheet(page, { charges = true, ply = '', paper = '' } = {}) {
     my -= 20;
 
     /* Special instructions, the big box. It takes whatever is left above
-       the two signature lines, so the ticket always ends flush. */
-    const notesH = Math.max(26, my - (T.bottom + 36));
+       the signature lines, so the ticket always ends flush. */
+    const notesH = Math.max(26, my - (T.bottom + 58));
     page.rect(midL, my - notesH, midW, notesH, { grey: RULE });
     page.text('SPECIAL INSTRUCTIONS', midL + 3, my - 7, { size: 4.8, grey: SOFT });
     addField('text', 'Special instructions',
@@ -738,19 +818,32 @@ function ticketSheet(page, { charges = true, ply = '', paper = '' } = {}) {
         { label: '3rd party billing', w: 1.7 }, { label: 'C.O.D.', w: 1 },
     ]);
     my -= 19;
-    page.text('$50 declared value unless specified, not to exceed $500.00.', midL, my - 4, { size: 4.8, grey: SOFT });
+    page.text('$50 DOLLARS DECLARED VALUE UNLESS SPECIFIED NOT TO EXCEED $500.00',
+        midL, my - 4, { size: 4.8, grey: SOFT });
     my -= 11;
 
-    /* The two signature lines, side by side as theirs are. */
+    /* ── TWO SIGNATURE ROWS, NOT ONE.
+     *
+     * The printed pad has the two print lines and then PATIENT SIGNATURE
+     * and DATE beneath them, and the second row is the one that matters:
+     * a printed name is not a signature, and the proof of delivery this
+     * sheet stands in for is the signature. Ours stopped at the print row,
+     * which is the gap this redraw closes. */
     const half = (midW - 12) / 2;
-    const signs = [['Received in good order (print)', midL], ['Return (print)', midL + half + 12]];
-    signs.forEach(([label, x]) => {
-        page.text(label.toUpperCase(), x, my - 5, { size: 4.8, grey: SOFT });
-        page.line(x, my - 15, x + half, my - 15, { width: 0.9, grey: RULE });
-        addField('text', label, [x, my - 14, x + half, my - 6], { size: 8 });
-    });
+    const rows2 = [
+        [['Received in good order (print)', 'Return (print)']],
+        [['Patient signature', 'Date']],
+    ];
+    for (const [[leftLabel, rightLabel]] of rows2) {
+        [[leftLabel, midL], [rightLabel, midL + half + 12]].forEach(([label, x]) => {
+            page.text(String(label).toUpperCase(), x, my - 5, { size: 4.8, grey: SOFT });
+            page.line(x, my - 15, x + half, my - 15, { width: 0.9, grey: RULE });
+            addField('text', String(label), [x, my - 14, x + half, my - 6], { size: 8 });
+        });
+        my -= 20;
+    }
 
-    /* ── right column: driver, then services and charges ────────────── */
+    /* ── right column: driver, then services ────────────────────────── */
     let ry = y;
     for (const label of ['Driver name', 'Driver number']) {
         page.rect(midR + 8, ry - 20, rightW, 20, { grey: RULE });
@@ -771,8 +864,12 @@ function ticketSheet(page, { charges = true, ply = '', paper = '' } = {}) {
     page.rect(midR + 8, ry - tableH, tableW, tableH, { grey: RULE });
     page.text('SERVICES', midR + 11, ry - 8, { size: 5, grey: SOFT });
     page.line(midR + 8, ry - 12, midR + 8 + tableW, ry - 12, { width: 0.5, grey: RULE });
+    /* NO `CHARGES` HEADER AND NO `IZY OFFICE USE ONLY` CAPTION. Neither is
+       on the printed pad, and neither was ever the control -- ticket 5.12
+       is enforced by the column being ABSENT from the driver and patient
+       plies, which is unchanged below. A caption is a note; the three
+       artwork files are the thing that works. */
     if (charges) {
-        page.text('CHARGES', colSplit + 3, ry - 8, { size: 5, grey: SOFT });
         page.line(colSplit, ry, colSplit, ry - tableH, { width: 0.4, grey: 0.78 });
     }
 
@@ -786,23 +883,24 @@ function ticketSheet(page, { charges = true, ply = '', paper = '' } = {}) {
         }
     });
 
-    if (charges) {
-        page.text('IZY OFFICE USE ONLY', midR + 8, ry - tableH - 8, { size: 4.8, grey: SOFT });
-    } else {
+    if (!charges) {
         /* Said on the ply, so a driver holding one knows the blank is
            deliberate rather than a misprint, and does not go looking for
-           the figures on somebody else's copy. */
+           the figures on somebody else's copy. Kept where the office ply
+           now says nothing, because this one is not on the pad either --
+           but a driver's copy that silently lost a column is worse than a
+           pad that gained a line of small print. */
         page.text('CHARGES NOT SHOWN ON THIS COPY', midR + 8, ry - tableH - 8, { size: 4.8, grey: SOFT });
     }
 
     /* Which ply this is, the way a multi-part form names its copies so the
        printer and a courier agree on the colours. */
     if (ply !== '') {
-        page.textRight(`${paper} — ${ply}`.toUpperCase(), T.right, T.bottom - 4,
+        page.textRight(`${paper} - ${ply}`.toUpperCase(), T.right, T.bottom - 4,
             { size: 5.2, font: 'Helvetica-Bold', grey: SOFT });
     }
 
-    return ry - tableH - 8;
+    return Math.min(ry - tableH - 8, my);
 }
 
 /* ─── MEASURE, THEN PLACE. The parts are not equal thirds.
