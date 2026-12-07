@@ -249,3 +249,75 @@ describe('how far the clusterer reaches', () => {
         expect(res.body.failed.some((f) => f.orderId === theirs)).toBe(true);
     });
 });
+
+/* ───────────── a disclosure the size of the question (7 December)
+ *
+ * locateDeliveries has taken a siteId since it was lifted out of the route,
+ * and the route never passed one -- so settling one order's ZIP on 18
+ * November sent 338 delivery addresses to the provider to answer a question
+ * about one of them.
+ *
+ * The parameter existed. Only the route was wider than it needed to be.
+ */
+describe('narrowing the lookup to one counter', () => {
+    it('leaves the other counter’s deliveries untouched', async () => {
+        const mine = await order('1400 Rehearsal Way');
+        const theirs = await order('1500 Rehearsal Way', otherSiteId);
+
+        const res = await admin.post(`${UH}/geocode/orders?siteId=${siteId}`).send({ serviceDate: DAY });
+        expect(res.status, res.text).toBe(201);
+
+        const statusOf = async (id) =>
+            String((await sql('SELECT geocode_status FROM orders WHERE id = ?', [id])).rows[0].geocode_status);
+
+        /* `failed` because this suite configures no provider: the point is
+           that it was TRIED here and not there. */
+        expect(await statusOf(mine), 'this counter was looked up').toBe('failed');
+        expect(await statusOf(theirs), 'the other counter was not sent anywhere').toBe('pending');
+    });
+
+    it('takes the site in the body as well as the query', async () => {
+        const theirs = await order('1600 Rehearsal Way', otherSiteId);
+
+        const res = await admin.post(`${UH}/geocode/orders`).send({ serviceDate: DAY, siteId });
+        expect(res.status, res.text).toBe(201);
+        expect(res.body.failed.some((f) => f.orderId === theirs)).toBe(false);
+    });
+
+    it('refuses a site that is not on this project, rather than looking up nothing', async () => {
+        /* THE IMPORTANT ONE. A site id belonging to somewhere else selects
+           no rows, and "0 pending" reads as "this day is already done" --
+           the most misleading answer there is to give somebody about a
+           disclosure they are trying to make. */
+        const res = await admin.post(`${UH}/geocode/orders?siteId=99999`).send({ serviceDate: DAY });
+        expect(res.status).toBe(404);
+        expect(res.body.code).toBe('geocode.noSuchSite');
+    });
+
+    it('refuses a site that is not a number either', async () => {
+        const res = await admin.post(`${UH}/geocode/orders?siteId=green`).send({ serviceDate: DAY });
+        expect(res.status).toBe(404);
+        expect(res.body.code).toBe('geocode.noSuchSite');
+    });
+
+    it('still covers every counter when no site is named', async () => {
+        const theirs = await order('1700 Rehearsal Way', otherSiteId);
+
+        const res = await admin.post(`${UH}/geocode/orders`).send({ serviceDate: DAY });
+        expect(res.status, res.text).toBe(201);
+        expect(res.body.siteId).toBeNull();
+        expect(res.body.failed.some((f) => f.orderId === theirs)).toBe(true);
+    });
+
+    it('records which counter in the audit, because how WIDE is half the question', async () => {
+        await order('1800 Rehearsal Way');
+        await admin.post(`${UH}/geocode/orders?siteId=${siteId}`).send({ serviceDate: DAY });
+
+        const row = (await sql(
+            "SELECT detail FROM audit_events WHERE action = 'order.geocode' ORDER BY id DESC LIMIT 1",
+        )).rows[0];
+        const detail = JSON.parse(String(row.detail));
+        expect(detail.siteId).toBe(siteId);
+        expect(String(row.detail)).not.toMatch(/Rehearsal|Geo Patient/i);
+    });
+});

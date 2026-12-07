@@ -339,8 +339,49 @@ export function createGeocodeRouter(
             return;
         }
 
+        /* ── ONE COUNTER, WHEN THAT IS ALL THAT IS BEING ASKED ABOUT
+         *
+         * 7 December 2026. locateDeliveries has taken a siteId since it was
+         * lifted out of this route, and this route never passed one, so a
+         * lookup was always a whole service date. Settling one order's ZIP
+         * that day sent 338 addresses to the provider to answer a question
+         * about one of them.
+         *
+         * A disclosure of protected health information should be the size
+         * of the question. The parameter already existed; only the route
+         * was wider than it needed to be.
+         *
+         * STILL THE WHOLE DAY BY DEFAULT, because that is what the clusterer
+         * and the mileage path want and narrowing them would be a different
+         * change. Omitted means every counter, exactly as before.
+         *
+         * CHECKED AGAINST THIS PROJECT, not merely parsed. A site id from
+         * another project would select nothing and report "0 pending",
+         * which reads as "this day is already done" -- the most misleading
+         * possible answer to give somebody about a disclosure. */
+        const siteParam = String(req.query['siteId'] ?? req.body?.siteId ?? '').trim();
+        let siteId: number | undefined;
+        if (siteParam !== '') {
+            const n = Number(siteParam);
+            const found = Number.isInteger(n) && n > 0
+                ? (await client.execute({
+                    sql: 'SELECT id, name FROM sites WHERE project_id = ? AND id = ?',
+                    args: [req.project!.id, n],
+                })).rows[0]
+                : undefined;
+            if (!found) {
+                res.status(404).json({
+                    error: `There is no pickup location ${siteParam} on this project.`,
+                    code: 'geocode.noSuchSite',
+                });
+                return;
+            }
+            siteId = n;
+        }
+
         const { pending, located, failed, stopped } = await locateDeliveries({
             client, lookup, projectId: req.project!.id, serviceDate,
+            ...(siteId === undefined ? {} : { siteId }),
         });
 
         /* COUNTS, AND THE DAY. The audit trail has to be able to answer
@@ -348,6 +389,10 @@ export function createGeocodeRouter(
            itself becoming a second copy of them. */
         await req.audit('order.geocode', 'project', String(req.project!.id), {
             serviceDate,
+            /* Which counter, or that it was all of them. An audit row
+               reading only "2026-11-18, 338 disclosed" cannot answer how
+               wide the disclosure was, and that is half the question. */
+            siteId: siteId ?? null,
             pending,
             located: located.length,
             failed: failed.length,
@@ -358,6 +403,7 @@ export function createGeocodeRouter(
 
         res.status(201).json({
             serviceDate,
+            siteId: siteId ?? null,
             pending,
             located,
             failed,

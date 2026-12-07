@@ -3,6 +3,7 @@
  *
  *   node server/scripts/locate-deliveries.mjs --date 2026-11-18 \
  *       --base https://logs.izyglobalservices.com
+ *   node server/scripts/locate-deliveries.mjs --date 2026-11-18 --site pavilion
  *   ... --apply --i-mean-production
  *
  * ─────────────────────────────────────────────────────────────────────────
@@ -40,11 +41,15 @@
  * wants.
  *
  * ─────────────────────────────────────────────────────────────────────────
- * ONE DATE, THE WHOLE DAY. The underlying function takes a siteId and the
- * route does not pass one, so a lookup is a service date's worth of
- * addresses even when one order prompted it. Narrowing it is a change to
- * the route, noted here rather than worked around with a wider disclosure
- * dressed up as a smaller one.
+ * NARROW IT TO ONE COUNTER WHEN THAT IS THE QUESTION.
+ *
+ * --site takes a pharmacy code and looks up only that counter's deliveries
+ * on the date. A disclosure should be the size of the question being
+ * asked: settling one order's ZIP on 18 November sent 338 addresses to the
+ * provider, and all but a handful were nobody's business that day.
+ *
+ * Omitted, it is the whole service date, which is what the clusterer and
+ * the mileage path want and what every caller before today got.
  *
  * NO ADDRESS IS PRINTED. The endpoint answers in order ids and reasons for
  * exactly this reason, and nothing here adds to that.
@@ -68,6 +73,7 @@ const project = value('project', 'uh');
 const user = value('user', 'admin');
 const isLocal = /^https?:\/\/(localhost|127\.0\.0\.1|\[::1\])(:|\/|$)/i.test(base);
 const date = value('date').trim();
+const siteCode = value('site').trim().toLowerCase();
 const apply = has('apply');
 
 const say = (s = '') => console.log(s);
@@ -117,6 +123,7 @@ async function main() {
     say(`  SERVER   ${base}${isLocal ? '   (this laptop)' : '   ** NOT this laptop **'}`);
     say(`  PROJECT  ${project}`);
     say(`  DATE     ${date}`);
+    say(`  COUNTER  ${siteCode === '' ? 'every pharmacy on this date' : siteCode}`);
     say(`  MODE     ${apply ? '** SENDING ADDRESSES TO THE PROVIDER **' : 'read only -- nothing is sent'}`);
     say('');
 
@@ -158,11 +165,35 @@ async function main() {
     line('Located so far', patientAddresses.located);
     say('');
 
+    /* The code is resolved here rather than passed through, so a typo is a
+       sentence naming the nine counters and not a lookup that quietly
+       covered a different one -- or, worse, none, which would report "0
+       pending" and read as "this day is already done". */
+    let siteId = null;
+    if (siteCode !== '') {
+        const sites = await call(`${api}/sites`);
+        const list = Array.isArray(sites.body) ? sites.body : [];
+        const found = list.find((s) => String(s.code).toLowerCase() === siteCode);
+        if (!found) {
+            say(`  No pharmacy with code "${siteCode}" on project ${project}.`);
+            say(`  Codes: ${list.map((s) => s.code).join(', ')}`);
+            return finish(1);
+        }
+        siteId = Number(found.id);
+        say('  NARROWED');
+        line('Counter', `${found.name} (${found.code})`);
+        say('    Only this counter\'s deliveries on this date are looked up. Addresses');
+        say('    dispatched from the other pharmacies that day are not sent anywhere.');
+        say('');
+    }
+
+    const query = `serviceDate=${date}${siteId === null ? '' : `&siteId=${siteId}`}`;
+
     if (!apply) {
         say('  WHAT --apply WOULD DO');
-        say(`    Send every delivery address on ${date} that has NO coordinates yet to`);
-        say(`    ${provider.name}. An address already located is not sent again, and a`);
-        say('    repeat of one already looked up is answered from this database.');
+        say(`    Send every ${siteCode === '' ? '' : `${siteCode} `}delivery address on ${date} that has NO coordinates`);
+        say(`    yet to ${provider.name}. An address already located is not sent again,`);
+        say('    and a repeat of one already looked up is answered from this database.');
         say('');
         say('    How many that is, is known only to the endpoint that does it. This');
         say('    script will not run a second query to guess at the number.');
@@ -171,7 +202,7 @@ async function main() {
         return;
     }
 
-    const res = await call(`${api}/geocode/orders?serviceDate=${date}`, 'POST');
+    const res = await call(`${api}/geocode/orders?${query}`, 'POST');
     if (res.status !== 201) {
         say(`  Refused (HTTP ${res.status}). ${res.body?.error ?? ''}`);
         return finish(1);
