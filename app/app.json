@@ -9,6 +9,9 @@
     "ios": {
       "supportsTablet": false,
       "bundleIdentifier": "com.izyglobalservices.courier",
+      "config": {
+        "usesNonExemptEncryption": false
+      },
       "infoPlist": {
         "UIBackgroundModes": [
           "location"
@@ -44,7 +47,7 @@
           "locationAlwaysAndWhenInUsePermission": "Dispatch shows your position on the board while you are on shift, including when the app is in the background. Tracking starts when you go on shift and stops when you finish. It is never recorded outside a shift.",
           "locationWhenInUsePermission": "Dispatch shows your position on the board while you are on shift, so they can tell whether a delivery is going to make its deadline.",
           "locationAlwaysPermission": "Dispatch shows your position on the board while you are on shift. Tracking starts when you go on shift and stops when you finish.",
-          "motionUsagePermission": false
+          "motionUsagePermission": "TAG Courier does not use motion or fitness data. Apple requires this message because a location component included in the app is able to ask for it; the app never does."
         }
       ]
     ],

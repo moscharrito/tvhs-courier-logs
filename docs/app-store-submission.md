@@ -187,10 +187,16 @@ Things that are done:
       to install on a current Expo Go, and below the Play Store's rolling
       target-API requirement, so it could not have been submitted at all.
       Verified by `expo prebuild` rather than assumed
-- [x] `NSMotionUsageDescription` is deliberately omitted
-      (`motionUsagePermission: false`). The plugin adds it by default, and a
-      permission string for motion data would have contradicted the table
-      above, which says we do not collect it
+- [x] `NSMotionUsageDescription` is present, and says the app does not use
+      motion data. **It was deliberately omitted (`motionUsagePermission:
+      false`) until Apple refused the first upload for it** (ITMS-90683,
+      build 1, 6 December 2026). `expo-location` compiles its CoreMotion code
+      into every build whether or not anything calls it, Apple's upload check
+      finds the reference, and a referenced API needs a purpose string even
+      when it is never used. The app still never asks for motion data, so the
+      prompt cannot appear and the table above, which says we do not collect
+      it, is still true. The string says so in as many words rather than
+      inventing a use
 - [x] Background modes declared for iOS, foreground service for Android
 - [x] A release build refuses to point at localhost or plain HTTP (ticket 7.6)
 - [x] Tracking scoped to a shift, enforced on the server, not only in the app
