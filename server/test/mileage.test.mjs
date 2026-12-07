@@ -42,17 +42,24 @@ const sql = (q, args = []) => client.execute({ sql: q, args });
 let seq = 0;
 /** An out-of-area delivery that reached a door, optionally with a position
  *  recorded on arrival and optionally with its address located. */
-async function outOfAreaDelivery({ arrival = FAR, arrivalType = 'arrived', located = null, status = 'delivered' } = {}) {
+async function outOfAreaDelivery({
+    arrival = FAR, arrivalType = 'arrived', located = null, status = 'delivered',
+    /* Defaulted to what every existing case here uses, so adding them
+       changes nothing above. The flat-zone block below is the only caller
+       that needs another counter or another date, and it needs both: the
+       rule is keyed on the pharmacy AND dated. */
+    site = null, day = DAY,
+} = {}) {
     seq += 1;
     const created = await admin.post(`${UH}/orders`).send({
-        siteId, serviceType: 'stat', recipientName: `Far Recipient ${seq}`,
+        siteId: site ?? siteId, serviceType: 'stat', recipientName: `Far Recipient ${seq}`,
         addressLine: `${seq} Far Road`, zip: '78006', description: 'Oral solids',
         quantity: 1, externalRef: `RX-FAR-${seq}`, signatureRequired: false,
     });
     expect(created.status, created.text).toBe(201);
     const id = created.body.id;
     // Out of area is a null zone, and the door has been reached.
-    await sql('UPDATE orders SET zone = NULL, service_date = ?, status = ? WHERE id = ?', [DAY, status, id]);
+    await sql('UPDATE orders SET zone = NULL, service_date = ?, status = ? WHERE id = ?', [day, status, id]);
     /* What the geocoder would have written, had the address been looked up.
        Orders are created without coordinates: the importer does not geocode
        and neither does this endpoint. */
@@ -63,7 +70,7 @@ async function outOfAreaDelivery({ arrival = FAR, arrivalType = 'arrived', locat
         await sql(
             `INSERT INTO custody_events (project_id, order_id, type, at, actor, from_status, to_status, lat, lng)
              VALUES (?, ?, ?, ?, 'far.courier', 'picked_up', 'picked_up', ?, ?)`,
-            [projectId, id, arrivalType, `${DAY}T14:00:00.000Z`, arrival.lat, arrival.lng],
+            [projectId, id, arrivalType, `${day}T14:00:00.000Z`, arrival.lat, arrival.lng],
         );
     }
     return id;
@@ -396,5 +403,94 @@ describe('over HTTP', () => {
         const res = await admin.get(`${UH}/geocode`);
         expect(res.body.outOfAreaMileage.basis).toBe(GPS_BASIS);
         expect(res.body.outOfAreaMileage.measure).toBe('POST /uh/geocode/mileage');
+    });
+});
+
+/* ─────────────────────────────────────────────────────────────────────────
+ * A PHARMACY THAT BILLS FLAT, WHICH IS NOT AN OUT-OF-AREA PROBLEM AT ALL.
+ *
+ * `o.zone IS NULL` is the raw column and it answers the wrong question. BC3
+ * has no ZIP column, so every one of its rows is unzoned -- and since 15
+ * November every one of them bills at zone 1 flat, because the packages go
+ * out by FedEx and nobody drives to the address.
+ *
+ * Before 7 December this query swept all of them in. It measured 4,337
+ * miles of consignments nobody carried on one fortnight, --record would
+ * have stamped those miles onto the orders, and the dry run reported 31
+ * out-of-area deliveries for a period whose invoice has two. That last one
+ * is the real cost: the figure was read as $8,458 of unbilled work, and the
+ * other 29 were BC3, already billed as zone 1 and already on the document.
+ *
+ * Nothing was ever billed wrongly -- priceOrder applies the flat rule before
+ * the per-mile branch can see the null -- so these tests are about the
+ * measurement agreeing with the pricing on which deliveries the question
+ * applies to at all.
+ */
+describe('a counter that bills flat has no journey to measure', () => {
+    /* FLAT_ZONE_SITES puts the BC3 rule at 2026-11-15. Both sides of that
+       date are tested: the rule is dated, and a test that only proved the
+       site was excluded would pass just as well against a version that
+       dropped the date and silently changed what October bills. */
+    const AFTER = '2026-11-20';
+    const BEFORE = '2026-11-14';
+    let bc3;
+
+    beforeAll(async () => {
+        await sql('UPDATE sites SET lat = ?, lng = ? WHERE id = ?', [PHARMACY.lat, PHARMACY.lng, siteId]);
+        const find = async () => {
+            const rs = await sql("SELECT id FROM sites WHERE project_id = ? AND code = 'bc3'", [projectId]);
+            return rs.rows[0] ? Number(rs.rows[0].id) : null;
+        };
+        bc3 = await find();
+        if (bc3 === null) {
+            await sql(
+                `INSERT INTO sites (project_id, code, name, address_line, city, state, zip)
+                 VALUES (?, 'bc3', 'Business Center III', '4502 Medical Dr', 'San Antonio', 'TX', '78229')`,
+                [projectId],
+            );
+            bc3 = await find();
+        }
+        /* Geocoded, so that nothing below can pass for the wrong reason: an
+           unlocated pharmacy is refused by a different branch entirely. */
+        await sql('UPDATE sites SET lat = ?, lng = ? WHERE id = ?', [PHARMACY.lat, PHARMACY.lng, bc3]);
+    });
+
+    it('leaves it out of the measurement entirely, fix at the door or not', async () => {
+        const id = await outOfAreaDelivery({ site: bc3, day: AFTER });
+        const result = await measure({ from: AFTER, to: AFTER });
+
+        expect(result.measured.some((m) => m.orderId === id)).toBe(false);
+        /* AND NOT BLOCKED EITHER, which is the half that is easy to get
+           wrong. A blocked row is a line somebody is asked to go and fix;
+           this one is not a problem, it is a different kind of delivery. */
+        expect(result.blocked.some((b) => b.orderId === id)).toBe(false);
+        expect(result.considered).toBe(0);
+    });
+
+    it('records no mileage on it, so --record cannot stamp a figure that means nothing', async () => {
+        const id = await outOfAreaDelivery({ site: bc3, day: AFTER });
+        await measureOutOfArea(client, { projectId, from: AFTER, to: AFTER });
+
+        const row = (await sql('SELECT out_of_area_miles, out_of_area_basis FROM orders WHERE id = ?', [id])).rows[0];
+        expect(row.out_of_area_miles).toBeNull();
+        /* Not toBeNull: the column defaults to the empty string on insert,
+           so "still null" would be a claim about the default rather than
+           about this function. What matters is that neither measurement
+           stamped its name on a delivery it never measured. */
+        expect([GPS_BASIS, ADDRESS_BASIS]).not.toContain(row.out_of_area_basis);
+    });
+
+    it('still measures that same counter before the rule starts', async () => {
+        const id = await outOfAreaDelivery({ site: bc3, day: BEFORE });
+        const result = await measure({ from: BEFORE, to: BEFORE });
+
+        expect(result.measured.some((m) => m.orderId === id)).toBe(true);
+    });
+
+    it('still measures another pharmacy on the same day', async () => {
+        const id = await outOfAreaDelivery({ day: AFTER });
+        const result = await measure({ from: AFTER, to: AFTER });
+
+        expect(result.measured.some((m) => m.orderId === id)).toBe(true);
     });
 });

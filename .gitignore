@@ -288,3 +288,17 @@ dryruns.ps1
 invoice-check.ps1
 invoice-check.txt
 open-invoice.ps1
+
+# Takes the "Out of area delivery" row on an invoice apart: every line, its
+# miles, the rate in force, and the multiplication redone. Read-only.
+# Prompts for the admin password and clears it; never holds one.
+ooa-audit.ps1
+
+# Corrects the destination ZIP on one delivery, and the zone and pay band
+# the ZIP decides. Goes to the database directly, so it prompts for the
+# Turso URL and token and clears both; never holds either.
+fix-zip.ps1
+
+# Looks up the delivery addresses on one service date. Prompts for the
+# admin password and clears it; never holds one.
+locate-day.ps1

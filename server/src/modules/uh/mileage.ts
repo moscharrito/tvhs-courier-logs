@@ -64,6 +64,7 @@
 
 import type { Client } from '@libsql/client';
 import { haversineMiles } from './sequencing';
+import { FLAT_ZONE_SITES } from './order-pricing';
 
 /** Recorded on the order so an invoice can say where the number came from. */
 export const GPS_BASIS = 'gps-straight-line';
@@ -242,6 +243,46 @@ export async function resolveMissingMiles(
     let filter = '';
     if (siteId !== undefined && siteId !== null) { filter = ' AND o.site_id = ?'; args.push(siteId); }
 
+    /* ── A COUNTER THAT BILLS FLAT HAS NO JOURNEY TO MEASURE, 7 December 2026
+     *
+     * `o.zone IS NULL` is the raw column, and it is not the same question as
+     * "is this delivery billed per mile". BC3 has no ZIP column at all, so
+     * every one of its rows arrives unzoned -- and since 15 November every
+     * one of them bills at zone 1 flat, because the packages go out by FedEx
+     * and nobody drives to the address (FLAT_ZONE_SITES in order-pricing.ts).
+     *
+     * So this query was pulling the whole of BC3 into an out-of-area
+     * measurement, and three things followed from that.
+     *
+     *   IT MEASURED JOURNEYS NOBODY MADE. 4,337 miles of FedEx consignments
+     *   on the 15-28 November period alone, geocoded one address at a time.
+     *
+     *   --record WOULD HAVE WRITTEN THEM. measureOutOfArea stamps
+     *   out_of_area_miles on every row it measures. On a BC3 order that is
+     *   a mileage figure against a delivery that has no mileage basis, and
+     *   it would sit there looking authoritative for ever.
+     *
+     *   AND EVERY DIAGNOSTIC BUILT ON IT OVERSTATED THE PROBLEM. The dry run
+     *   reported 31 out-of-area deliveries in a period whose invoice has two.
+     *   The other 29 were BC3, already billed as zone 1 and already on the
+     *   document. A number that wrong is worse than no number: it was read
+     *   as $8,458 of unbilled work and it was nothing of the kind.
+     *
+     * Nothing here was ever billed wrongly -- priceOrder applies the flat
+     * rule BEFORE the per-mile branch can see the null, so a BC3 line has
+     * always come out at zone 1. This is the measurement agreeing with the
+     * pricing about which deliveries the question even applies to.
+     *
+     * THE PREDICATE IS GENERATED FROM THE RULE, never typed. Same as the
+     * orders filter and the board filter: `bc3` appears in one array in one
+     * file, and a second site added there reaches all three without anybody
+     * remembering this one. */
+    let flatFilter = '';
+    for (const rule of FLAT_ZONE_SITES) {
+        flatFilter += " AND NOT (o.service_date >= ? AND LOWER(COALESCE(st.code, '')) = ?)";
+        args.push(rule.from, rule.site);
+    }
+
     const rs = await client.execute({
         /* o.lat and o.lng ARE A PATIENT'S HOME, and this is the one query in
            the invoicing path that reads them. They are turned into a mile
@@ -285,7 +326,7 @@ export async function resolveMissingMiles(
               WHERE o.project_id = ? AND o.service_date >= ? AND o.service_date <= ?
                 AND o.zone IS NULL
                 AND o.status IN ('delivered', 'failed')
-                AND o.out_of_area_miles IS NULL${filter}`,
+                AND o.out_of_area_miles IS NULL${filter}${flatFilter}`,
         args,
     });
     const rows = rs.rows as unknown as Row[];
