@@ -798,9 +798,16 @@ export function Stop() {
                                         and could not photograph it there --
                                         or who recorded the delivery before
                                         the pharmacy stamped anything -- has
-                                        no other way to attach it, and the
-                                        evidence route appends rather than
-                                        overwrites. */}
+                                        no other way to attach it.
+
+                                        THE LABEL MEANS BOTH HALVES, since 7
+                                        December: with no receipt on the
+                                        delivery this adds one, and with one
+                                        already there the new photograph
+                                        replaces it and the old picture is
+                                        destroyed. The route appended either
+                                        way until then, which is how a
+                                        delivery came to hold two. */}
                                     {order.controlled === true && (
                                         <CardButton
                                             title="Add or replace the stamped receipt"
@@ -811,15 +818,18 @@ export function Stop() {
                                         />
                                     )}
                                     {/* ONLY ON A DRY RUN, and adding is the
-                                        point rather than replacing. A driver
+                                        point as much as replacing. A driver
                                         who recorded the attempt without a
                                         picture -- in a hurry, or because the
                                         slot is optional and they skipped it
                                         -- had no second way in, which is the
                                         gap that made a return recorded
-                                        without its sheet unrepairable. The
-                                        server refuses this kind on anything
-                                        that was handed over. */}
+                                        without its sheet unrepairable. A
+                                        second photograph replaces the first
+                                        rather than joining it, same as the
+                                        receipt above. The server refuses
+                                        this kind on anything that was handed
+                                        over. */}
                                     {order.status === 'failed' && (
                                         <CardButton
                                             title="Add or replace the photo"

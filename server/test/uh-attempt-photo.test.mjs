@@ -350,13 +350,23 @@ describe('adding the photograph afterwards', () => {
            this is looking for, and it answers 302 either way. */
         const key = String((await sql('SELECT s3_key FROM files WHERE id = ?', [second])).rows[0].s3_key);
         expect(img.headers.location).toContain(key.split('/').pop());
-        /* And both rows survive: replacement by appending, the standing
-           rule in pod-photos.ts. */
+        /* AND ONLY ONE ROW SURVIVES, since 7 December 2026.
+         *
+         * It used to be both. "Add or replace the photo" appended, like
+         * every other amendment, so a dry run whose sheet was photographed
+         * twice held two -- and the delivery's own file list showed both,
+         * which is how it was reported from production for the signed form.
+         * The slot now means what its label says: nothing there, one is
+         * added; one there, it is replaced and the first is destroyed.
+         *
+         * Asserted as the newest ID rather than as a count of one, because
+         * "one row" would also pass if the replacement had destroyed the
+         * picture being served two lines above. */
         const kept = (await sql(
             "SELECT id FROM files WHERE project_id = ? AND order_id = ? AND kind = 'exception'",
             [projectId, order.id],
-        )).rows;
-        expect(kept.length).toBe(2);
+        )).rows.map((r) => Number(r.id));
+        expect(kept).toEqual([second]);
     });
 
     it('refuses it on a delivery that was handed over', async () => {

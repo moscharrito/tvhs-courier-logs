@@ -42,6 +42,7 @@
     "settings:show": "node scripts/settings-show.mjs",
     "set-billing": "node scripts/set-billing.mjs",
     "measure:zones": "tsx scripts/measure-pay-zones.mjs",
+    "purge:replaced": "node scripts/purge-replaced-photos.mjs",
     "fix:zip": "tsx scripts/fix-order-zip.mjs",
     "backfill:zones": "tsx scripts/backfill-pay-zones.mjs"
   },

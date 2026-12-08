@@ -237,8 +237,11 @@ describe('the paperwork on a controlled delivery', () => {
 
     it('lets a courier attach the receipt after the delivery was recorded', async () => {
         /* Adding, not only replacing: a courier handed a stamped receipt at
-           a door where they could not photograph it has no other route, and
-           the evidence endpoint appends rather than overwrites. */
+           a door where they could not photograph it has no other route.
+           The route REPLACES a second one since 7 December rather than
+           joining it -- see "replaces every kind the screen offers" -- and
+           this is the other half of that label, where there is nothing on
+           the delivery yet. */
         const ada = await courierAgent('ada.courier');
         const order = await pickedUpOrder({ controlled: true });
         await ada.post(`${ORDERS}/${order.id}/deliver`)
@@ -644,27 +647,174 @@ describe('a photograph that was no good', () => {
         expect(String(note.reason)).toMatch(/after the delivery was recorded/);
     });
 
-    it('leaves the old photograph where an investigation can still find it', async () => {
-        /* Replacement by appending, which is the only kind this system
-           does. pod-photos.ts takes the newest stored one of each kind, so
-           the document corrects itself without anything being destroyed. */
+    /* ─── ONE DELIVERY, ONE PHOTOGRAPH OF EACH KIND. 7 December 2026.
+     *
+     * "When a user tries to reupload a signed form, the system does not
+     * remove the initial upload, rather it lists the new one and the initial
+     * upload." Reported from production. Every document was right --
+     * pod-photos.ts has always taken the newest -- and the delivery itself
+     * was not: the replaced row stayed bound to it.
+     *
+     * The old picture is now destroyed, object then row. These tests run
+     * with no bucket configured, which is the ordinary test environment, so
+     * what they prove is that the ROW goes and the count says the object was
+     * left behind. The bucket half is one `try` around deleteFromBucket,
+     * exercised the same way removeObjects in order-delete.ts is. */
+
+    /** What the delivery's own file list shows, as a driver or a dispatcher
+     *  is given it. This is the listing that showed two. */
+    async function listed(agent, orderId) {
+        const res = await agent.get(`/api/projects/uh/uh/files?orderId=${orderId}`);
+        expect(res.status, res.text).toBe(200);
+        return res.body;
+    }
+
+    const rowsOf = async (orderId, kind) => (await sql(
+        'SELECT id FROM files WHERE order_id = ? AND kind = ? ORDER BY id', [orderId, kind],
+    )).rows.map((r) => Number(r.id));
+
+    it('destroys the photograph it replaces, so the delivery has one form', async () => {
         const { order, ada } = await delivered();
-        const first = (await sql(
-            "SELECT id FROM files WHERE order_id = ? AND kind = 'courier_form' ORDER BY id DESC LIMIT 1",
-            [order.id],
-        )).rows[0].id;
+        const first = (await rowsOf(order.id, 'courier_form'))[0];
+        expect(first).toBeGreaterThan(0);
 
         const better = await storedFileOf('courier_form');
-        await ada.post(`${ORDERS}/${order.id}/evidence`).send({ fileId: better, kind: 'courier_form' });
+        const res = await ada.post(`${ORDERS}/${order.id}/evidence`)
+            .send({ fileId: better, kind: 'courier_form', note: 'The first one was blurred' });
+        expect(res.status, res.text).toBe(201);
+        expect(res.body.replaced).toBe(1);
 
-        const bound = (await sql(
-            "SELECT id FROM files WHERE order_id = ? AND kind = 'courier_form' ORDER BY id",
-            [order.id],
-        )).rows.map((r) => Number(r.id));
-        expect(bound).toContain(Number(first));
-        expect(bound).toContain(better);
-        /* Newest last, which is the one the proof of delivery will print. */
-        expect(bound[bound.length - 1]).toBe(better);
+        expect(await rowsOf(order.id, 'courier_form')).toEqual([better]);
+        const forms = (await listed(ada, order.id)).filter((f) => f.kind === 'courier_form');
+        expect(forms.map((f) => f.id)).toEqual([better]);
+    });
+
+    it('says what it could not reach in the bucket rather than hiding it', async () => {
+        /* No bucket in this environment, so the object survives and the row
+           does not. The record is the defect; the orphan is a cleanup, and
+           it is counted so somebody knows there is one. */
+        const { order, ada } = await delivered();
+        const res = await ada.post(`${ORDERS}/${order.id}/evidence`)
+            .send({ fileId: await storedFileOf('courier_form'), kind: 'courier_form' });
+        expect(res.body.replaced).toBe(1);
+        expect(res.body.leftInBucket).toBe(1);
+    });
+
+    it('replacing three times leaves one standing', async () => {
+        const { order, ada } = await delivered();
+        let last = null;
+        for (const _ of [1, 2, 3]) {
+            last = await storedFileOf('courier_form');
+            const res = await ada.post(`${ORDERS}/${order.id}/evidence`).send({ fileId: last, kind: 'courier_form' });
+            expect(res.status, res.text).toBe(201);
+            expect(res.body.replaced).toBe(1);
+        }
+        expect(await rowsOf(order.id, 'courier_form')).toEqual([last]);
+    });
+
+    it('replaces every kind the screen offers, not only the signed form', async () => {
+        /* The four buttons are "Replace the signed form", "Replace the ID
+           photo", "Add or replace the stamped receipt" and "Add or replace
+           the photo". All four mean it: nothing there, one is added; one
+           there, it is replaced. Before today all four appended. */
+        const ada = await courierAgent('ada.courier');
+        for (const kind of ['courier_form', 'patient_id', 'stamped_receipt']) {
+            const order = await pickedUpOrder({ controlled: true });
+            await ada.post(`${ORDERS}/${order.id}/deliver`)
+                .send({ signedName: 'Ines Vargas', courierFormFileId: await storedForm() });
+
+            const first = await storedFileOf(kind);
+            expect((await ada.post(`${ORDERS}/${order.id}/evidence`)
+                .send({ fileId: first, kind })).status).toBe(201);
+            const second = await storedFileOf(kind);
+            const res = await ada.post(`${ORDERS}/${order.id}/evidence`).send({ fileId: second, kind });
+            expect(res.status, res.text).toBe(201);
+            expect(res.body.replaced, kind).toBe(1);
+            expect(await rowsOf(order.id, kind), kind).toEqual([second]);
+        }
+    });
+
+    it('replaces the photograph on a dry run too', async () => {
+        /* `exception` is the one slot a failed stop has, and the picture an
+           attempted-delivery line is defended with. The server refuses this
+           kind on anything that was handed over, so it gets its own stop. */
+        const order = await pickedUpOrder();
+        const ada = await courierAgent('ada.courier');
+        const pkgs = (await detail(order.id)).body.packages;
+        expect((await ada.post(`${ORDERS}/${order.id}/attempt`).send({
+            packages: pkgs.map((pkg) => ({ packageId: pkg.id, reasonCode: 'no_access' })),
+        })).status).toBe(201);
+
+        expect((await ada.post(`${ORDERS}/${order.id}/evidence`)
+            .send({ fileId: await storedFileOf('exception'), kind: 'exception' })).status).toBe(201);
+        const second = await storedFileOf('exception');
+        const res = await ada.post(`${ORDERS}/${order.id}/evidence`).send({ fileId: second, kind: 'exception' });
+        expect(res.status, res.text).toBe(201);
+        expect(res.body.replaced).toBe(1);
+        expect(await rowsOf(order.id, 'exception')).toEqual([second]);
+    });
+
+    it('leaves the newest standing when the outbox sends them out of order', async () => {
+        /* The amendment queues offline, so a photograph taken at 16:40 can
+           reach the server after one taken at 16:55. The last picture TAKEN
+           stands, because the decision is made on the file id and not on
+           which request arrived first -- otherwise two retries of one
+           amendment destroy each other. */
+        const { order, ada } = await delivered();
+        const earlier = await storedFileOf('courier_form');
+        const later = await storedFileOf('courier_form');
+
+        expect((await ada.post(`${ORDERS}/${order.id}/evidence`)
+            .send({ fileId: later, kind: 'courier_form' })).status).toBe(201);
+        const second = await ada.post(`${ORDERS}/${order.id}/evidence`)
+            .send({ fileId: earlier, kind: 'courier_form' });
+        expect(second.status, second.text).toBe(201);
+
+        expect(await rowsOf(order.id, 'courier_form')).toEqual([later]);
+    });
+
+    it('never touches a batch sheet, which covers other deliveries', async () => {
+        /* A collection or return form is stored with order_id NULL because
+           one photograph covers a whole trolley, and it is reached through
+           the custody chain rather than through the order's files. The rule
+           is scoped to one order's own; if it ever stops being, one driver
+           replacing their form destroys the counter's sheet for ten others. */
+        const { order, ada } = await delivered();
+        const trolley = await storedFileOf('courier_form');
+
+        await ada.post(`${ORDERS}/${order.id}/evidence`)
+            .send({ fileId: await storedFileOf('courier_form'), kind: 'courier_form' });
+
+        const row = (await sql('SELECT order_id FROM files WHERE id = ?', [trolley])).rows[0];
+        expect(row).toBeDefined();
+        expect(row.order_id).toBeNull();
+    });
+
+    it('keeps the custody chain, which still records both photographs', async () => {
+        /* Append-only by trigger, and worth keeping even though one of the
+           files it names has gone: the event says what happened at the door
+           and when somebody fixed the picture of it. */
+        const { order, ada } = await delivered();
+        const was = Number((await sql(
+            'SELECT COUNT(*) AS n FROM custody_events WHERE order_id = ?', [order.id],
+        )).rows[0].n);
+
+        await ada.post(`${ORDERS}/${order.id}/evidence`)
+            .send({ fileId: await storedFileOf('courier_form'), kind: 'courier_form' });
+
+        const now = Number((await sql(
+            'SELECT COUNT(*) AS n FROM custody_events WHERE order_id = ?', [order.id],
+        )).rows[0].n);
+        expect(now).toBe(was + 1);
+    });
+
+    it('still records the delivery when there was nothing to replace', async () => {
+        const { order, ada } = await delivered();
+        const res = await ada.post(`${ORDERS}/${order.id}/evidence`)
+            .send({ fileId: await storedFileOf('patient_id'), kind: 'patient_id' });
+        expect(res.status, res.text).toBe(201);
+        expect(res.body.replaced).toBe(0);
+        expect(res.body.leftInBucket).toBeUndefined();
     });
 
     it('takes the identification too, which is the one shot at a bad angle', async () => {
@@ -870,5 +1020,86 @@ describe('a stop the phone could not send straight away', () => {
         const res = await ada.post(`${ORDERS}/${order.id}/arrive`).send({ recordedAgoMs: TWO_HOURS });
         expect(res.status, JSON.stringify(res.body)).toBe(201);
         expect(before - await stampOf('arrived_at', order.id)).toBeGreaterThan(TWO_HOURS - 60_000);
+    });
+});
+
+/* ───────── THE ONES ALREADY LYING ABOUT ──────────────────────────────────
+ *
+ * The rule above governs replacements made from now on. Every amendment
+ * taken before 7 December 2026 left its old photograph bound, so the
+ * deliveries that prompted the report still hold two -- and the fix is
+ * invisible on exactly the delivery somebody opens to check it.
+ *
+ * The purge applies the same rule backwards, by calling the same function.
+ * These tests write the old shape directly, because the route can no longer
+ * produce it.
+ */
+
+describe('purging the photographs a replacement left behind', () => {
+    const PURGE = `${ORDERS}/replaced-photos/purge`;
+
+    /** The pre-fix shape: two stored photographs of one kind on one order. */
+    async function twoBound(kind = 'courier_form') {
+        const order = await pickedUpOrder();
+        const ada = await courierAgent('ada.courier');
+        expect((await ada.post(`${ORDERS}/${order.id}/deliver`)
+            .send({ signedName: 'Ines Vargas', courierFormFileId: await storedForm() })).status).toBe(201);
+
+        const extra = await storedFileOf(kind);
+        await sql('UPDATE files SET order_id = ? WHERE id = ?', [order.id, extra]);
+        const ids = (await sql(
+            'SELECT id FROM files WHERE order_id = ? AND kind = ? ORDER BY id', [order.id, kind],
+        )).rows.map((r) => Number(r.id));
+        expect(ids.length).toBeGreaterThanOrEqual(2);
+        return { order, ids, newest: ids[ids.length - 1] };
+    }
+
+    const kindRows = async (orderId, kind) => (await sql(
+        'SELECT id FROM files WHERE order_id = ? AND kind = ? ORDER BY id', [orderId, kind],
+    )).rows.map((r) => Number(r.id));
+
+    it('finds them and destroys nothing until it is told to', async () => {
+        const { order, ids } = await twoBound();
+
+        const dry = await admin.post(PURGE).send({});
+        expect(dry.status, dry.text).toBe(200);
+        expect(dry.body.apply).toBe(false);
+        expect(dry.body.photographs).toBeGreaterThanOrEqual(1);
+        expect(dry.body.byKind.courier_form).toBeGreaterThanOrEqual(1);
+        expect(dry.body.sample.some((g) => g.orderId === order.id)).toBe(true);
+
+        /* Nothing moved. A count is a count. */
+        expect(await kindRows(order.id, 'courier_form')).toEqual(ids);
+    });
+
+    it('keeps the newest and destroys the rest when applied', async () => {
+        const { order, newest } = await twoBound();
+
+        const done = await admin.post(PURGE).send({ apply: true });
+        expect(done.status, done.text).toBe(200);
+        expect(done.body.apply).toBe(true);
+        expect(done.body.removed).toBeGreaterThanOrEqual(1);
+
+        expect(await kindRows(order.id, 'courier_form')).toEqual([newest]);
+
+        /* And a second pass finds nothing, which is what makes it safe to
+           run twice when somebody is not sure whether the first one took. */
+        const again = await admin.post(PURGE).send({});
+        expect(again.body.photographs).toBe(0);
+        expect(again.body.deliveries).toBe(0);
+    });
+
+    it('never touches a batch sheet', async () => {
+        const unbound = await storedFileOf('courier_form');
+        await twoBound();
+        await admin.post(PURGE).send({ apply: true });
+        const row = (await sql('SELECT order_id FROM files WHERE id = ?', [unbound])).rows[0];
+        expect(row).toBeDefined();
+        expect(row.order_id).toBeNull();
+    });
+
+    it('is administrators only, because repairing a fortnight is not carrying a load', async () => {
+        const ada = await courierAgent('ada.courier');
+        expect((await ada.post(PURGE).send({})).status).toBe(403);
     });
 });

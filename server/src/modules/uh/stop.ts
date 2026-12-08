@@ -23,12 +23,42 @@
  * and for a courier. Nothing in custody_events is edited, because nothing
  * in custody_events can be edited.
  *
- * THE OLD PICTURE IS NOT DELETED. pod-photos.ts takes the newest stored
- * photograph of each kind -- "a courier who photographed twice did so
- * because the first one was no good" -- so the document corrects itself
- * and the first attempt stays in the table where an investigation can
- * still find it. Replacement by appending, which is the only kind of
- * replacement this system does.
+ * THE OLD PICTURE IS DELETED. Since 7 December 2026, and it was not before.
+ *
+ * pod-photos.ts takes the newest stored photograph of each kind -- "a
+ * courier who photographed twice did so because the first one was no good"
+ * -- so every DOCUMENT corrected itself. What did not correct itself was the
+ * delivery: the replaced row stayed bound to it, so the order held two
+ * signed forms and the file listing showed both. Reported from production --
+ * "when a user tries to reupload a signed form, the system does not remove
+ * the initial upload, rather it lists the new one and the initial upload".
+ *
+ * So binding a replacement now destroys the one it replaces: the object in
+ * the bucket and then the row, in that order, which is the order
+ * retention/sweep.ts purges in and for its reason -- losing the key first
+ * loses any way to find the object again. One delivery, one photograph of
+ * each kind, and it is the one the courier took last.
+ *
+ * ON EVERY SCREEN THAT OFFERS IT. The amendment is one route for a courier
+ * on a phone, a lead covering a round and a dispatcher at a desk --
+ * `operate` below is all three -- so this is one rule rather than a driver
+ * rule with an administrator's exception beside it.
+ *
+ * AND FOR EVERY KIND IT ACCEPTS. The screen says "Replace the signed form",
+ * "Replace the ID photo", "Add or replace the stamped receipt", "Add or
+ * replace the photo", and all four now mean it: where there is nothing, a
+ * photograph is added, and where there is one, it is replaced -- which is
+ * what those labels have always said. The two kinds with no button of their
+ * own follow the same rule rather than a second one.
+ *
+ * WHAT IS NOT DESTROYED. The custody chain, which is append-only and still
+ * records that a new photograph was added, naming a file that has gone: an
+ * event describing what happened is worth keeping whether or not the picture
+ * it mentions survived, and every reader here already copes with a custody
+ * event pointing at nothing. And a BATCH sheet -- the collection or return
+ * form, stored with order_id NULL because one photograph covers a whole
+ * trolley -- is nobody's replacement for one delivery's own, and is scoped
+ * past. See removeReplaced.
  *
  * ARRIVAL IS THE THING THAT IS MEASURED. Addendum 1 counts an on-time
  * arrival as a success even when the recipient is unavailable, so
@@ -63,6 +93,10 @@ import { TransitionError } from './lifecycle';
 import { DRY_RUN_REASONS } from '../../db/schema/uh';
 import type { FileStorage } from '../../core/files/storage';
 import { presentHandling, isNamedSigner, matchesName } from './handling';
+/* Where the retention purge and the order deletion already get it. It wants
+   a FileStorage and nothing else out of that module; order-delete.ts and
+   imports.ts reach for it the same way. */
+import { deleteFromBucket } from '../../core/retention/routes';
 
 const Point = z.object({
     x: z.number().min(0).max(1),
@@ -315,6 +349,91 @@ export function createStopRouter({ client, storage }: { client: Client; storage:
     const operate = requireProjectRole('admin', 'lead', 'courier');
 
     const actorOf = (req: Request) => req.session.user?.username ?? '';
+
+    /**
+     * Destroy the photographs a replacement replaced: every earlier stored
+     * file of this kind on this delivery, object and row.
+     *
+     * ─────────────────────────────────────────────────────────────────────
+     * WRITTEN AS "EVERYTHING BUT THE HIGHEST ID", not as "the one that was
+     * there before".
+     *
+     * The photograph being bound is not necessarily the newest. The driver's
+     * app queues an amendment offline and the outbox retries it, so a
+     * replacement taken at 16:40 can arrive after one taken at 16:55 and
+     * reach this line second. Deciding by id gives the same answer whichever
+     * order they land in -- the last picture TAKEN is the one that stands,
+     * because ids are issued when the upload is presigned -- and it means
+     * two retries of the same amendment cannot destroy each other.
+     *
+     * `status = 'stored'` on both sides. A pending row is an upload that
+     * never finished: it was never the delivery's evidence, so it neither
+     * replaces nor is replaced, and its object may still be moving. The
+     * bucket lifecycle rule expires those.
+     *
+     * SCOPED TO ONE ORDER'S OWN FILES, so a collection or return sheet --
+     * order_id NULL, one photograph for a whole trolley -- is never touched.
+     * Without that scope one driver replacing their form would destroy the
+     * counter's sheet for everything else in the van.
+     *
+     * ─────────────────────────────────────────────────────────────────────
+     * THE OBJECT FIRST, AND THE ROW EITHER WAY.
+     *
+     * The object goes first because the row holds the only copy of the key:
+     * delete that first and there is no way left to find the object again.
+     * That much is retention/sweep.ts's order and its reason.
+     *
+     * Where this parts from the sweep is what happens when the bucket says
+     * no, or when there is no bucket at all. The sweep refuses, because a
+     * row it kept is a row somebody can purge tomorrow. Here the row IS the
+     * defect -- a delivery listing two signed forms is what was reported --
+     * so the row goes and the object is counted as left behind, which is the
+     * answer removeObjects in order-delete.ts already gives for deleting a
+     * whole order: a photograph nobody can reach through the application is
+     * a cleanup job, and two photographs on one delivery is a wrong record.
+     *
+     * AND IT NEVER FAILS THE AMENDMENT. The replacement is recorded and
+     * bound by the time this runs. A courier at a door told their fix failed
+     * will photograph the form a third time; a bucket that refused a delete
+     * is not a reason to put them through that. The count comes back
+     * instead, into the response and the audit row.
+     */
+    async function removeReplaced(
+        projectId: number, orderId: number, kind: string,
+    ): Promise<{ removed: number; leftInBucket: number }> {
+        const rs = await client.execute({
+            sql: `SELECT id, s3_key FROM files
+                   WHERE project_id = ? AND order_id = ? AND kind = ? AND status = 'stored'
+                     AND id < (SELECT MAX(id) FROM files
+                                WHERE project_id = ? AND order_id = ? AND kind = ? AND status = 'stored')`,
+            args: [projectId, orderId, kind, projectId, orderId, kind],
+        });
+
+        let removed = 0;
+        let leftInBucket = 0;
+        for (const row of rs.rows) {
+            let gone = false;
+            if (storage.available) {
+                try {
+                    await deleteFromBucket(storage, String(row['s3_key']));
+                    gone = true;
+                } catch {
+                    /* A permission, a network blip, a bucket somebody
+                       reconfigured. Findable afterwards by key prefix --
+                       project, date, order, kind -- which is how
+                       order-delete.ts leaves them too. */
+                    gone = false;
+                }
+            }
+            if (!gone) leftInBucket += 1;
+            await client.execute({
+                sql: 'DELETE FROM files WHERE project_id = ? AND id = ?',
+                args: [projectId, Number(row['id'])],
+            });
+            removed += 1;
+        }
+        return { removed, leftInBucket };
+    }
 
     async function orderOr404(req: Request, res: Response): Promise<OrderRow | null> {
         const id = Number(req.params['id']);
@@ -1068,13 +1187,33 @@ export function createStopRouter({ client, storage }: { client: Client; storage:
             args: [Number(order.id), projectId, body.fileId],
         });
 
+        /* AND THE ONE IT REPLACES IS GONE.
+         *
+         * After the bind, so the arriving photograph is already in the table
+         * when the newest of its kind is worked out. Before it, the newest
+         * is the picture being replaced -- and the delete would take the
+         * only one the delivery has. */
+        const replaced = await removeReplaced(projectId, Number(order.id), body.kind);
+
         await req.audit('stop.evidence', 'order', String(order.id), {
             fileId: body.fileId, kind: body.kind, status: order.status,
+            /* The counts, never the keys. A key names a project, a service
+               date and an order number, and the trail is read by more people
+               than the bucket is. Which photograph was KEPT is not recorded
+               separately because it is `fileId`. */
+            replaced: replaced.removed, leftInBucket: replaced.leftInBucket,
         });
         res.status(201).json({
             ...(await reload(projectId, Number(order.id))),
             fileId: body.fileId,
             kind: body.kind,
+            /* How many earlier photographs of this kind this destroyed, and
+               how many objects the bucket kept anyway. The driver's screen
+               says nothing about either -- they asked to replace the form and
+               it was replaced -- but a dispatcher reading a response, or a
+               test, should not have to query to find out. */
+            replaced: replaced.removed,
+            ...(replaced.leftInBucket > 0 ? { leftInBucket: replaced.leftInBucket } : {}),
         });
     }));
 
@@ -1222,6 +1361,97 @@ export function createStopRouter({ client, storage }: { client: Client; storage:
                flat fee for each item, so this is what the stop costs. */
             dryRunItems: failed.reduce((n, p) => n + p.quantity, 0),
         });
+    }));
+
+    /* ------------------------------------- the ones already lying about */
+
+    /**
+     * POST /api/projects/:pid/uh/orders/replaced-photos/purge
+     *
+     * ─────────────────────────────────────────────────────────────────────
+     * THE RULE ABOVE ONLY GOVERNS REPLACEMENTS MADE FROM NOW ON.
+     *
+     * Every amendment taken before 7 December 2026 left its old photograph
+     * bound, so the deliveries that prompted the report still hold two --
+     * and the fix is invisible on exactly the delivery somebody looks at to
+     * check it. This finds them and applies the same rule retrospectively.
+     *
+     * IT IS THE SAME RULE, not a second one. It groups the stored files by
+     * delivery and kind, and for each group with more than one it calls
+     * removeReplaced -- the function the live route calls. Two definitions
+     * of "which photograph is the delivery's" is how the documents and the
+     * file list came apart in the first place.
+     *
+     * A DRY RUN UNLESS `apply` IS TRUE, because this destroys objects in a
+     * bucket and the count is the thing worth reading first. The dry run
+     * says how many deliveries, how many photographs would go, and which
+     * kinds -- and names deliveries by id, never by key: a key carries a
+     * project, a date and an order number.
+     *
+     * ADMINISTRATORS ONLY. Repairing a fortnight of records is not part of
+     * carrying a load, which is every other route in this file.
+     */
+    router.post('/replaced-photos/purge', requireProjectRole('admin'), wrap(async (req, res) => {
+        const apply = (req.body as { apply?: unknown } | undefined)?.apply === true;
+        const projectId = req.project!.id;
+        const marks = EvidenceKinds.map(() => '?').join(',');
+
+        const groups = await client.execute({
+            sql: `SELECT order_id AS o, kind AS k, COUNT(*) AS n FROM files
+                   WHERE project_id = ? AND order_id IS NOT NULL AND status = 'stored'
+                     AND kind IN (${marks})
+                   GROUP BY order_id, kind
+                  HAVING COUNT(*) > 1
+                   ORDER BY order_id, kind`,
+            args: [projectId, ...EvidenceKinds],
+        });
+
+        const found = groups.rows.map((r) => ({
+            orderId: Number(r['o']),
+            kind: String(r['k']),
+            /* What would go: everything in the group but the newest. */
+            extra: Number(r['n']) - 1,
+        }));
+        const extra = found.reduce((n, g) => n + g.extra, 0);
+
+        const byKind: Record<string, number> = {};
+        for (const g of found) byKind[g.kind] = (byKind[g.kind] ?? 0) + g.extra;
+
+        if (!apply) {
+            await req.audit('stop.replacedPhotos.count', 'project', String(projectId), {
+                deliveries: found.length, photographs: extra,
+            });
+            res.json({
+                apply: false,
+                deliveries: found.length,
+                photographs: extra,
+                byKind,
+                /* Enough to go and look at a few, and no more. The whole
+                   list of ids on a fortnight of deliveries is a thing that
+                   ends up pasted somewhere. */
+                sample: found.slice(0, 25),
+                storage: storage.available,
+                note: storage.available
+                    ? 'Nothing was destroyed. Send { "apply": true } to apply.'
+                    : 'Nothing was destroyed. There is no bucket configured, so an apply '
+                        + 'would remove the rows and leave the objects in S3 to be found by '
+                        + 'key prefix.',
+            });
+            return;
+        }
+
+        let removed = 0;
+        let leftInBucket = 0;
+        for (const g of found) {
+            const r = await removeReplaced(projectId, g.orderId, g.kind);
+            removed += r.removed;
+            leftInBucket += r.leftInBucket;
+        }
+
+        await req.audit('stop.replacedPhotos.purge', 'project', String(projectId), {
+            deliveries: found.length, photographs: extra, removed, leftInBucket,
+        });
+        res.json({ apply: true, deliveries: found.length, photographs: extra, byKind, removed, leftInBucket });
     }));
 
     return router;

@@ -146,7 +146,14 @@ export async function returnPhoto(
        holding medication -- or that it is unreadable. Either way the later
        picture is the better evidence, which is this file's standing rule:
        "a courier who photographed twice did so because the first one was
-       no good". Replacement by appending, same as everywhere else. */
+       no good".
+
+       SINCE 7 DECEMBER 2026 THERE IS ONLY ONE TO FIND. The amendment route
+       destroys the photograph it replaces, so `ORDER BY id DESC` here is
+       picking between a row and nothing rather than between two pictures of
+       the same sheet. It stays as it is: the batch path below can still
+       offer an older one, and a query that says which it wants is a query
+       that cannot be read the wrong way later. */
     const attached = await storedPhoto(client, projectId, orderId, RETURN_KIND);
     if (attached) return attached;
     return batchPhotoOn(client, projectId, orderId, 'returned');

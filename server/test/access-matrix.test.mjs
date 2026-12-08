@@ -525,6 +525,16 @@ const MATRIX = [
        person who took the bad photograph is the person standing where a
        good one can be taken. It moves no status. */
     ['POST', `${UH}/orders/999999/evidence`, UH_OPERATES, 'the form photo was no good'],
+    /* AND THE REPAIR FOR THE RECORDS WRITTEN BEFORE THAT ROUTE REPLACED
+       ANYTHING. Amendments taken before 7 December 2026 left the old
+       photograph bound, so those deliveries hold two; this destroys the
+       extras across the whole project in one pass.
+
+       STAFF, not operates. Everything else in this block is one person
+       repairing one stop they are standing at. This is a fortnight of
+       somebody else's records and it deletes objects out of the bucket,
+       which is not part of carrying a load. */
+    ['POST', `${UH}/orders/replaced-photos/purge`, UH_STAFF, 'the two-forms repair'],
 
     /* --- runs and the pharmacy counter. */
     ['POST', `${UH}/runs`, UH_DISPATCH, 'the Site Manager IS dispatch since 7.20'],

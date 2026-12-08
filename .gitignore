@@ -302,3 +302,8 @@ fix-zip.ps1
 # Looks up the delivery addresses on one service date. Prompts for the
 # admin password and clears it; never holds one.
 locate-day.ps1
+
+# Destroys the photographs a replacement replaced, on deliveries amended
+# before the rule existed. A dry run unless -Apply is passed. Prompts for
+# the admin password and clears it; never holds one.
+purge-photos.ps1
