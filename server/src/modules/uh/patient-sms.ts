@@ -488,6 +488,41 @@ export interface SendResult {
 export const BATCH = 50;
 
 /**
+ * HOW MANY TIMES A ROW MAY FAIL AT THE TWILIO CALL BEFORE WE STOP.
+ *
+ * Twelve, which at a 120-second tick is a little under half an hour. Long
+ * enough to ride out a restart or a brief outage at their end; short enough
+ * that a row which will never send stops asking. Before this there was no
+ * limit at all and no counter to build one from.
+ */
+export const MAX_ATTEMPTS = 12;
+
+/**
+ * HOW OLD A QUEUED TEXT MAY BE WHEN WE SEND IT.
+ *
+ * Six hours, and this one is not about load. Every message this system
+ * sends is about a delivery TODAY -- it is coming, the driver has it, it
+ * arrived, nobody was in. A notice that could not be sent for six hours is
+ * describing something that has already happened or been rescheduled, and
+ * it reaches the patient as a text about a van that came and went.
+ *
+ * THIS DELIBERATELY OVERRIDES THE NOTE ON THE QUEUE BELOW, which keeps a
+ * paused project's rows "not sent and not deleted" so the morning's
+ * patients are still told when the pause lifts. That reasoning is right for
+ * a pause of minutes and wrong for one of days: on 6 December 2026 there
+ * were rows two to seven days old still being offered to the sender every
+ * two minutes, and the thing standing between them and eight hundred
+ * patients was a boolean somebody was about to turn off. Pausing is still
+ * safe and still keeps the queue; what it no longer does is store up a
+ * blast of stale news.
+ *
+ * An aged-out row is FAILED with a reason rather than quietly skipped, so
+ * it leaves the queue and shows up in the audit's "Why sends failed"
+ * section instead of sitting invisible forever.
+ */
+export const MAX_QUEUE_AGE_HOURS = 6;
+
+/**
  * ONE SENTENCE FOR /health SAYING WHETHER PATIENT TEXTING IS HAPPENING.
  *
  * The parallel of recentMailState in notify/outbox.ts, written for the same
@@ -596,7 +631,7 @@ export async function sendQueued(
                mean the morning's patients are never told at all once it
                resumes. Skipped here rather than filtered at write time
                because a row may have been queued before the pause. */
-            sql: `SELECT m.id, m.phone, m.body FROM patient_messages m
+            sql: `SELECT m.id, m.phone, m.body, m.created_at, m.attempts FROM patient_messages m
                   LEFT JOIN patient_optouts o ON o.phone = m.phone
                   WHERE m.sent_at IS NULL AND o.id IS NULL
                     ${pausedProjectIds.length > 0 ? `AND m.project_id NOT IN (${pausedProjectIds.map(() => '?').join(',')})` : ''}
@@ -610,9 +645,23 @@ export async function sendQueued(
     }
     result.considered = rows.length;
 
+    const now = Date.now();
     for (const row of rows) {
         const id = Number(row['id']);
         const phone = String(row['phone']);
+
+        /* TOO OLD TO BE TRUE ANY MORE. Checked before the send rather than
+           in the SELECT so the row is taken out of the queue with a reason
+           on it, instead of being skipped by a WHERE clause every tick for
+           the rest of its life. */
+        const queuedAt = Date.parse(String(row['created_at'] ?? ''));
+        const ageHours = Number.isNaN(queuedAt) ? 0 : (now - queuedAt) / 3_600_000;
+        if (ageHours > MAX_QUEUE_AGE_HOURS) {
+            result.failed += 1;
+            await fail(client, id, `queued ${Math.floor(ageHours)}h ago, too old to send`, logger);
+            continue;
+        }
+
         let outcome;
         try {
             outcome = await texter.send({ to: toE164(phone), body: String(row['body']) });
@@ -642,9 +691,28 @@ export async function sendQueued(
             await fail(client, id, 'recipient has opted out', logger);
         } else {
             result.failed += 1;
-            /* Left unsent so the next tick tries again. The message text is
-               never logged: it is addressed to a patient. */
-            logger.warn('sms.send_failed', { id, error: outcome.message });
+            /* Left unsent so the next tick tries again -- but not forever.
+               The message text is never logged: it is addressed to a
+               patient. */
+            const tried = Number(row['attempts'] ?? 0) + 1;
+            try {
+                await client.execute({
+                    sql: 'UPDATE patient_messages SET attempts = ? WHERE id = ?',
+                    args: [tried, id],
+                });
+            } catch (err) {
+                /* If the counter cannot be written the cap cannot be
+                   enforced, and a row that retries forever is exactly what
+                   this is here to stop. Fail it now rather than loop. */
+                logger.warn('sms.attempt_mark_failed', { id, error: String(err) });
+                await fail(client, id, 'could not record the attempt count', logger);
+                continue;
+            }
+            if (tried >= MAX_ATTEMPTS) {
+                await fail(client, id, `gave up after ${tried} attempts: ${outcome.message}`, logger);
+            } else {
+                logger.warn('sms.send_failed', { id, attempts: tried, error: outcome.message });
+            }
         }
     }
 

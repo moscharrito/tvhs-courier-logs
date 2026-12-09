@@ -1,0 +1,19 @@
+-- HOW MANY TIMES WE HAVE TRIED TO SEND ONE PATIENT TEXT.
+--
+-- `sendQueued` had no answer to that question, and so no way to stop. Its
+-- transient-failure branch logged the error and left `sent_at` NULL "so the
+-- next tick tries again" -- every 120 seconds, for as long as the row and
+-- the fault both exist. The opt-out and assertMinimal paths call fail(),
+-- which marks `sent_at`; only this one loops.
+--
+-- It cost nothing during the 10DLC outage of 28 November to 6 December 2026
+-- because a carrier rejection is not a failed send: Twilio accepted all
+-- 2,962 of them and refused them later down the webhook, so the rows were
+-- marked sent and never came back. A fault that fails at the Twilio call
+-- instead -- expired credentials, a suspended account, a bad region -- would
+-- have had every unsent row in the table retrying forever.
+--
+-- WHAT THIS COLUMN IS NOT. It is not a record of carrier attempts; Twilio
+-- does its own retrying behind a single call. It counts how many times WE
+-- have handed this row over and been told no.
+ALTER TABLE patient_messages ADD COLUMN attempts INTEGER NOT NULL DEFAULT 0;

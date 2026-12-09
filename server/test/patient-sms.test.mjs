@@ -12,7 +12,7 @@ import { STAGE_NAMES } from '../src/core/notify/sms-template.ts';
 import { assertMinimal, toE164, createTexter, OPTED_OUT } from '../src/core/notify/twilio.ts';
 import {
     DELIVERY_TODAY, inMorningWindow, queueRoundNotices,
-    recentSmsState, sendQueued, BATCH,
+    recentSmsState, sendQueued, BATCH, MAX_ATTEMPTS, MAX_QUEUE_AGE_HOURS,
 } from '../src/modules/uh/patient-sms.ts';
 
 const UH = '/api/projects/uh/uh';
@@ -342,6 +342,87 @@ describe('sending', () => {
 
         const calm = fakeTexter();
         expect((await sendQueued(client, calm, quiet)).sent).toBeGreaterThan(0);
+    });
+
+    it('gives up on a row that keeps failing, instead of retrying it forever', async () => {
+        /* THE BUG THIS IS HERE FOR. The transient-failure branch left
+           sent_at NULL "so the next tick tries again" -- with no counter
+           and no limit, which means every 120 seconds for as long as the
+           row and the fault both exist. The test above asserts the retry
+           happens; this one asserts it ends. */
+        await clear();
+        await textable();
+        await roundNotices();
+
+        const angry = fakeTexter(() => ({ kind: 'failed', message: 'Twilio refused it: 500' }));
+        for (let i = 0; i < MAX_ATTEMPTS; i += 1) await sendQueued(client, angry, quiet);
+
+        const stuck = await rows('SELECT id FROM patient_messages WHERE sent_at IS NULL');
+        expect(stuck).toHaveLength(0);
+
+        const why = await rows(
+            "SELECT failed_reason, attempts FROM patient_messages WHERE failed_reason != ''",
+        );
+        expect(why.length).toBeGreaterThan(0);
+        expect(String(why[0].failed_reason)).toContain('gave up after');
+        expect(Number(why[0].attempts)).toBe(MAX_ATTEMPTS);
+
+        /* And a working texter afterwards finds nothing left to send: the
+           row is out of the queue, not merely quiet. */
+        const calm = fakeTexter();
+        expect((await sendQueued(client, calm, quiet)).considered).toBe(0);
+        expect(calm.sent).toHaveLength(0);
+    });
+
+    it('refuses to send a notice that has gone stale, and says so', async () => {
+        /* Every one of these texts is about a delivery TODAY. A queue held
+           through a pause of days -- which is what 28 November to 6
+           December 2026 was -- would otherwise empty itself into eight
+           hundred phones the moment sending became possible, each one
+           announcing a van that came and went. */
+        await clear();
+        await textable();
+        await roundNotices();
+
+        const old = new Date(Date.now() - (MAX_QUEUE_AGE_HOURS + 1) * 3_600_000).toISOString();
+        await client.execute({
+            sql: 'UPDATE patient_messages SET created_at = ? WHERE sent_at IS NULL',
+            args: [old],
+        });
+
+        const willing = fakeTexter();
+        const res = await sendQueued(client, willing, quiet);
+
+        expect(willing.sent).toHaveLength(0);
+        expect(res.sent).toBe(0);
+        expect(res.failed).toBeGreaterThan(0);
+
+        /* Failed with a reason, not skipped: a row skipped by a WHERE
+           clause sits in the table being passed over forever and appears
+           in no report. */
+        const why = await rows(
+            "SELECT failed_reason FROM patient_messages WHERE failed_reason != ''",
+        );
+        expect(String(why[0].failed_reason)).toContain('too old to send');
+        expect(await rows('SELECT id FROM patient_messages WHERE sent_at IS NULL')).toHaveLength(0);
+    });
+
+    it('still sends one that is merely late', async () => {
+        /* The guard has to be a deadline, not a prohibition on any delay:
+           a tick missed by a restart must not cost the patient the notice. */
+        await clear();
+        await textable();
+        await roundNotices();
+
+        const late = new Date(Date.now() - (MAX_QUEUE_AGE_HOURS - 1) * 3_600_000).toISOString();
+        await client.execute({
+            sql: 'UPDATE patient_messages SET created_at = ? WHERE sent_at IS NULL',
+            args: [late],
+        });
+
+        const texter = fakeTexter();
+        expect((await sendQueued(client, texter, quiet)).sent).toBeGreaterThan(0);
+        expect(texter.sent.length).toBeGreaterThan(0);
     });
 
     it('records an opt-out permanently and never texts that number again', async () => {
