@@ -307,3 +307,9 @@ locate-day.ps1
 # before the rule existed. A dry run unless -Apply is passed. Prompts for
 # the admin password and clears it; never holds one.
 purge-photos.ps1
+
+# Deletes every delivery assigned to one driver in a date range,
+# permanently, with the invoice lines and photographs that hang off
+# them. A dry run unless -Apply is passed. Prompts for the admin
+# password and clears it; never holds one, and never holds a name.
+delete-driver-orders.ps1
