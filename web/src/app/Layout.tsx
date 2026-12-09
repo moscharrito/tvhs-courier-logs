@@ -5,7 +5,7 @@ import { SyncStatus } from './SyncStatus';
 import { BuildStamp, FreshBuild } from './FreshBuild';
 import { initials } from '../lib/initials';
 import { confirmSignOut } from '../lib/outbox';
-import { counterName, isCourierOnly, isPharmacyOnly, projectHref } from '../lib/pharmacy';
+import { counterName, isCourierOnly, isFinanceOnly, isPharmacyOnly, projectHref } from '../lib/pharmacy';
 import { displayName, handleUnder } from '../lib/people';
 import { rememberedFlag, rememberFlag } from '../lib/remember';
 import { DriverBrowserNotice, DriverTabs, DriverTopBar } from './DriverShell';
@@ -50,6 +50,9 @@ export function Layout() {
        bar, screen, three tabs. See DriverShell.tsx, which also explains why
        both bars are in the document at every width and hidden by CSS. */
     const courier = isCourierOnly(projects);
+    /* And a billing partner gets a rail with one thing on it. See
+       lib/pharmacy.ts, and db/schema/core.ts for what the role is. */
+    const finance = isFinanceOnly(projects);
     const contract = projects[0];
 
     const toggleRail = useCallback(() => {
@@ -124,7 +127,25 @@ export function Layout() {
                     </button>
                 </div>
                 <nav className="izy-nav" aria-label="Main">
-                    {pharmacy && projects[0] ? (
+                    {finance && projects[0] ? (
+                        /* THE BILLING PARTNER'S RAIL.
+                        
+                           One entry, because there is one screen. No Home:
+                           the picker it leads to is a question with one
+                           answer, same as a counter's. No Projects section,
+                           for the same reason -- an accounts department
+                           does not think of a contract as a project.
+                        
+                           Nothing else is here because nothing else is
+                           theirs. The server refuses every other route in
+                           the application to this role and the access
+                           matrix proves it, so a second entry would be a
+                           link to a 403. */
+                        <>
+                            {item(`/projects/${projects[0].code}/invoices`, 'Invoices')}
+                            <div className="izy-nav-title">Account</div>
+                        </>
+                    ) : pharmacy && projects[0] ? (
                         /* THE COUNTER'S OWN RAIL.
                         
                            No Home, because the picker it leads to is a

@@ -344,3 +344,60 @@ describe('the sort bench on a counter rail', () => {
         expect(screen.getByRole('link', { name: 'Sort' })).toBeInTheDocument();
     });
 });
+
+/* ────────────────── THE BILLING PARTNER'S RAIL
+ *
+ * A `finance` membership is accounts payable on either side of the contract.
+ * They read invoices we have already sent and the proof behind the lines on
+ * them, and the server refuses them every other route in the application --
+ * server/test/access-matrix.test.mjs calls each one as this principal and
+ * proves it.
+ *
+ * So the rail carries one entry. A second would be a link to a 403, which is
+ * the failure the board taught us: a screen offered to somebody who cannot
+ * have it is worse than no screen, because they do not find out until they
+ * are looking at a spinner.
+ */
+describe('the rail a billing partner gets', () => {
+    const partner = {
+        id: 2, code: 'uh', name: 'UH Pharmacy Courier',
+        timezone: 'America/Chicago', role: 'finance',
+    };
+
+    const railForFinance = async () => {
+        mockFetch({
+            'GET /api/session': session,
+            'GET /api/me/projects': [partner],
+            'GET /api/login/device': { enrolled: false },
+            'GET /api/projects/uh/uh/invoices': { invoices: [] },
+            '*': {},
+        });
+        render(
+            <MemoryRouter initialEntries={['/']}>
+                <AuthProvider><App /></AuthProvider>
+            </MemoryRouter>,
+        );
+        await screen.findByRole('link', { name: 'Invoices' });
+    };
+
+    it('offers the invoices', async () => {
+        await railForFinance();
+        expect(screen.getByRole('link', { name: 'Invoices' }))
+            .toHaveAttribute('href', '/projects/uh/invoices');
+    });
+
+    it('offers nothing else from the console', async () => {
+        await railForFinance();
+        for (const name of ['Deliveries', 'Sort', 'Performance', 'Board', 'Orders', 'Home']) {
+            expect(screen.queryByRole('link', { name }), name).toBeNull();
+        }
+    });
+
+    it('keeps their own account, which is where a password is changed', async () => {
+        /* Not part of the contract and not a screen of ours: everybody who
+           can sign in has to be able to change their password and see their
+           live sessions. */
+        await railForFinance();
+        expect(screen.getByRole('link', { name: 'Your account' })).toBeInTheDocument();
+    });
+});

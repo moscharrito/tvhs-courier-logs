@@ -40,6 +40,7 @@ import { mockFetch } from '../test/setup';
 const session = { id: 4, username: 'ada.courier', name: 'Ada Courier', role: 'driver', route: null };
 const asCourier = [{ id: 2, code: 'uh', name: 'UH Pharmacy Courier', timezone: 'America/Chicago', role: 'courier' }];
 const asLead = [{ id: 2, code: 'uh', name: 'UH Pharmacy Courier', timezone: 'America/Chicago', role: 'lead' }];
+const asFinance = [{ id: 2, code: 'uh', name: 'UH Pharmacy Courier', timezone: 'America/Chicago', role: 'finance' }];
 
 const mine = {
     serviceDate: '2026-10-30', timezone: 'America/Chicago', courierUsername: 'ada.courier',
@@ -51,6 +52,7 @@ function renderAt(path: string, projects: unknown) {
         'GET /api/session': session,
         'GET /api/me/projects': projects,
         'GET /api/projects/uh/uh/runs/mine': mine,
+        'GET /api/projects/uh/uh/invoices': { invoices: [] },
         'GET /api/login/device': { enrolled: false },
         /* Deliberately present and deliberately never expected: a test that
            passes only because the endpoint is missing would pass for the
@@ -118,6 +120,62 @@ describe('a driver on the web', () => {
         renderAt('/projects/uh/board', asLead);
         await waitFor(() => {
             expect(screen.queryByRole('heading', { name: 'Today' })).not.toBeInTheDocument();
+        });
+    });
+});
+
+/* ─────────────────────────────────────────────────────────────────────────
+   AND THE SAME QUESTION FOR THE OTHER ROLE THAT HAS ONE SCREEN.
+
+   A `finance` membership is a billing partner: they read invoices we have
+   already sent and the proof behind the lines on them. The server refuses
+   them every other route in the application -- server/test/access-matrix
+   .test.mjs calls each one as this principal and proves it -- so what this
+   prevents is the 403 loop the board taught us about, and a console full of
+   links that go nowhere.
+
+   The same allow-list shape, and the same reason for it. */
+describe('a billing partner on the web', () => {
+    const CLOSED_TO_FINANCE = [
+        '/projects/uh/board',
+        '/projects/uh/orders',
+        '/projects/uh/roster',
+        '/projects/uh/drivers',
+        '/projects/uh/reports',
+        '/projects/uh/deliveries',
+        '/projects/uh/performance',
+        '/projects/uh/send-list',
+        '/projects/uh/pharmacy-logins',
+        '/projects/uh/patient-replies',
+        '/projects/uh/patient-texts',
+        '/projects/uh/my-run',
+    ];
+
+    it.each(CLOSED_TO_FINANCE)('is sent to the invoices from %s', async (path) => {
+        renderAt(path, asFinance);
+        expect(await screen.findByRole('heading', { name: 'Invoices' })).toBeInTheDocument();
+    });
+
+    it('keeps the one screen that is theirs, rather than redirecting to it forever', async () => {
+        /* The invoices route is wrapped in the same guard -- a courier has
+           no business there either -- so without the "already home" check
+           this is an infinite redirect. */
+        renderAt('/projects/uh/invoices', asFinance);
+        expect(await screen.findByRole('heading', { name: 'Invoices' })).toBeInTheDocument();
+    });
+
+    it('never asks the server for a screen it was redirected away from', async () => {
+        const { calls } = renderAt('/projects/uh/board', asFinance);
+        await screen.findByRole('heading', { name: 'Invoices' });
+        await waitFor(() => expect(calls.length).toBeGreaterThan(0));
+        expect(calls.some((c) => c.includes('/uh/board'))).toBe(false);
+    });
+
+    it('does not take the dispatch console away from anybody else', async () => {
+        /* The guard is about the role. A site manager keeps the board. */
+        renderAt('/projects/uh/board', asLead);
+        await waitFor(() => {
+            expect(screen.queryByRole('heading', { name: 'Invoices' })).not.toBeInTheDocument();
         });
     });
 });

@@ -66,6 +66,39 @@ function renderInvoices(r = routes()) {
     return mocked;
 }
 
+/* The same screen, signed in as a billing partner.
+ *
+ * The server never sends this role a draft -- modules/uh/invoices.ts filters
+ * the list and answers 404 on one by id -- so these fixtures are an ISSUED
+ * invoice. A test that fed a draft to this view would be asserting against a
+ * state the application cannot reach, and it would pass while the real
+ * screen did something else. */
+const financeProjects = [{
+    id: 2, code: 'uh', name: 'UH Pharmacy Courier', timezone: 'America/Chicago', role: 'finance',
+}];
+
+const ISSUED = {
+    status: 'issued', issuedAt: '2026-09-01T12:00:00.000Z', recomputes: false,
+};
+
+function renderAsFinance(over = {}) {
+    const mocked = mockFetch({
+        'GET /api/session': { ...session, username: 'ap.partner', name: 'Accounts Payable', role: 'staff' },
+        'GET /api/me/projects': financeProjects,
+        [`GET ${BASE}/3`]: invoice(ISSUED),
+        [`GET ${BASE}`]: { invoices: [summary({ ...ISSUED })] },
+        ...over,
+    });
+    render(
+        <MemoryRouter initialEntries={['/projects/uh/invoices']}>
+            <AuthProvider>
+                <Routes><Route path="/projects/:code/invoices" element={<Invoices />} /></Routes>
+            </AuthProvider>
+        </MemoryRouter>,
+    );
+    return mocked;
+}
+
 const openFirst = async () => {
     await screen.findByRole('heading', { name: 'Invoices' });
     fireEvent.click(await screen.findByRole('button', { name: 'Open' }));
@@ -533,5 +566,98 @@ describe('deleting one that never went out', () => {
         expect(bodies[`DELETE ${BASE}/3`]).toMatchObject({
             confirm: 'IZY-UH-2026-08-0001', reason: 'Issued on the wrong dates',
         });
+    });
+});
+
+/* ------------------------------------------------- the billing partner */
+
+describe('Invoices, read by the partner who pays them', () => {
+    it('does not offer to raise one', async () => {
+        /* Both controls in that card bill or price: opening a draft, and
+           "Export without billing", which prices days nobody has invoiced.
+           The server refuses both for this role. */
+        renderAsFinance();
+        await screen.findByRole('heading', { name: 'Invoices' });
+        expect(screen.queryByRole('heading', { name: 'Open a draft' })).toBeNull();
+        expect(screen.queryByRole('button', { name: 'Open draft' })).toBeNull();
+        expect(screen.queryByRole('link', { name: 'Export without billing' })).toBeNull();
+    });
+
+    it('shows the invoice, its summary and its lines', async () => {
+        renderAsFinance();
+        const panel = await openFirst();
+        /* Twice: the subtotal and the total, which are equal with no
+           adjustment on it. Both are the summary they were promised. */
+        expect(within(panel).getAllByText('$27.50')).toHaveLength(2);
+        expect(within(panel).getByText('RX-7001')).toBeInTheDocument();
+        expect(within(panel).getByText('RX-7002')).toBeInTheDocument();
+    });
+
+    it('keeps the documents, which are what they came for', async () => {
+        renderAsFinance();
+        const panel = await openFirst();
+        expect(within(panel).getByRole('link', { name: 'Invoice PDF' })).toBeInTheDocument();
+        expect(within(panel).getByRole('link', { name: 'PDF with every delivery' })).toBeInTheDocument();
+        expect(within(panel).getByRole('link', { name: 'Excel' })).toBeInTheDocument();
+    });
+
+    it('shows none of the four buttons that change it', async () => {
+        /* Mark paid, Void, Delete and Issue. Hidden here and refused at the
+           server; see test/uh-finance-portal.test.mjs for the half that is
+           a permission rather than a screen. */
+        renderAsFinance();
+        const panel = await openFirst();
+        for (const name of ['Mark paid', 'Void', 'Delete', 'Issue']) {
+            expect(within(panel).queryByRole('button', { name }), name).toBeNull();
+        }
+        expect(within(panel).queryByRole('button', { name: 'Add adjustment' })).toBeNull();
+    });
+
+    it('offers the proof behind every line, named for the delivery', async () => {
+        renderAsFinance();
+        const panel = await openFirst();
+        const proof = within(panel).getByRole('link', { name: /proof of delivery for RX-7001/i });
+        expect(proof).toHaveAttribute('href', `${BASE}/3/orders/41/pod.pdf`);
+    });
+
+    it('offers every proof on the invoice in one archive', async () => {
+        renderAsFinance();
+        const panel = await openFirst();
+        const all = within(panel).getByRole('link', { name: /All proofs/ });
+        expect(all).toHaveAttribute('href', `${BASE}/3/proofs.zip`);
+    });
+
+    it('does not link a reference into the dispatch console', async () => {
+        /* The order screen is the board, the courier and the thread, and the
+           server refuses this role all of it. A link there would be a 403
+           behind a reference they are entitled to read. */
+        renderAsFinance();
+        const panel = await openFirst();
+        expect(within(panel).queryByRole('link', { name: 'RX-7001' })).toBeNull();
+        expect(within(panel).getByText('RX-7001')).toBeInTheDocument();
+    });
+
+    it('still links it for an administrator, who works there', async () => {
+        renderInvoices(routes({ [`GET ${BASE}/3`]: invoice(ISSUED), [`GET ${BASE}`]: { invoices: [summary(ISSUED)] } }));
+        const panel = await openFirst();
+        expect(within(panel).getByRole('link', { name: 'RX-7001' }))
+            .toHaveAttribute('href', '/projects/uh/orders/41');
+    });
+
+    it('offers an administrator the bundle too, on an issued invoice', async () => {
+        /* Not a billing partner's button: somebody here reconciling a
+           dispute wants the same archive the partner is asking for. */
+        renderInvoices(routes({ [`GET ${BASE}/3`]: invoice(ISSUED), [`GET ${BASE}`]: { invoices: [summary(ISSUED)] } }));
+        const panel = await openFirst();
+        expect(within(panel).getByRole('link', { name: /All proofs/ })).toBeInTheDocument();
+    });
+
+    it('offers no proof on a draft, which has no stored lines', async () => {
+        /* An administrator's screen, because a draft is the one thing a
+           billing partner never sees. */
+        renderInvoices();
+        const panel = await openFirst();
+        expect(within(panel).queryByRole('link', { name: /All proofs/ })).toBeNull();
+        expect(within(panel).queryByRole('link', { name: /proof of delivery/i })).toBeNull();
     });
 });

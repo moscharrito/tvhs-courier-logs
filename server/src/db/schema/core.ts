@@ -31,7 +31,31 @@ import { users } from './tvhs';
  * handover to drivers there. Scoped by settings.siteIds like a pharmacy
  * membership, because the alternative was giving them admin, which would let
  * a lead at Wheatley read Robert B. Green's day and the contract's pricing. */
-export const PROJECT_ROLES = ['admin', 'lead', 'courier', 'pharmacy'] as const;
+/* 'finance' is a billing partner: accounts payable on either side of the
+ * contract, who reads an invoice we have already sent and checks it against
+ * the deliveries it bills. They open an issued or paid invoice, its summary,
+ * its lines and the proof of delivery behind any line. That is all.
+ *
+ * NOT 'admin' WITH A PROMISE. Every route in modules/uh/invoices.ts was
+ * requireProjectRole('admin') -- issue, void, mark paid, delete, adjust and
+ * the drafts, in the same list as reading a PDF -- so the only way to show
+ * somebody an invoice was to hand them the operation.
+ *
+ * NOT 'pharmacy' EITHER, which is the near miss worth writing down. The
+ * contract manager and the three billing logins are already `pharmacy`
+ * memberships overseeing all nine counters (see modules/uh/portal-capability
+ * .ts), so the role looks like it fits. What it opens is a counter's portal:
+ * the live deliveries for the sites in settings.siteIds, the list upload,
+ * the sort bench. An accounts department has no counter and no day, and
+ * routing them through that role would hand them nine pharmacies' live
+ * screens on the way to a PDF.
+ *
+ * IT GRANTS NOTHING BY EXISTING. Every requireProjectRole() call names the
+ * roles it admits, so a role no list mentions is refused everywhere, and
+ * test/access-matrix.test.mjs calls every mounted route as this principal
+ * and proves it. The grants are in modules/uh/invoices.ts and nowhere
+ * else. */
+export const PROJECT_ROLES = ['admin', 'lead', 'courier', 'pharmacy', 'finance'] as const;
 export type ProjectRole = (typeof PROJECT_ROLES)[number];
 
 export const projects = sqliteTable('projects', {

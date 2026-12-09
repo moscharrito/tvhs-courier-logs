@@ -553,7 +553,7 @@ export function bootLegacy(config: Config, database: Database, logger: Logger = 
        project a client account may do to another account. */
     legacy.app.use('/api/projects/:pid/uh/portals', requireProject, createPortalResetRouter({ client: database.client, store }));
     legacy.app.use('/api/projects/:pid/uh/reports', requireProject, createReportsRouter({ client: database.client }));
-    legacy.app.use('/api/projects/:pid/uh/invoices', requireProject, createInvoicesRouter({ client: database.client }));
+    legacy.app.use('/api/projects/:pid/uh/invoices', requireProject, createInvoicesRouter({ client: database.client, storage: fileStorage }));
     legacy.app.use('/api/projects/:pid/uh/files', requireProject, idempotent, createFilesRouter({ client: database.client, storage: fileStorage }));
     legacy.app.use('/api/projects/:pid/uh/shifts', requireProject, createShiftsRouter({ client: database.client }));
     /* Standing driver-to-pharmacy assignments. Mounted beside shifts

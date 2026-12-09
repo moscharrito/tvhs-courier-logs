@@ -47,13 +47,27 @@ const CREDENTIALS = {};
    and the property that makes that safe is that it belongs to no project. It
    is in this table so that every row below is also the question "can an
    unvetted stranger reach this", answered for the whole application at once. */
-const PRINCIPALS = ['anon', 'applicant', 'outsider', 'pharmacy', 'lead', 'courier', 'projectAdmin', 'platformAdmin'];
+/* `finance` is a billing partner and the newest principal, from 8 December
+   2026. It is in this list before it is in any row below, which is the whole
+   point of adding it here first: `denied` at the bottom of this file is every
+   principal a row does NOT name, so the moment this name exists every route
+   in the application is asserted to refuse it, and the handful that should
+   not refuse it have to be written down. */
+const PRINCIPALS = ['anon', 'applicant', 'outsider', 'pharmacy', 'lead', 'courier', 'finance', 'projectAdmin', 'platformAdmin'];
 
 /* Shorthand for the groups the table uses over and over. `platformAdmin` is a
  * member of every project at boot, so it appears in every project group. */
 const EVERYONE = PRINCIPALS;
-const SIGNED_IN = ['applicant', 'outsider', 'pharmacy', 'lead', 'courier', 'projectAdmin', 'platformAdmin'];
+const SIGNED_IN = ['applicant', 'outsider', 'pharmacy', 'lead', 'courier', 'finance', 'projectAdmin', 'platformAdmin'];
 const PLATFORM_ADMIN = ['platformAdmin'];
+/* NOT `finance`, deliberately, and this is the list where that is easiest to
+   get wrong. What UH_MEMBER covers is the furniture of belonging to the
+   project -- notifications, the switches for them, the message thread on an
+   order, "which driver am I". A billing partner belongs to the project in
+   the sense that they hold a membership row and in no other: they have no
+   run, no counter and no order to discuss, and a notification feed is a live
+   view of the operation arriving uninvited. Their whole grant is the
+   invoices router. */
 const UH_MEMBER = ['pharmacy', 'lead', 'courier', 'projectAdmin', 'platformAdmin'];
 /* UH_MANAGE used to be narrower than UH_STAFF: editing the rate card and
  * issuing an invoice were an ops manager's, and a dispatcher was refused
@@ -91,6 +105,15 @@ const UH_REASSIGN = ['lead', 'projectAdmin', 'platformAdmin'];
 const UH_DISPATCH = ['lead', 'projectAdmin', 'platformAdmin'];
 const UH_DISPATCH_AND_COURIER = ['lead', 'courier', 'projectAdmin', 'platformAdmin'];
 const UH_MANAGE = UH_STAFF;
+/* READING AN INVOICE WE HAVE ALREADY SENT, which since 8 December 2026 is a
+   role of its own rather than a borrowed admin account. `finance` is
+   accounts payable on either side of the contract; the whole of what it may
+   do is in this one group and in no other list in this file. WRITING stays
+   UH_MANAGE: issue, void, mark paid, delete and adjust are not in here, and
+   a draft is not readable through these rows either -- modules/uh/invoices.ts
+   answers 404 on one, which is tested in uh-finance-portal.test.mjs because
+   this file asserts who may knock rather than what they are shown. */
+const UH_BILLING_READ = ['finance', 'projectAdmin', 'platformAdmin'];
 const UH_CLIENT_VIEW = ['pharmacy', 'projectAdmin', 'platformAdmin'];
 /* THE SORT BENCH. Dispatch, the counter staff who physically put the
    packages into piles, and -- since 24 November 2026 -- the drivers, who
@@ -147,6 +170,7 @@ beforeAll(async () => {
         ['matrix.pharmacy', 'pharmacy'],
         ['matrix.lead', 'lead'],
         ['matrix.courier', 'courier'],
+        ['matrix.finance', 'finance'],
         ['matrix.projectadmin', 'admin'],
     ];
     for (const [username, role] of people) {
@@ -170,6 +194,7 @@ beforeAll(async () => {
         pharmacy: { username: 'matrix.pharmacy', password: PASS },
         lead: { username: 'matrix.lead', password: PASS },
         courier: { username: 'matrix.courier', password: PASS },
+        finance: { username: 'matrix.finance', password: PASS },
         projectAdmin: { username: 'matrix.projectadmin', password: PASS },
         platformAdmin: { username: srv.creds.admin.username, password: srv.creds.admin.password },
     });
@@ -189,6 +214,7 @@ beforeAll(async () => {
     who.pharmacy = await signIn('matrix.pharmacy');
     who.lead = await signIn('matrix.lead');
     who.courier = await signIn('matrix.courier');
+    who.finance = await signIn('matrix.finance');
     who.projectAdmin = await signIn('matrix.projectadmin');
     who.platformAdmin = admin;
 });
@@ -752,12 +778,27 @@ const MATRIX = [
 
     /* --- money. Reading an invoice is the contract's revenue; issuing one is
        a document that leaves the building. */
-    ['GET', `${UH}/invoices`, UH_STAFF, ''],
-    ['GET', `${UH}/invoices/999999`, UH_STAFF, ''],
-    ['GET', `${UH}/invoices/999999/invoice.xlsx`, UH_STAFF, ''],
-    ['GET', `${UH}/invoices/999999/invoice.pdf`, UH_STAFF, ''],
+    ['GET', `${UH}/invoices`, UH_BILLING_READ, 'the partner who pays it sees only what we have sent'],
+    ['GET', `${UH}/invoices/999999`, UH_BILLING_READ, ''],
+    ['GET', `${UH}/invoices/999999/invoice.xlsx`, UH_BILLING_READ, ''],
+    ['GET', `${UH}/invoices/999999/invoice.pdf`, UH_BILLING_READ, ''],
+    /* THE PROOF BEHIND A BILLED LINE, which is the second half of what a
+       billing partner is for: an invoice says a delivery happened and this
+       is the document that shows it did. Scoped by the invoice rather than
+       by the order, so the set they can reach is exactly the set we charged
+       them for -- see the note above the routes in modules/uh/invoices.ts.
+       Patient data, so both rows carry it into the audit. */
+    ['GET', `${UH}/invoices/999999/orders/999999/pod.pdf`, UH_BILLING_READ,
+        'one line’s proof, and only if that line is on that invoice'],
+    ['GET', `${UH}/invoices/999999/proofs.zip`, UH_BILLING_READ,
+        'every proof on one invoice, patient data included'],
+    /* NOT UH_BILLING_READ, and the one row in this block where that matters.
+       "Export without billing" prices any range at all, today included, over
+       deliveries no invoice covers. It is the contract's unbilled revenue,
+       and it shared a gate with the documents above only because that gate
+       used to mean `admin`. See priceAnyRange in modules/uh/invoices.ts. */
     ['GET', `${UH}/invoices/export.xlsx?from=2026-06-01&to=2026-06-07`, UH_STAFF,
-        'every priced delivery in any range, billed or not. The same door as the invoices themselves'],
+        'every priced delivery in any range, billed or not. NOT the billing partner'],
     ['POST', `${UH}/invoices`, UH_MANAGE, ''],
     ['POST', `${UH}/invoices/999999/adjustments`, UH_MANAGE, ''],
     ['DELETE', `${UH}/invoices/999999/adjustments/999999`, UH_MANAGE, ''],

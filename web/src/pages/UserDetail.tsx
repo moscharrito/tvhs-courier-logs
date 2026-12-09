@@ -16,8 +16,14 @@ type Msg = { kind: 'ok' | 'error'; text: string; details?: string[] } | null;
  *
  * Found on 29 October, downstream of ProjectMembership['role'] itself
  * being short of `lead`: a type that cannot say a word stops every screen
- * from saying it too. */
-const PROJECT_ROLES: ProjectMembership['role'][] = ['admin', 'lead', 'courier', 'pharmacy'];
+ * from saying it too.
+ *
+ * `finance` was added on 8 December 2026 and the compiler caught this file
+ * the same minute, which is the note above working. It is how a billing
+ * login is made: create the account, add a membership here, choose Finance.
+ * There is no script, and there should not be one -- a script is how the
+ * site manager came to exist in a form nobody could edit afterwards. */
+const PROJECT_ROLES: ProjectMembership['role'][] = ['admin', 'lead', 'courier', 'pharmacy', 'finance'];
 
 /* The words people use, not the stored values. */
 const ROLE_LABEL: Record<ProjectMembership['role'], string> = {
@@ -26,6 +32,12 @@ const ROLE_LABEL: Record<ProjectMembership['role'], string> = {
     lead: 'Site manager',
     courier: 'Driver',
     pharmacy: 'Pharmacy staff',
+    /* Said as what they may do rather than as who they are, because the
+       person choosing it from a dropdown is deciding a permission. Accounts
+       payable on either side of the contract: they read invoices we have
+       already sent and the proof behind the lines on them, and nothing
+       else in the application. */
+    finance: 'Finance (invoices, read only)',
 };
 const TVHS_ROUTES = ['northbound', 'southbound'];
 

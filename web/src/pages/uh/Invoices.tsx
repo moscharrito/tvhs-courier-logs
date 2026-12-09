@@ -89,6 +89,20 @@ export function Invoices() {
     const { code = '' } = useParams();
     const { projects } = useAuth();
     const project = projects.find((p) => p.code === code);
+    /* THE BILLING PARTNER'S VIEW OF THE SAME SCREEN.
+     *
+     * One page, not two. A second component for a read-only invoice would
+     * be a second place the total is laid out, and the two would drift --
+     * which is the failure the server avoids by having one `present()` for
+     * a draft and an issued invoice both.
+     *
+     * WHAT IT HIDES IS NOT WHAT IT ENFORCES. Every write below is refused
+     * by modules/uh/invoices.ts for this role, and a draft does not resolve
+     * for them at all, so this flag removes controls that would 403 rather
+     * than controls that would work. A hidden button is not a permission;
+     * see test/access-matrix.test.mjs and test/uh-finance-portal.test.mjs
+     * for the ones that are. */
+    const readOnly = project?.role === 'finance';
     const base = `/api/projects/${code}/uh/invoices`;
     /* The contract's zone. An issue date is a date on a document. */
     const issuedDate = dateFor(useProjectTimezone(code));
@@ -223,13 +237,27 @@ export function Invoices() {
         <>
             <h1>Invoices</h1>
             <p className="izy-sub">
-                <Link to={`/projects/${code}`}>{project.name}</Link> · billing periods and what they came to
+                {/* Not a link for a billing partner: /projects/:code is the
+                    dispatch console, and the shell would bounce them
+                    straight back here. A link that returns you to the page
+                    you were on reads as a broken link. */}
+                {readOnly ? project.name : <Link to={`/projects/${code}`}>{project.name}</Link>}
+                {' · '}
+                {readOnly ? 'what we have invoiced, and the proof behind each line'
+                    : 'billing periods and what they came to'}
             </p>
 
             {msg && (
                 <div className={`izy-alert ${msg.kind}`} role={msg.kind === 'error' ? 'alert' : 'status'}>{msg.text}</div>
             )}
 
+            {/* RAISING AN INVOICE IS NOT READING ONE. The whole card goes,
+                rather than a disabled button: both controls in it are
+                refused for this role -- opening a draft because it bills,
+                and "Export without billing" because it prices days nobody
+                has billed at all, which is the contract's unbilled revenue.
+                See priceAnyRange in modules/uh/invoices.ts. */}
+            {!readOnly && (
             <div className="izy-card">
                 <h2>Open a draft</h2>
                 <form className="izy-row" onSubmit={create}>
@@ -271,6 +299,7 @@ export function Invoices() {
                     can be sent. Use it to answer a question; use a draft to bill.
                 </p>
             </div>
+            )}
 
             <div className="izy-card">
                 <h2>Billing periods</h2>
@@ -414,7 +443,26 @@ export function Invoices() {
                         <a className="izy-btn secondary" href={`${base}/${open.id}/invoice.pdf`} target="_blank" rel="noreferrer">Invoice PDF</a>
                         <a className="izy-btn secondary" href={`${base}/${open.id}/invoice.pdf?detail=lines`} target="_blank" rel="noreferrer">PDF with every delivery</a>
                         <a className="izy-btn secondary" href={`${base}/${open.id}/invoice.xlsx`}>Excel</a>
-                        {open.status === 'draft' && (
+                        {/* EVERY PROOF ON THE INVOICE, IN ONE ARCHIVE.
+                            Offered to whoever can open the invoice, because
+                            an administrator reconciling a dispute wants the
+                            same bundle the billing partner is asking for.
+
+                            NOT ON A DRAFT. A draft has no stored lines --
+                            they are recomputed on every read -- so there is
+                            no settled set of deliveries to bundle, and the
+                            server says so rather than sending an empty one.
+
+                            Patient names, addresses and signatures. It is
+                            audited at the server with a count, which is the
+                            record of how much left here and under which
+                            invoice. */}
+                        {open.status !== 'draft' && open.lines.length > 0 && (
+                            <a className="izy-btn secondary" href={`${base}/${open.id}/proofs.zip`}>
+                                All proofs ({open.lines.length})
+                            </a>
+                        )}
+                        {!readOnly && open.status === 'draft' && (
                             <button
                                 className="izy-btn"
                                 type="button"
@@ -434,19 +482,19 @@ export function Invoices() {
                                 Issue
                             </button>
                         )}
-                        {open.status === 'issued' && (
+                        {!readOnly && open.status === 'issued' && (
                             <button className="izy-btn" type="button" disabled={busy}
                                 onClick={() => { void act(() => api(`${base}/${open.id}/paid`, { method: 'POST', json: {} }), 'Marked paid.'); }}>
                                 Mark paid
                             </button>
                         )}
-                        {open.status !== 'void' && (
+                        {!readOnly && open.status !== 'void' && (
                             <button className="izy-btn danger" type="button" disabled={busy}
                                 onClick={() => { ask('void'); }}>
                                 Void
                             </button>
                         )}
-                        {(
+                        {!readOnly && (
                             /* ONCE REFUSED FOR AN ISSUED INVOICE, OPENED ON
                                17 NOVEMBER ON INSTRUCTION. The old reasoning
                                was that a number which has gone out must stay
@@ -621,13 +669,33 @@ export function Invoices() {
                             <tr>
                                 <th>Date</th><th>Reference</th><th>Pharmacy</th><th>ZIP</th><th>Zone</th>
                                 <th>Service</th><th>Outcome</th><th>Amount</th>
+                                {/* THE DOCUMENT BEHIND THE LINE, which is
+                                    what somebody checking an invoice is
+                                    actually doing: this line says a
+                                    delivery happened, show me. Only once
+                                    the lines are stored -- on a draft the
+                                    set is recomputed on every read and the
+                                    server has nothing to serve. */}
+                                {open.status !== 'draft' && <th>Proof</th>}
                             </tr>
                         </thead>
                         <tbody>
                             {pagedLines.rows.map((l) => (
                                 <tr key={l.orderId}>
                                     <td>{l.serviceDate}</td>
-                                    <td><Link to={`/projects/${code}/orders/${l.orderId}`}>{l.reference || `#${l.orderId}`}</Link></td>
+                                    {/* NOT A LINK FOR A BILLING PARTNER.
+                                        The order screen is the dispatch
+                                        console -- the board, the courier,
+                                        the thread -- and the server refuses
+                                        them all of it, so the link would be
+                                        a 403 behind a reference they are
+                                        entitled to read. The proof at the
+                                        end of the row is the document they
+                                        came for. */}
+                                    <td>{readOnly
+                                        ? (l.reference || `#${l.orderId}`)
+                                        : <Link to={`/projects/${code}/orders/${l.orderId}`}>{l.reference || `#${l.orderId}`}</Link>}
+                                    </td>
                                     <td>{l.pharmacy}</td>
                                     <td>{l.deliveryZip}</td>
                                     <td>{l.zone === null ? 'out of area' : l.zone}</td>
@@ -638,6 +706,25 @@ export function Invoices() {
                                         summary, where it can be reconciled. */}
                                     <td>{l.dryRun ? `undelivered, ${l.items} ${l.items === 1 ? 'item' : 'items'}` : 'delivered'}</td>
                                     <td>{money(l.amountCents / 100)}</td>
+                                    {open.status !== 'draft' && (
+                                        <td>
+                                            <a
+                                                href={`${base}/${open.id}/orders/${l.orderId}/pod.pdf`}
+                                                target="_blank"
+                                                rel="noreferrer"
+                                            >
+                                                {/* Named for the delivery, so a
+                                                    screen reader moving down the
+                                                    column does not hear "proof"
+                                                    forty times with nothing to
+                                                    tell them apart. */}
+                                                Proof
+                                                <span className="izy-visually-hidden">
+                                                    {` of delivery for ${l.reference || `#${l.orderId}`}`}
+                                                </span>
+                                            </a>
+                                        </td>
+                                    )}
                                 </tr>
                             ))}
                         </tbody>
@@ -665,7 +752,7 @@ export function Invoices() {
                     )}
                     <Pager of={pagedAdjustments} noun="adjustments" />
 
-                    {open.status !== 'paid' && open.status !== 'void' && (
+                    {!readOnly && open.status !== 'paid' && open.status !== 'void' && (
                         <Section
                             id="uh.invoice.adjust"
                             title="Add an adjustment"

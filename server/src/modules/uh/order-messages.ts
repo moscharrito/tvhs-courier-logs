@@ -63,6 +63,7 @@ import { Router, type Request, type Response, type NextFunction } from 'express'
 import { z } from 'zod';
 import type { Client } from '@libsql/client';
 import { scopeFor } from './client-portal';
+import { requireProjectRole } from '../../core/projects/middleware';
 import { notify } from '../../core/notify/outbox';
 
 type Handler = (req: Request, res: Response) => Promise<void>;
@@ -107,6 +108,29 @@ export function maySee(
 
 export function createOrderMessagesRouter({ client }: { client: Client }): Router {
     const router = Router({ mergeParams: true });
+
+    /* WHO MAY KNOCK, said out loud, on top of the scope below.
+     *
+     * This router had no role gate for its first year and did not need one:
+     * scopeFor() admits an admin to the whole project and everybody else to
+     * the sites on their membership, so a role with no sites was refused
+     * every thread by arithmetic. That is a correct answer reached the long
+     * way round, and on 8 December 2026 the access matrix called it what it
+     * is -- a 404 where a refusal belongs. The new `finance` role holds a
+     * membership, so it reached the handler, found an order it may not see,
+     * and was told the order does not exist.
+     *
+     * The answer is the same either way and the difference is not cosmetic:
+     * a route whose refusal is a side effect of an empty array is one
+     * membership setting away from not refusing. A billing partner handed
+     * settings.siteIds by a well-meaning script would have been reading the
+     * conversation about somebody's prescription. Named here, they cannot
+     * be, whatever their settings say.
+     *
+     * The four are the roles that work a delivery or stand at the counter it
+     * came from. `finance` is deliberately not one: there is no thread about
+     * an invoice, and the thread about a delivery is clinical. */
+    router.use(requireProjectRole('admin', 'lead', 'courier', 'pharmacy'));
 
     /** The order, if this caller may see it. Null covers both "no such
      *  order" and "not yours", on purpose: a 404 that distinguishes them

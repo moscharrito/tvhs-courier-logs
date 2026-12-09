@@ -9,6 +9,16 @@
  *   POST   /uh/invoices/:id/paid         mark it settled
  *   POST   /uh/invoices/:id/void         withdraw it, with a reason
  *   GET    /uh/invoices/:id/invoice.xlsx | .pdf  the documents
+ *   GET    /uh/invoices/:id/orders/:orderId/pod.pdf  one line's proof
+ *   GET    /uh/invoices/:id/proofs.zip   every proof on the invoice
+ *
+ * TWO AUDIENCES, AND THE SECOND ONE CANNOT TOUCH ANYTHING. Everything above
+ * was requireProjectRole('admin') -- issuing, voiding, deleting and reading
+ * a PDF in the same list -- so showing an invoice to a billing department
+ * meant handing them the operation. Since 8 December 2026 a `finance`
+ * membership reads this router and nothing else in the system: the list, an
+ * invoice, its two documents, and the proof of delivery behind any line on
+ * it. The three verbs are spelled out where the gates are declared below.
  *
  * A DRAFT RECOMPUTES; AN ISSUED INVOICE DOES NOT. While it is a draft, opening
  * it re-prices every delivery in the period, because a late courier event or a
@@ -44,6 +54,10 @@ import {
     ADDRESS_BASIS, LONG_ADDRESS_MILES, LONG_ADDRESS_NOTE,
 } from './mileage';
 import { buildPdf, Page, PAGE, wrap } from '../../core/pdf/writer';
+import type { FileStorage } from '../../core/files/storage';
+import { ZipWriter, zipSafeName } from '../../core/zip/writer';
+import { loadPodData, podFilename, renderPod } from './pod';
+import { attachPhotos, hasProofPhoto } from './pod-photos';
 
 type Handler = (req: Request, res: Response) => Promise<void>;
 const wrap2 = (fn: Handler) => (req: Request, res: Response, next: NextFunction) => { fn(req, res).catch(next); };
@@ -513,12 +527,54 @@ export async function nextInvoiceNumber(client: Client, projectCode: string, pro
 
 /* ------------------------------------------------------------------ router */
 
-export function createInvoicesRouter({ client }: { client: Client }): Router {
+export function createInvoicesRouter(
+    { client, storage }: { client: Client; storage: FileStorage },
+): Router {
     const router = Router({ mergeParams: true });
     /* Money is not a dispatcher's job. Creating, issuing and voiding an
      * invoice is the ops manager or an admin. */
     const bill = requireProjectRole('admin');
-    const read = requireProjectRole('admin');
+    /* READING ONE IS ALSO THE BILLING PARTNER'S, which is the whole of what
+     * the `finance` role does. See db/schema/core.ts for why it is a role
+     * rather than an admin account lent out, and `visibleTo` below for the
+     * second half of the gate: this one says who may ask, that one says
+     * which invoices answer. */
+    const read = requireProjectRole('admin', 'finance');
+    /* PRICING A RANGE NOBODY HAS BILLED IS NOT READING AN INVOICE.
+     *
+     * /export.xlsx prices any span of days at all, today included, over
+     * deliveries no invoice covers -- it is the screen's "Export without
+     * billing". It shared the `read` gate when `read` meant `admin`, and
+     * widening that one word would have handed a billing partner the
+     * contract's unbilled revenue as a side effect of being shown a PDF.
+     * So it is named separately, and it is named here rather than inline
+     * so that the next person to widen `read` does not widen this. */
+    const priceAnyRange = requireProjectRole('admin');
+
+    /* ───────────────────────────────────────── which invoices a reader sees
+     *
+     * A finance partner reads what we have SENT them. A draft is a number
+     * still moving -- present() re-prices it on every read, and the file
+     * header says why -- so showing one to the people who pay it is showing
+     * them a total that will not match the document that arrives.
+     *
+     * PAID IS IN. An invoice does not stop being readable because it was
+     * settled; the accounts department that paid it is the party most likely
+     * to open it again.
+     *
+     * VOID IS OUT, which was asked for on 8 December 2026 and is worth
+     * writing down because the opposite is arguable: a voided invoice still
+     * has a number somebody may be holding. The decision is that a withdrawn
+     * invoice is withdrawn, and a partner chasing a number that has gone
+     * asks us rather than reading the reason we wrote for ourselves.
+     *
+     * ADMIN SEES EVERYTHING, so this returns true for every other role. It
+     * is not an allow-list of roles; it is the finance rule and nothing
+     * else, and every caller has already passed requireProjectRole. */
+    const FINANCE_SEES = ['issued', 'paid'];
+    const isFinance = (req: Request) => req.membership?.role === 'finance';
+    const visibleTo = (req: Request, status: string): boolean =>
+        !isFinance(req) || FINANCE_SEES.includes(status);
 
     const actor = (req: Request) => req.session.user?.username ?? '';
 
@@ -531,6 +587,15 @@ export function createInvoicesRouter({ client }: { client: Client }): Router {
         });
         const invoice = rs.rows[0];
         if (!invoice) { res.status(404).json({ error: 'Invoice not found' }); return null; }
+        /* NOT FOUND, NOT FORBIDDEN. A 403 on a draft tells a billing partner
+           that a draft exists for that id and roughly when we are preparing
+           it. The invoices they may read are listed for them; everything
+           else is a number that does not resolve. Here rather than on each
+           route so a document added later inherits it. */
+        if (!visibleTo(req, String(invoice['status']))) {
+            res.status(404).json({ error: 'Invoice not found' });
+            return null;
+        }
         return invoice;
     }
 
@@ -715,11 +780,18 @@ export function createInvoicesRouter({ client }: { client: Client }): Router {
     /* ---------------------------------------------------------------- list */
 
     router.get('/', read, wrap2(async (req, res) => {
+        /* The same rule as loadOr404, applied in SQL so the count at the
+           bottom of the screen ("All 2 billing periods") is a count of what
+           the reader can actually open. Filtering in JavaScript afterwards
+           would have left the LIMIT counting rows they cannot see. */
+        const hidden = isFinance(req);
         const rs = await client.execute({
             sql: `SELECT i.*, s.name AS site_name FROM invoices i
                   LEFT JOIN sites s ON s.id = i.site_id
-                  WHERE i.project_id = ? ORDER BY i.period_to DESC, i.id DESC LIMIT 200`,
-            args: [req.project!.id],
+                  WHERE i.project_id = ?
+                    ${hidden ? `AND i.status IN (${FINANCE_SEES.map(() => '?').join(',')})` : ''}
+                  ORDER BY i.period_to DESC, i.id DESC LIMIT 200`,
+            args: hidden ? [req.project!.id, ...FINANCE_SEES] : [req.project!.id],
         });
         res.json({
             invoices: rs.rows.map((i) => ({
@@ -809,7 +881,7 @@ export function createInvoicesRouter({ client }: { client: Client }): Router {
      * REGISTERED BEFORE `/:id` ON PURPOSE. Express matches in order, and to a
      * route pattern "export.xlsx" is a perfectly good :id.
      */
-    router.get('/export.xlsx', read, wrap2(async (req, res) => {
+    router.get('/export.xlsx', priceAnyRange, wrap2(async (req, res) => {
         const project = req.project!;
         const q = req.query as Record<string, string | undefined>;
         const isDate = (s: string | undefined) => typeof s === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(s);
@@ -1396,6 +1468,264 @@ export function createInvoicesRouter({ client }: { client: Client }): Router {
         res.setHeader('Content-Disposition', `inline; filename="${view.number}.pdf"`);
         res.setHeader('Cache-Control', 'no-store, private');
         res.end(pdf);
+    }));
+
+    /* ------------------------------------------------ proof, behind a line
+     *
+     * WHY THESE ARE HERE AND NOT ON THE ORDERS ROUTER.
+     *
+     * modules/uh/orders.ts already serves /orders/:id/pod.pdf and the client
+     * portal serves its own copy. A third document would be the fourth place
+     * "find the proof of delivery" is written down, which is the mistake
+     * pod-photos.ts exists to have stopped, so these build the same document
+     * through the same two functions and differ only in who may ask.
+     *
+     * WHAT IS DIFFERENT IS THE DOOR. A billing partner has no business
+     * naming an order id: the orders router is scoped by site and shift and
+     * run, concepts they do not have, and widening its `readers` to admit
+     * them would open every delivery in the contract whether or not anybody
+     * billed it. So the invoice is the scope. :orderId is checked against
+     * the stored lines of THIS invoice, which means the set of proofs a
+     * finance login can reach is exactly the set of deliveries we charged
+     * them for -- no more, and never a delivery from a period they are not
+     * paying for.
+     *
+     * A DRAFT HAS NO STORED LINES, so these answer 404 on one for everybody
+     * including an administrator. That is correct rather than merely
+     * convenient: before it is issued, which deliveries are on the invoice
+     * is a question present() answers afresh on every read. An admin wanting
+     * a proof before issue has /orders/:id/pod.pdf, which is their door.
+     *
+     * THE FULL DOCUMENT, patient name and delivery address included. Asked
+     * for explicitly on 8 December 2026: an accounts department reconciling
+     * a disputed line is checking that a named person received something at
+     * a stated address, and a redacted proof does not answer that. It is
+     * patient data leaving the building, so both routes audit it and say so
+     * in the audit row.
+     */
+
+    /** The order ids this invoice actually bills, in the order the document
+     *  lists them. Empty for a draft, which is the 404 above. */
+    async function billedOrders(projectId: number, invoiceId: number) {
+        const rs = await client.execute({
+            sql: `SELECT order_id, service_date, reference, pharmacy FROM invoice_lines
+                   WHERE project_id = ? AND invoice_id = ?
+                   ORDER BY service_date, order_id`,
+            args: [projectId, invoiceId],
+        });
+        return rs.rows.map((l) => ({
+            orderId: Number(l['order_id']),
+            serviceDate: String(l['service_date']),
+            reference: String(l['reference']),
+            pharmacy: String(l['pharmacy']),
+        }));
+    }
+
+    /** Full names for the people on the timelines, once for the whole
+     *  bundle. Staff and the billing partner see the full name: this is our
+     *  own record of who handled a controlled substance, and it is the same
+     *  document modules/uh/orders.ts serves. */
+    async function courierNames(): Promise<Map<string, string>> {
+        const users = await client.execute({ sql: 'SELECT username, name FROM users', args: [] });
+        return new Map(users.rows.map((u) => [String(u['username']), String(u['name'])]));
+    }
+
+    /** One proof, or null and the reason. NEVER THROWS: in a bundle a
+     *  document that will not build is a line in a text file at the end,
+     *  not a half-written zip. Same rule as the client portal's. */
+    async function buildPod(
+        projectId: number, timezone: string, names: Map<string, string>, orderId: number,
+    ): Promise<{ pdf: Buffer | null; why: string }> {
+        try {
+            const hasPhoto = await hasProofPhoto(client, projectId, orderId);
+            const data = await loadPodData(client, {
+                projectId, orderId, timezone, hasPhoto,
+                courierName: (username) => names.get(username) ?? username,
+                photoAvailable: storage.available,
+            });
+            if (!data) return { pdf: null, why: 'the delivery could not be read' };
+            await attachPhotos(client, storage, projectId, orderId, data);
+            return { pdf: renderPod(data), why: '' };
+        } catch {
+            return { pdf: null, why: 'the document could not be produced' };
+        }
+    }
+
+    /* Before /:id would ever see it; the .pdf suffix is a path segment of
+       its own for the reason given above /:id/invoice.xlsx. */
+    router.get('/:id/orders/:orderId/pod.pdf', read, wrap2(async (req, res) => {
+        const invoice = await loadOr404(req, res);
+        if (!invoice) return;
+        const project = req.project!;
+        const invoiceId = Number(invoice['id']);
+        const orderId = Number(req.params['orderId']);
+
+        if (!Number.isInteger(orderId) || orderId <= 0) {
+            res.status(404).json({ error: 'That delivery is not on this invoice' });
+            return;
+        }
+        const billed = await client.execute({
+            sql: `SELECT service_date, reference FROM invoice_lines
+                   WHERE project_id = ? AND invoice_id = ? AND order_id = ? LIMIT 1`,
+            args: [project.id, invoiceId, orderId],
+        });
+        const line = billed.rows[0];
+        if (!line) {
+            /* The same sentence whether the delivery is on a different
+               invoice, on no invoice, or does not exist. Three answers here
+               would let somebody walk the contract's order ids from a
+               billing login. */
+            res.status(404).json({ error: 'That delivery is not on this invoice' });
+            return;
+        }
+
+        const names = await courierNames();
+        const built = await buildPod(project.id, project.timezone, names, orderId);
+        if (built.pdf === null) {
+            res.status(404).json({ error: `Proof of delivery is not available: ${built.why}.` });
+            return;
+        }
+
+        await req.audit('invoice.pod', 'order', String(orderId), {
+            invoice: String(invoice['number']), containedPatientData: true,
+        });
+        res.setHeader('Content-Type', 'application/pdf');
+        res.setHeader('Content-Length', String(built.pdf.length));
+        /* Named from the invoice's own line rather than from the document,
+           so the file that lands in a billing folder carries the reference
+           the invoice charged under. */
+        res.setHeader('Content-Disposition', 'inline; filename="'
+            + podFilename(orderId, String(line['service_date']), String(line['reference'])) + '"');
+        /* A patient's name, their address and a signature. Nothing between
+           here and the browser keeps a copy. */
+        res.setHeader('Cache-Control', 'no-store, private');
+        res.end(built.pdf);
+    }));
+
+    /** Documents in one archive, and the concurrency that builds them.
+     *
+     *  5,000 is the client portal's figure and the reason is the zip format
+     *  rather than taste; see client-portal.ts. A fortnight of this contract
+     *  runs to about four thousand deliveries, so a whole invoice fits and a
+     *  monthly one would not -- which is a refusal with a number in it
+     *  rather than a truncated archive. */
+    const BUNDLE_MAX_DOCUMENTS = 5_000;
+    const BUNDLE_CONCURRENCY = 5;
+
+    router.get('/:id/proofs.zip', read, wrap2(async (req, res) => {
+        const invoice = await loadOr404(req, res);
+        if (!invoice) return;
+        const project = req.project!;
+        const number = String(invoice['number']);
+        const lines = await billedOrders(project.id, Number(invoice['id']));
+
+        if (lines.length === 0) {
+            res.status(404).json({
+                error: String(invoice['status']) === 'draft'
+                    ? 'A draft has no billed lines yet, so there is nothing to bundle. '
+                        + 'Issue it first, or open a delivery on its own.'
+                    : 'This invoice has no lines, so there is nothing to bundle.',
+                code: 'invoice.bundleEmpty',
+            });
+            return;
+        }
+        if (lines.length > BUNDLE_MAX_DOCUMENTS) {
+            res.status(400).json({
+                error: `${number} bills ${lines.length.toLocaleString()} deliveries and a bundle `
+                    + `carries ${BUNDLE_MAX_DOCUMENTS.toLocaleString()} documents at a time, because `
+                    + 'past that the zip format cannot address its own contents and the file would '
+                    + 'arrive broken after a long wait. Ask us for it in two halves.',
+                code: 'invoice.bundleTooLarge',
+                documents: lines.length,
+                maxDocuments: BUNDLE_MAX_DOCUMENTS,
+            });
+            return;
+        }
+
+        /* Where each document sits, decided before anything is rendered. A
+           document that then fails to build is corrected in
+           proof-not-available.txt at the end rather than left as a path
+           pointing at nothing. Foldered by pharmacy, because that is how
+           somebody checking an invoice reads it. */
+        const pathOf = new Map<number, string>();
+        for (const l of lines) {
+            pathOf.set(
+                l.orderId,
+                `${zipSafeName(l.pharmacy || 'unknown-pharmacy')}/`
+                    + podFilename(l.orderId, l.serviceDate, l.reference),
+            );
+        }
+
+        const names = await courierNames();
+
+        /* Before the bytes, so a copy that was taken is recorded even if the
+           download is interrupted. This is the record of how much patient
+           data left here and under which invoice. */
+        await req.audit('invoice.proofBundle', 'invoice', number, {
+            documents: lines.length, containedPatientData: true,
+        });
+
+        res.setHeader('Content-Type', 'application/zip');
+        res.setHeader('Content-Disposition', `attachment; filename="${number}-proof-of-delivery.zip"`);
+        res.setHeader('Cache-Control', 'no-store, private');
+        /* No Content-Length: the size is not known until the last document
+           has been rendered, and a wrong one is worse than none. */
+
+        const zip = new ZipWriter(res);
+        const failures: string[] = [];
+        try {
+            /* Five in flight, written in order. Each one taken off the queue
+               starts the next, so there are never more than
+               BUNDLE_CONCURRENCY awaiting the database and never a document
+               written out of turn. */
+            const queue: Array<Promise<{ orderId: number; pdf: Buffer | null; why: string }>> = [];
+            let next = 0;
+            const start = () => {
+                const line = lines[next];
+                if (line === undefined) return;
+                next += 1;
+                queue.push(
+                    buildPod(project.id, project.timezone, names, line.orderId)
+                        .then((r) => ({ orderId: line.orderId, ...r })),
+                );
+            };
+            for (let i = 0; i < BUNDLE_CONCURRENCY; i += 1) start();
+
+            while (queue.length > 0) {
+                const done = await queue.shift()!;
+                start();
+                const name = pathOf.get(done.orderId);
+                if (done.pdf === null || name === undefined) {
+                    failures.push(`${name ?? `delivery ${done.orderId}`} — ${done.why}`);
+                    continue;
+                }
+                await zip.add(name, done.pdf);
+            }
+
+            /* Only when there is something to say. An empty file named
+               "proof-not-available" in every bundle is a file people learn
+               to ignore, and then do not read on the one that matters. */
+            if (failures.length > 0) {
+                await zip.add('proof-not-available.txt', Buffer.from(
+                    `These deliveries are billed on ${number} and their proof of delivery could not\n`
+                    + 'be produced for this bundle. Nothing here means the delivery did not happen,\n'
+                    + 'and the invoice line stands.\n\n'
+                    + failures.map((f) => `  ${f}\n`).join('')
+                    + '\nPlease tell us about any of these: they are our fault, not yours.\n',
+                    'utf8',
+                ));
+            }
+
+            await zip.finish();
+            res.end();
+        } catch {
+            /* The response has already begun, so there is no status code
+               left to send and no honest way to finish the file. Destroying
+               the socket is what tells the browser the download failed: a
+               zip that opens and is missing documents is worse than one that
+               did not arrive. */
+            res.destroy();
+        }
     }));
 
     return router;

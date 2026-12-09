@@ -1,4 +1,4 @@
-import { Navigate, Route, Routes, useParams } from 'react-router-dom';
+import { Navigate, Route, Routes, useLocation, useParams } from 'react-router-dom';
 import { useAuth } from './auth';
 import { NoticesProvider } from './useNotices';
 import { Layout } from './Layout';
@@ -81,15 +81,72 @@ function SortPage() {
     return <Sort projectCode={code} />;
 }
 
+/* The one screen a role has, for the roles that have one.
+ *
+ * A courier gets their run, for the reason written at length above. A
+ * `finance` membership gets the invoices and nothing else: it is a billing
+ * partner reading documents we have already sent them, and every other
+ * screen in this application is either an operation they cannot perform or
+ * a patient's address they have no reason to hold. The server refuses all
+ * of it -- see test/access-matrix.test.mjs -- so what this prevents is not
+ * a disclosure but the 403 loop the board taught us about, and a console
+ * full of links that go nowhere.
+ *
+ * NOT A LIST OF ROLES THAT ARE ALLOWED ANYWHERE. `admin`, `lead` and
+ * `pharmacy` are absent on purpose: a lead works half this console and a
+ * pharmacy has its own rail inside the same shell. Only a role whose entire
+ * application is ONE SCREEN belongs here. */
+const ONE_SCREEN: Record<string, (code: string) => string> = {
+    courier: (code) => `/projects/${code}/my-run`,
+    finance: (code) => `/projects/${code}/invoices`,
+};
+
 function DriverRoutesOnly({ children }: { children: JSX.Element }) {
     const { code = '' } = useParams();
+    const { pathname } = useLocation();
     const { projects } = useAuth();
     const role = projects.find((p) => p.code === code)?.role;
-    /* Only `courier` is redirected. An unknown code or a project the session
-       has not loaded yet falls through to the page, which handles both --
-       bouncing on absent membership would flash a redirect on every cold
-       load. */
-    return role === 'courier' ? <Navigate to={`/projects/${code}/my-run`} replace /> : children;
+    /* Only a role in ONE_SCREEN is redirected. An unknown code or a project
+       the session has not loaded yet falls through to the page, which
+       handles both -- bouncing on absent membership would flash a redirect
+       on every cold load. */
+    const home = role === undefined ? undefined : ONE_SCREEN[role]?.(code);
+    /* AND NEVER AWAY FROM THE SCREEN IT IS SENDING THEM TO. The invoices
+       route is wrapped in this guard, because a courier has no business
+       there either; without this line a finance login would be redirected
+       from /invoices to /invoices forever. */
+    return home !== undefined && home !== pathname
+        ? <Navigate to={home} replace />
+        : children;
+}
+
+/* The same redirect for a billing partner only, on the screens a DRIVER is
+ * supposed to keep.
+ *
+ * DriverRoutesOnly cannot be used here: it sends a courier to their run, and
+ * these are the run. But a `finance` membership has no more business on a
+ * driver's screens than on a dispatcher's -- /my-run would mount, ask the
+ * server for somebody's round, and get a 403 it has nothing to do with.
+ *
+ * Two components rather than one with a list, because the two answer
+ * different questions and a single parameterised guard would be read as "the
+ * roles that are allowed here", which is not what either of them says. The
+ * server decides who is allowed; these decide where somebody is sent when
+ * they are not.
+ *
+ * NOT ON /applications, deliberately, and for the reason that screen is not
+ * guarded for couriers either: it checks the role itself and answers with a
+ * sentence rather than a redirect, which is the better answer for anybody
+ * who might legitimately be wondering. */
+function BillingPartnerHome({ children }: { children: JSX.Element }) {
+    const { code = '' } = useParams();
+    const { pathname } = useLocation();
+    const { projects } = useAuth();
+    const role = projects.find((p) => p.code === code)?.role;
+    const home = role === 'finance' ? ONE_SCREEN['finance']?.(code) : undefined;
+    return home !== undefined && home !== pathname
+        ? <Navigate to={home} replace />
+        : children;
 }
 
 export function App() {
@@ -127,8 +184,8 @@ export function App() {
             <Route element={<Layout />}>
                 <Route path="/" element={<Home />} />
                 <Route path="/projects/:code/board" element={<DriverRoutesOnly><Board /></DriverRoutesOnly>} />
-                <Route path="/projects/:code/my-run" element={<MyRun />} />
-                <Route path="/projects/:code/returns" element={<Returns />} />
+                <Route path="/projects/:code/my-run" element={<BillingPartnerHome><MyRun /></BillingPartnerHome>} />
+                <Route path="/projects/:code/returns" element={<BillingPartnerHome><Returns /></BillingPartnerHome>} />
                 <Route path="/projects/:code/deliveries" element={<DriverRoutesOnly><ClientPortal /></DriverRoutesOnly>} />
                 {/* The reporting Karthik Munnam asked for, read by the client
                     themselves and scoped to the pharmacies they may see. */}
@@ -146,7 +203,7 @@ export function App() {
                 {/* `mine` comes from the route rather than from a prop a
                     caller could get wrong: /my-deliveries asks the server for
                     /drivers/me, which takes the username off the session. */}
-                <Route path="/projects/:code/my-deliveries" element={<DriverRecord mine />} />
+                <Route path="/projects/:code/my-deliveries" element={<BillingPartnerHome><DriverRecord mine /></BillingPartnerHome>} />
                 <Route path="/projects/:code/drivers" element={<DriverRoutesOnly><Drivers /></DriverRoutesOnly>} />
                 {/* Standing driver-to-pharmacy assignments. The server
                     refuses anybody who is not dispatch and the page says so,
@@ -157,7 +214,7 @@ export function App() {
                 <Route path="/projects/:code/roster" element={<DriverRoutesOnly><Roster /></DriverRoutesOnly>} />
                 <Route path="/projects/:code/drivers/:username" element={<DriverRoutesOnly><DriverRecord /></DriverRoutesOnly>} />
                 <Route path="/projects/:code/reports" element={<DriverRoutesOnly><Reports /></DriverRoutesOnly>} />
-                <Route path="/projects/:code/discrepancies" element={<Discrepancies />} />
+                <Route path="/projects/:code/discrepancies" element={<BillingPartnerHome><Discrepancies /></BillingPartnerHome>} />
                 {/* Guarded like the rest of the dispatch console: a courier
                     sent here would get a 403 and a blank. The page itself
                     also refuses a pharmacy in words, because a counter CAN
@@ -176,10 +233,10 @@ export function App() {
                     gives it -- the rest render a dispatch console or hang on a
                     403, which is why they are guarded and this is not. */}
                 <Route path="/projects/:code/applications" element={<Applications />} />
-                <Route path="/projects/:code/sort" element={<SortPage />} />
+                <Route path="/projects/:code/sort" element={<BillingPartnerHome><SortPage /></BillingPartnerHome>} />
                 <Route path="/projects/:code/orders" element={<DriverRoutesOnly><Orders /></DriverRoutesOnly>} />
-                <Route path="/projects/:code/orders/:orderId/stop" element={<Stop />} />
-                <Route path="/projects/:code/orders/:orderId" element={<OrderDetail />} />
+                <Route path="/projects/:code/orders/:orderId/stop" element={<BillingPartnerHome><Stop /></BillingPartnerHome>} />
+                <Route path="/projects/:code/orders/:orderId" element={<BillingPartnerHome><OrderDetail /></BillingPartnerHome>} />
                 <Route path="/projects/:code/*" element={<DriverRoutesOnly><ProjectHome /></DriverRoutesOnly>} />
                 <Route path="/devices" element={<Devices />} />
                 {/* Every role, like /devices: a courier chooses whether their

@@ -129,7 +129,7 @@ export interface ProjectMembership {
      *
      * Found on 29 October by signing in as the site manager and clicking
      * every link on the page. */
-    role: 'admin' | 'lead' | 'courier' | 'pharmacy';
+    role: 'admin' | 'lead' | 'courier' | 'pharmacy' | 'finance';
     /** True for the contract manager and the billing logins: a `pharmacy`
      *  membership that oversees every counter rather than standing at one.
      *

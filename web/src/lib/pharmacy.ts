@@ -36,6 +36,27 @@ export function isPharmacyOnly(projects: readonly ProjectMembership[]): boolean 
 }
 
 /**
+ * True when every project this account belongs to is a billing partner.
+ *
+ * The third role that gets a shell of its own, and the narrowest. A finance
+ * login reads invoices we have already sent and the proof behind the lines
+ * on them; see db/schema/core.ts for why it is a role rather than an admin
+ * account lent out. There is nothing else in the application for them, so
+ * the rail carries one entry and the shell sends them to it.
+ *
+ * EVERY, not some, for the two reasons above isPharmacyOnly: an
+ * administrator is enrolled in every project at boot and must keep the full
+ * console, and somebody who is finance here and dispatch elsewhere is staff
+ * who needs the whole shell to reach the other half.
+ *
+ * Empty is false, same as the others: an account with no memberships is an
+ * applicant or a mistake, and the picker is the right screen for both.
+ */
+export function isFinanceOnly(projects: readonly ProjectMembership[]): boolean {
+    return projects.length > 0 && projects.every((p) => p.role === 'finance');
+}
+
+/**
  * True when every project this account belongs to is a courier seat.
  *
  * The same question as isPharmacyOnly for the other role that gets its own

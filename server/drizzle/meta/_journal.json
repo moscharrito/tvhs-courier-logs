@@ -512,6 +512,13 @@
       "when": 1794623199000,
       "tag": "0072_patient_canned_replies",
       "breakpoints": true
+    },
+    {
+      "idx": 73,
+      "version": "6",
+      "when": 1794709599000,
+      "tag": "0073_finance_role",
+      "breakpoints": true
     }
   ]
 }

@@ -1,11 +1,12 @@
 import { Link, Navigate } from 'react-router-dom';
 import { useAuth } from '../app/auth';
-import { isCourierOnly, isPharmacyOnly, projectHref } from '../lib/pharmacy';
+import { isCourierOnly, isFinanceOnly, isPharmacyOnly, projectHref } from '../lib/pharmacy';
 import { CardLink, Panel, ScreenHeader } from '../app/Glass';
 import { RouteIcon } from '../app/Icons';
 
 const ROLE_LABEL: Record<string, string> = {
     admin: 'Admin and dispatch', courier: 'Driver', pharmacy: 'Pharmacy staff',
+    finance: 'Finance',
 };
 
 /* Project picker. Almost everyone lands here after sign-in, drivers
@@ -24,6 +25,13 @@ export function Home() {
     if (!user) return null;
     if (isPharmacyOnly(projects)) {
         return <Navigate to={`/projects/${projects[0]!.code}/deliveries`} replace />;
+    }
+    /* AND A BILLING PARTNER NEVER SEES IT EITHER, for the same reason and
+       more plainly. They have one project, one screen in it, and no notion
+       of either word: an accounts department signing in to read an invoice
+       should land on the invoices. */
+    if (isFinanceOnly(projects)) {
+        return <Navigate to={`/projects/${projects[0]!.code}/invoices`} replace />;
     }
     /* A COURIER GETS THE APP'S SHAPE HERE TOO, because this is a screen
        they see every morning and the app has its own version of it:
