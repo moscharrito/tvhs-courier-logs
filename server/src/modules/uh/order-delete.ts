@@ -58,6 +58,23 @@ export const CHILDREN_BY_ORDER = [
     'order_messages',
     'custody_events',
     'patient_messages',
+    /* WHAT THE PATIENT TEXTED BACK. Added 9 December 2026, as the thing the
+       comment above was written about.
+    
+       `patient_replies` arrived with the inbound half of patient SMS
+       (drizzle/0071) carrying `order_id INTEGER REFERENCES orders(id)`, and
+       nobody added it here. For six weeks that cost nothing, because a
+       delivery with a reply against it is one somebody texted about and
+       those are not the ones that get withdrawn. Then a pharmacy's list of
+       78 for 9 December needed taking off, a patient had answered one of
+       them, and the foreign key refused the DELETE -- which reaches the
+       screen as "Internal server error" and tells the person at the keyboard
+       nothing at all.
+    
+       It was a failed DELETE in production rather than in a test because the
+       fixtures that delete an order do not text anybody first. There is a
+       test that does now. */
+    'patient_replies',
     'delivery_requests',
     'discrepancies',
     'invoice_lines',

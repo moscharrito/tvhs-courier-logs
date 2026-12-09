@@ -37,6 +37,7 @@
 
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
 import { startServer } from './helpers/server.mjs';
+import { CHILDREN_BY_ORDER } from '../src/modules/uh/order-delete.ts';
 
 const UH = '/api/projects/uh/uh';
 const ORDERS = `${UH}/orders`;
@@ -285,5 +286,87 @@ describe('deleting one order', () => {
         /* The second order survives whether or not the link endpoint
            exists on this build -- which is the thing being asserted. */
         expect((await admin.get(`${ORDERS}/${second.id}`)).status).toBe(200);
+    });
+});
+
+/* ─────────────────────────────────────────────────────────────────────────
+   THE LIST OF CHILDREN, CHECKED AGAINST THE DATABASE ITSELF.
+
+   order-delete.ts says why CHILDREN_BY_ORDER is written out rather than
+   discovered: "adding a table that references orders and forgetting this
+   list is a failed DELETE in a test rather than a row left pointing at
+   nothing in production."
+
+   On 9 December 2026 it was a failed DELETE in production. `patient_replies`
+   came with the inbound half of patient SMS in drizzle/0071, carrying a
+   foreign key to orders, and was not added to the list. Nothing caught it,
+   because every fixture that deletes an order builds one nobody has texted.
+
+   So the list is no longer only checked by the tests that happen to
+   exercise it. This asks SQLite which tables point at `orders` and requires
+   each one to be accounted for -- which makes the next table the cheap kind
+   of failure the comment promised, on the day it is added rather than six
+   weeks later on somebody's live board. */
+describe('everything that points at an order', () => {
+    it('is either deleted with it or deliberately left', async () => {
+        const tables = await srv.core.client.execute(
+            "SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'",
+        );
+
+        const pointing = [];
+        for (const row of tables.rows) {
+            const name = String(row.name);
+            const fks = await srv.core.client.execute(`PRAGMA foreign_key_list("${name}")`);
+            for (const fk of fks.rows) {
+                if (String(fk.table) === 'orders') pointing.push(`${name}.${String(fk.from)}`);
+            }
+        }
+
+        /* Every reference, and where it is answered.
+         *
+         * `orders.reattempt_of_order_id` is the one that is NOT in the list
+         * and must not be: a second go at a delivery is its own order on
+         * its own list and keeps existing. deleteOrders nulls the column
+         * instead, which is tested above. */
+        const HANDLED_ANOTHER_WAY = ['orders.reattempt_of_order_id'];
+
+        const unaccounted = pointing.filter((ref) => {
+            const table = ref.split('.')[0];
+            return !CHILDREN_BY_ORDER.includes(table) && !HANDLED_ANOTHER_WAY.includes(ref);
+        });
+
+        expect(
+            unaccounted,
+            `${unaccounted.join(', ')} point(s) at orders and nothing removes them. `
+                + 'A delete will fail the foreign key and reach the screen as '
+                + '"Internal server error". Add the table to CHILDREN_BY_ORDER in '
+                + 'modules/uh/order-delete.ts, or to HANDLED_ANOTHER_WAY here with a '
+                + 'note saying what does deal with it.',
+        ).toEqual([]);
+
+        /* And the reference that caused it, named, so this test cannot pass
+           by the table having been dropped. */
+        expect(pointing).toContain('patient_replies.order_id');
+    });
+
+    it('lets a delivery the patient replied to be deleted', async () => {
+        /* The production failure of 9 December 2026, as a fixture: a reply
+           row against an order, then the delete that used to 500. */
+        const order = await makeOrder();
+        await srv.core.client.execute({
+            sql: `INSERT INTO patient_replies
+                      (provider_id, phone, body, order_id, project_id, kind, received_at)
+                  VALUES (?, ?, ?, ?, (SELECT id FROM projects WHERE code = 'uh'), 'message', ?)`,
+            args: [`SM-test-${order.id}`, '5125550123', 'OK thanks', order.id, new Date().toISOString()],
+        });
+
+        const res = await admin.delete(`${ORDERS}/${order.id}`).send({});
+        expect(res.status, res.text).toBe(200);
+
+        const left = await srv.core.client.execute({
+            sql: 'SELECT COUNT(*) AS n FROM patient_replies WHERE order_id = ?',
+            args: [order.id],
+        });
+        expect(Number(left.rows[0].n)).toBe(0);
     });
 });
