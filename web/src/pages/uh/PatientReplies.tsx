@@ -66,10 +66,21 @@ interface Canned {
     body: string;
 }
 
+interface Pharmacy {
+    id: number;
+    name: string;
+}
+
 interface Replies {
     replies: Reply[];
+    /** Waiting overall, whatever the filters say. It feeds the badge. */
     outstanding: number;
-    truncated: boolean;
+    /** Matching the filters, which is what the pager counts against. */
+    total: number;
+    returned: number;
+    limit: number;
+    offset: number;
+    pharmacies: Pharmacy[];
     canned: Canned[];
     repliesEnabled: boolean;
     /** Empty when texting works; the reason when it does not. */
@@ -89,6 +100,15 @@ export function PatientReplies() {
 
     const [data, setData] = useState<Replies | null>(null);
     const [showAll, setShowAll] = useState(false);
+    const [siteId, setSiteId] = useState('');
+    const [from, setFrom] = useState('');
+    const [to, setTo] = useState('');
+    /* WHERE THE PAGE STARTS, and it goes back to the top whenever the
+       filters move. A changed filter with the offset left where it was
+       lands somebody on page four of a three-page list, which reads as
+       "no replies" and is the commonest way a pager lies. */
+    const [offset, setOffset] = useState(0);
+    const narrow = <T,>(set: (v: T) => void) => (v: T) => { set(v); setOffset(0); };
     const [msg, setMsg] = useState<string | null>(null);
     const [sent, setSent] = useState<string | null>(null);
     const [busy, setBusy] = useState<number | null>(null);
@@ -109,13 +129,20 @@ export function PatientReplies() {
         if (!mayRead) return;
         setMsg(null);
         try {
+            const query = new URLSearchParams();
+            if (showAll) query.set('all', '1');
+            if (siteId !== '') query.set('siteId', siteId);
+            if (from !== '') query.set('from', from);
+            if (to !== '') query.set('to', to);
+            if (offset > 0) query.set('offset', String(offset));
+            const qs = query.toString();
             setData(await api<Replies>(
-                `/api/projects/${code}/uh/patient-replies${showAll ? '?all=1' : ''}`,
+                `/api/projects/${code}/uh/patient-replies${qs === '' ? '' : `?${qs}`}`,
             ));
         } catch (err) {
             setMsg(err instanceof ApiError ? err.message : 'Could not load the replies.');
         }
-    }, [code, showAll, mayRead]);
+    }, [code, showAll, siteId, from, to, offset, mayRead]);
     useEffect(() => { void load(); }, [load]);
 
     if (!project) return <Loading />;
@@ -209,9 +236,55 @@ export function PatientReplies() {
                         </button>
                     </p>
 
-                    {data.truncated && (
-                        <p className="izy-alert warn" role="status">
-                            More than this page can show. Deal with some and reload.
+                    <div className="izy-row">
+                        {(data.pharmacies?.length ?? 0) > 1 && (
+                            <label className="izy-field">Pharmacy
+                                <select
+                                    value={siteId}
+                                    onChange={(e) => { narrow(setSiteId)(e.target.value); }}
+                                >
+                                    <option value="">Every pharmacy</option>
+                                    {(data.pharmacies ?? []).map((ph) => (
+                                        <option key={ph.id} value={ph.id}>{ph.name}</option>
+                                    ))}
+                                </select>
+                            </label>
+                        )}
+                        <label className="izy-field">From
+                            <input
+                                type="date"
+                                value={from}
+                                onChange={(e) => { narrow(setFrom)(e.target.value); }}
+                            />
+                        </label>
+                        <label className="izy-field">To
+                            <input
+                                type="date"
+                                value={to}
+                                onChange={(e) => { narrow(setTo)(e.target.value); }}
+                            />
+                        </label>
+                        {(siteId !== '' || from !== '' || to !== '') && (
+                            <button
+                                className="izy-btn secondary"
+                                type="button"
+                                onClick={() => {
+                                    setSiteId(''); setFrom(''); setTo(''); setOffset(0);
+                                }}
+                            >
+                                Clear the filters
+                            </button>
+                        )}
+                    </div>
+
+                    {/* A REPLY MATCHED TO NO DELIVERY HAS NO PHARMACY, so
+                        naming one hides it. Said out loud, because a reply
+                        that silently stops appearing is the one nobody
+                        answers. */}
+                    {siteId !== '' && (
+                        <p className="izy-muted">
+                            Replies we could not match to a delivery are not shown while a
+                            pharmacy is chosen.
                         </p>
                     )}
 
@@ -377,6 +450,40 @@ export function PatientReplies() {
                             </p>
                         </article>
                     ))}
+
+                    {/* THE PAGER, and it says the numbers rather than only
+                        offering arrows. "51-100 of 127" is the difference
+                        between working through a backlog and wondering
+                        whether you already saw this one. Hidden entirely
+                        when everything fits, because a pager on a single
+                        page is furniture. */}
+                    {data.total > data.limit && (
+                        <p className="izy-row-between" role="status">
+                            <span className="izy-muted">
+                                {`${data.offset + 1}–${data.offset + data.returned} of ${data.total}`}
+                            </span>
+                            <span className="izy-row-actions">
+                                <button
+                                    className="izy-btn secondary"
+                                    type="button"
+                                    disabled={data.offset === 0}
+                                    onClick={() => {
+                                        setOffset(Math.max(0, data.offset - data.limit));
+                                    }}
+                                >
+                                    Previous
+                                </button>
+                                <button
+                                    className="izy-btn secondary"
+                                    type="button"
+                                    disabled={data.offset + data.returned >= data.total}
+                                    onClick={() => { setOffset(data.offset + data.limit); }}
+                                >
+                                    Next
+                                </button>
+                            </span>
+                        </p>
+                    )}
                 </>
             )}
         </div>

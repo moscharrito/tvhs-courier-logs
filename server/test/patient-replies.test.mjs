@@ -161,6 +161,115 @@ describe('what the list holds', () => {
     });
 });
 
+describe('working through a backlog of them', () => {
+    /* WHY ANY OF THIS EXISTS. On 9 December 2026 this list was 127 long,
+       126 of them never answered, and the screen offered no way to take
+       one pharmacy or one day at a time. A list nobody can narrow is a
+       list nobody works through. */
+
+    /** A second counter, so "filter by pharmacy" has something to exclude. */
+    const otherSite = async () => {
+        const sites = (await admin.get(`${UH}/sites`)).body;
+        return sites.find((x) => x.code !== 'discharge');
+    };
+
+    it('pages, and counts the whole filtered list rather than the page', async () => {
+        for (let i = 0; i < 5; i += 1) await reply({ body: `message ${i}` });
+
+        const first = await admin.get(`${UH}/patient-replies?limit=2`);
+        expect(first.status).toBe(200);
+        expect(first.body.replies).toHaveLength(2);
+        expect(first.body.returned).toBe(2);
+        expect(first.body.total).toBe(5);
+        expect(first.body.offset).toBe(0);
+
+        const second = await admin.get(`${UH}/patient-replies?limit=2&offset=2`);
+        expect(second.body.replies).toHaveLength(2);
+        expect(second.body.total).toBe(5);
+        expect(second.body.offset).toBe(2);
+
+        /* DIFFERENT ROWS, which is the whole claim a pager makes. */
+        const seen = new Set(first.body.replies.map((r) => r.id));
+        for (const r of second.body.replies) expect(seen.has(r.id)).toBe(false);
+
+        const last = await admin.get(`${UH}/patient-replies?limit=2&offset=4`);
+        expect(last.body.replies).toHaveLength(1);
+    });
+
+    it('refuses to hand over the whole table when asked for a huge page', async () => {
+        await reply();
+        const res = await admin.get(`${UH}/patient-replies?limit=100000`);
+        expect(res.status).toBe(200);
+        /* Capped rather than obeyed, and the cap is reported so a caller
+           can tell it did not get what it asked for. */
+        expect(res.body.limit).toBeLessThanOrEqual(200);
+    });
+
+    it('narrows to one pharmacy by the delivery the reply is filed against', async () => {
+        const other = await otherSite();
+        const elsewhere = await admin.post(`${UH}/orders`).send({
+            siteId: other.id, serviceType: 'stat', recipientName: 'Nerissa Quillane',
+            addressLine: '3177 Rehearsal Way', zip: '78215',
+            description: 'Oral solids', quantity: 1, externalRef: 'RX-REPLY-2',
+        });
+        expect(elsewhere.status, JSON.stringify(elsewhere.body)).toBe(201);
+
+        await reply({ body: 'at the discharge counter' });
+        await reply({ body: 'at the other counter', order_id: elsewhere.body.id });
+
+        const all = await admin.get(`${UH}/patient-replies`);
+        expect(all.body.total).toBe(2);
+
+        const narrowed = await admin.get(`${UH}/patient-replies?siteId=${other.id}`);
+        expect(narrowed.body.total).toBe(1);
+        expect(narrowed.body.replies[0].body).toBe('at the other counter');
+    });
+
+    it('leaves out a reply matched to no delivery once a pharmacy is named', async () => {
+        /* Null order_id is common and fine -- a reply hours after a
+           completed delivery, or a number we never texted. It has no
+           pharmacy, so a filtered view cannot show it, and the screen says
+           so rather than letting it vanish. */
+        await reply({ body: 'matched to nothing', order_id: null });
+        const site = (await admin.get(`${UH}/sites`)).body.find((x) => x.code === 'discharge');
+
+        expect((await admin.get(`${UH}/patient-replies`)).body.total).toBe(1);
+        expect((await admin.get(`${UH}/patient-replies?siteId=${site.id}`)).body.total).toBe(0);
+    });
+
+    it('narrows to a span of days', async () => {
+        await reply({ body: 'older', received_at: '2026-12-01T10:00:00.000Z' });
+        await reply({ body: 'newer', received_at: '2026-12-08T10:00:00.000Z' });
+
+        const res = await admin.get(`${UH}/patient-replies?from=2026-12-05&to=2026-12-09`);
+        expect(res.body.total).toBe(1);
+        expect(res.body.replies[0].body).toBe('newer');
+    });
+
+    it('counts what is waiting overall, whatever the filters say', async () => {
+        /* The badge answers "is there anything waiting at all". Computed
+           from the filters it would drop to nought the moment somebody
+           picked a quiet pharmacy, which is the opposite of its job. */
+        await reply({ body: 'one', received_at: '2026-12-01T10:00:00.000Z' });
+        await reply({ body: 'two', received_at: '2026-12-08T10:00:00.000Z' });
+
+        const res = await admin.get(`${UH}/patient-replies?from=2026-12-07&to=2026-12-09`);
+        expect(res.body.total).toBe(1);
+        expect(res.body.outstanding).toBe(2);
+    });
+
+    it('offers the counters that actually have replies, for the picker', async () => {
+        await reply();
+        const res = await admin.get(`${UH}/patient-replies`);
+        expect(Array.isArray(res.body.pharmacies)).toBe(true);
+        expect(res.body.pharmacies.length).toBeGreaterThan(0);
+        for (const ph of res.body.pharmacies) {
+            expect(typeof ph.id).toBe('number');
+            expect(typeof ph.name).toBe('string');
+        }
+    });
+});
+
 describe('marking one dealt with', () => {
     it('records who did it and when', async () => {
         const id = await reply();

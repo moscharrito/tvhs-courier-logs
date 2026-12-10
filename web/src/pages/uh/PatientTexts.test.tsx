@@ -52,7 +52,17 @@ const payload = (over = {}) => ({
     summary: { total: 1, delivered: 1, sent: 0, waiting: 0, failed: 0, people: 1 },
     byKind: [{ kind: 'delivery_today', count: 1, sample: 'A delivery is coming today.' }],
     onlyProblems: false,
-    truncated: false,
+    from: '2026-11-30',
+    to: '2026-11-30',
+    total: 1,
+    returned: 1,
+    limit: 50,
+    offset: 0,
+    siteId: null,
+    pharmacies: [
+        { id: 1, name: 'Rehearsal Street Pharmacy' },
+        { id: 2, name: 'Second Counter Pharmacy' },
+    ],
     ...over,
 });
 
@@ -155,18 +165,63 @@ describe('a message that did not arrive', () => {
 });
 
 describe('the totals', () => {
-    it('reports the whole day even when the table is cut short', async () => {
+    it('reports the whole span even when the page shows a slice of it', async () => {
         open(routes({
             [`GET ${BASE}*`]: payload({
                 texts: [sent()],
                 summary: { total: 370, delivered: 350, sent: 17, waiting: 3, failed: 0, people: 364 },
-                truncated: true,
+                total: 370,
+                returned: 1,
+                limit: 50,
+                offset: 0,
             }),
         }));
         await settled();
-        /* One row on screen, three hundred and seventy in the count. */
+        /* One row on screen, three hundred and seventy in the count. The
+           tile and the table disagreeing is the thing to say out loud: a
+           table of fifty under a tile reading 370 otherwise reads as one of
+           the two being broken. */
         expect(await screen.findByText('370')).toBeTruthy();
-        expect(screen.getByText(/counts above are for the/i)).toBeTruthy();
+        expect(screen.getByText(/counts above are for the whole span/i)).toBeTruthy();
+    });
+
+    it('pages without losing the pharmacy or the span', async () => {
+        const mocked = open(routes({
+            [`GET ${BASE}*`]: payload({ total: 370, returned: 50, limit: 50, offset: 0 }),
+        }));
+        await settled();
+
+        const picker = screen.getByLabelText(/pharmacy/i);
+        fireEvent.change(picker, { target: { value: '2' } });
+        await waitFor(() => {
+            expect(mocked.calls.filter((c) => c.includes('siteId=2')).length).toBeGreaterThan(0);
+        });
+
+        fireEvent.click(screen.getByRole('button', { name: 'Next' }));
+        await waitFor(() => {
+            /* BOTH, in the one request. A pager that drops the filter when
+               it turns the page shows page two of a different list. */
+            const asked = mocked.calls.filter(
+                (c) => c.includes('offset=50') && c.includes('siteId=2'),
+            );
+            expect(asked.length).toBeGreaterThan(0);
+        });
+    });
+
+    it('goes back to the first page when a filter changes', async () => {
+        const mocked = open(routes({
+            [`GET ${BASE}*`]: payload({ total: 370, returned: 50, limit: 50, offset: 50 }),
+        }));
+        await settled();
+
+        fireEvent.change(screen.getByLabelText(/pharmacy/i), { target: { value: '2' } });
+        await waitFor(() => {
+            const asked = mocked.calls.filter((c) => c.includes('siteId=2'));
+            expect(asked.length).toBeGreaterThan(0);
+            /* Page four of a three-page list reads as "nothing here", which
+               is the commonest way a pager lies. */
+            expect(asked.every((c) => !c.includes('offset='))).toBe(true);
+        });
     });
 
     it('asks the server to narrow rather than filtering what it already holds', async () => {

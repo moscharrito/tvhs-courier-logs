@@ -268,6 +268,103 @@ describe('narrowing to the problems', () => {
     });
 });
 
+describe('narrowing a day, a week, or one counter', () => {
+    /* This screen answered exactly one question -- "what went out today" --
+       with every row of it at once. A day here is around 450 texts. */
+
+    it('pages, while the summary still describes the whole span', async () => {
+        /* A DIFFERENT KIND EACH TIME. patient_messages_once is unique on
+           (order_id, kind), so five rows need five distinct pairs -- one
+           delivery cannot be told the same thing twice, which is the point
+           of that index. */
+        const kinds = ['delivery_today', 'picked_up', 'arrived', 'delivered', 'attempted'];
+        for (const [i, kind] of kinds.entries()) {
+            await text({ kind, phone: `21055501${10 + i}` });
+        }
+
+        const first = await admin.get(`${UH}/patient-texts?limit=2`);
+        expect(first.status).toBe(200);
+        expect(first.body.texts).toHaveLength(2);
+        expect(first.body.total).toBe(5);
+        expect(first.body.offset).toBe(0);
+        /* THE TILES ARE NOT THE PAGE. A summary counting the fifty rows on
+           screen would quietly answer a different question from the one
+           the screen is for. */
+        expect(first.body.summary.total).toBe(5);
+
+        const second = await admin.get(`${UH}/patient-texts?limit=2&offset=2`);
+        expect(second.body.texts).toHaveLength(2);
+        expect(second.body.summary.total).toBe(5);
+
+        const seen = new Set(first.body.texts.map((t) => t.id));
+        for (const t of second.body.texts) expect(seen.has(t.id)).toBe(false);
+    });
+
+    it('caps a page asked for in bad faith', async () => {
+        await text();
+        const res = await admin.get(`${UH}/patient-texts?limit=100000`);
+        expect(res.body.limit).toBeLessThanOrEqual(500);
+    });
+
+    it('widens from one day to a span', async () => {
+        /* Three days apart, so the default single-day view holds one and
+           the span holds all three. */
+        await text({ order_id: orderIds[0], created_at: ago(2 * HOUR), sent_at: ago(2 * HOUR) });
+        await text({
+            order_id: orderIds[1], phone: '2105550222',
+            created_at: ago(48 * HOUR), sent_at: ago(48 * HOUR),
+        });
+        await text({
+            order_id: orderIds[2], phone: '2105550333',
+            created_at: ago(72 * HOUR), sent_at: ago(72 * HOUR),
+        });
+
+        const today = await admin.get(`${UH}/patient-texts`);
+        expect(today.body.total).toBe(1);
+
+        const day = (ms) => new Date(Date.now() - ms).toISOString().slice(0, 10);
+        const span = await admin.get(
+            `${UH}/patient-texts?from=${day(96 * HOUR)}&to=${day(0)}`,
+        );
+        expect(span.body.total).toBe(3);
+        expect(span.body.summary.total).toBe(3);
+    });
+
+    it('narrows to one pharmacy, summary and all', async () => {
+        const other = (await admin.get(`${UH}/sites`)).body.find((x) => x.code !== 'discharge');
+        const made = await admin.post(`${UH}/orders`).send({
+            siteId: other.id, serviceType: 'stat', recipientName: 'Tamsin Bellwright',
+            addressLine: '3180 Rehearsal Way', zip: '78215',
+            description: 'Oral solids', quantity: 1, externalRef: 'RX-TEXTS-OTHER',
+        });
+        expect(made.status, JSON.stringify(made.body)).toBe(201);
+
+        await text({ order_id: orderIds[0], phone: '2105550444' });
+        await text({ order_id: made.body.id, phone: '2105550555' });
+
+        expect((await admin.get(`${UH}/patient-texts`)).body.total).toBe(2);
+
+        const narrowed = await admin.get(`${UH}/patient-texts?siteId=${other.id}`);
+        expect(narrowed.body.total).toBe(1);
+        expect(narrowed.body.siteId).toBe(other.id);
+        /* THE TILES MOVE WITH THE TABLE. A summary describing the whole day
+           above a table showing one counter is the kind of disagreement
+           nobody reports and everybody stops trusting. */
+        expect(narrowed.body.summary.total).toBe(1);
+        expect(narrowed.body.texts[0].phone).toContain('555');
+    });
+
+    it('offers the counters it has texted for, for the picker', async () => {
+        await text();
+        const res = await admin.get(`${UH}/patient-texts`);
+        expect(res.body.pharmacies.length).toBeGreaterThan(0);
+        for (const ph of res.body.pharmacies) {
+            expect(typeof ph.id).toBe('number');
+            expect(typeof ph.name).toBe('string');
+        }
+    });
+});
+
 describe('the stages', () => {
     it('groups by stage and shows one real example of each', async () => {
         await text({ kind: 'delivery_today', body: 'A delivery is coming today.', provider_id: 'SMK1' });

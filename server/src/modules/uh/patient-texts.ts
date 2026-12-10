@@ -69,6 +69,17 @@ const DATE = /^\d{4}-\d{2}-\d{2}$/;
  *  the summary above it counts the whole day whatever happens here. */
 const MOST = 500;
 
+/**
+ * ONE PAGE OF TEXTS, AND THE CEILING ON ASKING FOR MORE.
+ *
+ * MOST above is still the cap on the day's tally query; these two are the
+ * page. Before them this screen answered "what went out today" and nothing
+ * else: one day at a time, every row of it at once, no way to look at one
+ * pharmacy or one week. On 9 December 2026 a day was 450 texts.
+ */
+const PAGE = 50;
+const PAGE_MAX = 500;
+
 /** The day after `date`, as YYYY-MM-DD. Plain UTC arithmetic on a bare
  *  calendar date -- no zone involved yet, because the zone is applied by
  *  instantAt when the two dates are turned into instants. */
@@ -163,8 +174,22 @@ export function createPatientTextsRouter({ client }: { client: Client }): Router
            wrong day on a screen whose entire purpose is "today". */
         const asked = q['day'];
         const day = asked !== undefined && DATE.test(asked) ? asked : todayIn(zone);
-        const from = instantAt(day, 0, 0, zone).toISOString();
-        const to = instantAt(nextDay(day), 0, 0, zone).toISOString();
+
+        /* A RANGE, OR THE ONE DAY. `day` is what this screen was built on
+           and still answers a visit with no query at all; from/to widen it
+           to a span, which is what somebody asking "did this pharmacy get
+           its texts last week" needs. Both ends are inclusive days, turned
+           into instants in the PROJECT'S zone for the same reason the
+           single day is -- see the note above; a span reckoned in UTC files
+           every evening's deliveries under the wrong end of it. */
+        const askedFrom = q['from'];
+        const askedTo = q['to'];
+        const spanFrom = askedFrom !== undefined && DATE.test(askedFrom) ? askedFrom : null;
+        const spanTo = askedTo !== undefined && DATE.test(askedTo) ? askedTo : null;
+        const firstDay = spanFrom ?? spanTo ?? day;
+        const lastDay = spanTo ?? spanFrom ?? day;
+        const from = instantAt(firstDay, 0, 0, zone).toISOString();
+        const to = instantAt(nextDay(lastDay), 0, 0, zone).toISOString();
 
         /* SENT THAT DAY, OR STILL WAITING FROM THAT DAY.
            Two clauses rather than one on created_at, because the two
@@ -192,8 +217,29 @@ export function createPatientTextsRouter({ client }: { client: Client }): Router
            hour is generous and will not flag the morning's queue while it
            is draining. */
         const stale = new Date(Date.now() - 60 * 60 * 1000).toISOString();
-        const narrow = onlyProblems ? ` AND ${problems}` : '';
-        const narrowArgs = onlyProblems ? [stale] : [];
+        /* WHICH COUNTER. By the delivery the text belongs to, so a text
+           with no order -- there are none today, but the column is
+           nullable -- drops out of a filtered view rather than appearing
+           under whichever pharmacy sorted first. */
+        const siteId = Number(q['siteId']);
+        const bySite = Number.isInteger(siteId) && siteId > 0;
+        const siteClause = bySite ? ' AND o.site_id = ?' : '';
+
+        const narrow = (onlyProblems ? ` AND ${problems}` : '') + siteClause;
+        const narrowArgs = [...(onlyProblems ? [stale] : []), ...(bySite ? [siteId] : [])];
+
+        /* The tally and the kinds roll-up read the same slice as the page,
+           so they need the join too once a pharmacy is named. Without it
+           the summary would describe the whole day while the table under
+           it showed one counter, which is the kind of disagreement nobody
+           reports and everybody mistrusts. */
+        const tallyJoin = bySite ? ' LEFT JOIN orders o ON o.id = m.order_id' : '';
+
+        const askedLimit = Number(q['limit']);
+        const limit = Number.isInteger(askedLimit) && askedLimit > 0
+            ? Math.min(askedLimit, PAGE_MAX) : PAGE;
+        const askedOffset = Number(q['offset']);
+        const offset = Number.isInteger(askedOffset) && askedOffset > 0 ? askedOffset : 0;
 
         const rs = await client.execute({
             sql: `SELECT m.id, m.phone, m.kind, m.body, m.created_at, m.sent_at,
@@ -209,13 +255,12 @@ export function createPatientTextsRouter({ client }: { client: Client }): Router
                     LEFT JOIN sites s ON s.id = o.site_id
                    WHERE m.project_id = ? AND ${window}${narrow}
                    ORDER BY COALESCE(m.sent_at, m.created_at) DESC, m.id DESC
-                   LIMIT ${MOST + 1}`,
-            args: [req.project!.id, ...windowArgs, ...narrowArgs],
+                   LIMIT ? OFFSET ?`,
+            args: [req.project!.id, ...windowArgs, ...narrowArgs, limit, offset],
         });
 
         const rows = rs.rows as unknown as TextRow[];
-        const truncated = rows.length > MOST;
-        const shown = rows.slice(0, MOST).map(present);
+        const shown = rows.map(present);
 
         /* THE WHOLE DAY, not the page. See the header. */
         const tally = await client.execute({
@@ -230,9 +275,9 @@ export function createPatientTextsRouter({ client }: { client: Client }): Router
                          SUM(CASE WHEN m.failed_reason = '' AND m.provider_error = ''
                                    AND m.sent_at IS NULL THEN 1 ELSE 0 END) AS waiting,
                          COUNT(DISTINCT m.phone) AS people
-                    FROM patient_messages m
-                   WHERE m.project_id = ? AND ${window}`,
-            args: [req.project!.id, ...windowArgs],
+                    FROM patient_messages m${tallyJoin}
+                   WHERE m.project_id = ? AND ${window}${siteClause}`,
+            args: [req.project!.id, ...windowArgs, ...(bySite ? [siteId] : [])],
         });
         /* Widened rather than left as the driver's row type: an aggregate
            with no GROUP BY always returns exactly one row, so the ?? {} is
@@ -258,10 +303,10 @@ export function createPatientTextsRouter({ client }: { client: Client }): Router
                            WHERE b.project_id = m.project_id AND b.kind = m.kind
                              AND ${window.replace(/m\./g, 'b.')}
                            ORDER BY b.id DESC LIMIT 1) AS sample
-                    FROM patient_messages m
-                   WHERE m.project_id = ? AND ${window}
+                    FROM patient_messages m${tallyJoin}
+                   WHERE m.project_id = ? AND ${window}${siteClause}
                    GROUP BY m.kind ORDER BY COUNT(*) DESC`,
-            args: [...windowArgs, req.project!.id, ...windowArgs],
+            args: [...windowArgs, req.project!.id, ...windowArgs, ...(bySite ? [siteId] : [])],
         });
 
         /* A READ IS AUDITED HERE, which the replies page does not do.
@@ -277,10 +322,33 @@ export function createPatientTextsRouter({ client }: { client: Client }): Router
             rows: shown.length, total: n('total'),
         });
 
+        const pharmaciesRs = await client.execute({
+            sql: `SELECT DISTINCT s.id AS id, s.name AS name
+                    FROM patient_messages m
+                    JOIN orders o ON o.id = m.order_id
+                    JOIN sites s ON s.id = o.site_id
+                   WHERE m.project_id = ?
+                   ORDER BY s.name`,
+            args: [req.project!.id],
+        });
+
         res.json({
             day,
+            from: firstDay,
+            to: lastDay,
             timezone: zone,
             texts: shown,
+            total: n('total'),
+            returned: shown.length,
+            limit,
+            offset,
+            siteId: bySite ? siteId : null,
+            /* Sent with the list rather than fetched separately, the way the
+               drops page does it: the picker then cannot offer a counter
+               this project has never texted for. */
+            pharmacies: pharmaciesRs.rows.map((r) => ({
+                id: Number(r['id']), name: String(r['name']),
+            })),
             summary: {
                 total: n('total'),
                 delivered: n('delivered'),
@@ -299,7 +367,6 @@ export function createPatientTextsRouter({ client }: { client: Client }): Router
                 sample: String(r['sample'] ?? ''),
             })),
             onlyProblems,
-            truncated,
         });
     }));
 

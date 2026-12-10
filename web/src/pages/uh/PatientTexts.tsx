@@ -61,10 +61,24 @@ interface SentText {
     order: TextOrder;
 }
 
+interface Pharmacy {
+    id: number;
+    name: string;
+}
+
 interface Texts {
     day: string;
+    /** The span actually read, which is the single day when none was asked for. */
+    from: string;
+    to: string;
     timezone: string;
     texts: SentText[];
+    total: number;
+    returned: number;
+    limit: number;
+    offset: number;
+    siteId: number | null;
+    pharmacies: Pharmacy[];
     summary: {
         total: number;
         delivered: number;
@@ -75,7 +89,6 @@ interface Texts {
     };
     byKind: Array<{ kind: string; count: number; sample: string }>;
     onlyProblems: boolean;
-    truncated: boolean;
 }
 
 /** 2105559876 as a person would read it back. */
@@ -131,6 +144,14 @@ export function PatientTexts() {
     const [picked, setPicked] = useState<string>('');
     const day = picked === '' ? todayIn(timezone) : picked;
     const [problemsOnly, setProblemsOnly] = useState(false);
+    /* A SPAN, EMPTY MEANING "just the picked day". Kept separate from
+       `picked` so the day control keeps working exactly as it did for the
+       people who only ever want today. */
+    const [spanFrom, setSpanFrom] = useState('');
+    const [spanTo, setSpanTo] = useState('');
+    const [siteId, setSiteId] = useState('');
+    const [offset, setOffset] = useState(0);
+    const narrow = <T,>(set: (v: T) => void) => (v: T) => { set(v); setOffset(0); };
     const [openBody, setOpenBody] = useState<number | null>(null);
     const [msg, setMsg] = useState<string | null>(null);
 
@@ -145,11 +166,15 @@ export function PatientTexts() {
         try {
             const query = new URLSearchParams({ day });
             if (problemsOnly) query.set('only', 'problems');
+            if (spanFrom !== '') query.set('from', spanFrom);
+            if (spanTo !== '') query.set('to', spanTo);
+            if (siteId !== '') query.set('siteId', siteId);
+            if (offset > 0) query.set('offset', String(offset));
             setData(await api<Texts>(`/api/projects/${code}/uh/patient-texts?${query.toString()}`));
         } catch (err) {
             setMsg(err instanceof ApiError ? err.message : 'Could not load the texts.');
         }
-    }, [code, day, problemsOnly, mayRead]);
+    }, [code, day, problemsOnly, spanFrom, spanTo, siteId, offset, mayRead]);
     useEffect(() => { void load(); }, [load]);
 
     if (!project) return <Loading />;
@@ -206,11 +231,58 @@ export function PatientTexts() {
                 <button
                     className={problemsOnly ? 'izy-btn' : 'izy-btn secondary'}
                     type="button"
-                    onClick={() => { setProblemsOnly(!problemsOnly); }}
+                    onClick={() => { narrow(setProblemsOnly)(!problemsOnly); }}
                 >
                     {problemsOnly ? 'Show all of them' : 'Only the ones with a problem'}
                 </button>
             </p>
+
+            <div className="izy-row">
+                {(data?.pharmacies?.length ?? 0) > 1 && (
+                    <label className="izy-field">Pharmacy
+                        <select
+                            value={siteId}
+                            onChange={(e) => { narrow(setSiteId)(e.target.value); }}
+                        >
+                            <option value="">Every pharmacy</option>
+                            {(data?.pharmacies ?? []).map((ph) => (
+                                <option key={ph.id} value={ph.id}>{ph.name}</option>
+                            ))}
+                        </select>
+                    </label>
+                )}
+                {/* A SPAN BESIDE THE DAY, not instead of it. The day control
+                    above is what almost everybody uses and it keeps its
+                    meaning; these two widen it when somebody is asking a
+                    question about a week rather than a morning. */}
+                <label className="izy-field">From
+                    <input
+                        type="date"
+                        value={spanFrom}
+                        max={todayIn(timezone)}
+                        onChange={(e) => { narrow(setSpanFrom)(e.target.value); }}
+                    />
+                </label>
+                <label className="izy-field">To
+                    <input
+                        type="date"
+                        value={spanTo}
+                        max={todayIn(timezone)}
+                        onChange={(e) => { narrow(setSpanTo)(e.target.value); }}
+                    />
+                </label>
+                {(siteId !== '' || spanFrom !== '' || spanTo !== '') && (
+                    <button
+                        className="izy-btn secondary"
+                        type="button"
+                        onClick={() => {
+                            setSiteId(''); setSpanFrom(''); setSpanTo(''); setOffset(0);
+                        }}
+                    >
+                        Back to one day
+                    </button>
+                )}
+            </div>
 
             {msg !== null && <div className="izy-alert error" role="alert">{msg}</div>}
 
@@ -262,10 +334,37 @@ export function PatientTexts() {
                                 </section>
                             )}
 
-                            {data.truncated && (
-                                <p className="izy-alert warn" role="status">
-                                    More rows than this page shows. The counts above are for the
-                                    whole day and are not cut short.
+                            {/* THE PAGER. The counts above it are for the
+                                whole span and are not cut short -- said
+                                here because a table showing fifty rows
+                                under a tile reading 450 otherwise looks
+                                like one of the two is wrong. */}
+                            {data.total > data.limit && (
+                                <p className="izy-row-between" role="status">
+                                    <span className="izy-muted">
+                                        {`Showing ${data.offset + 1}–${data.offset + data.returned} `
+                                         + `of ${data.total}. The counts above are for the whole span.`}
+                                    </span>
+                                    <span className="izy-row-actions">
+                                        <button
+                                            className="izy-btn secondary"
+                                            type="button"
+                                            disabled={data.offset === 0}
+                                            onClick={() => {
+                                                setOffset(Math.max(0, data.offset - data.limit));
+                                            }}
+                                        >
+                                            Previous
+                                        </button>
+                                        <button
+                                            className="izy-btn secondary"
+                                            type="button"
+                                            disabled={data.offset + data.returned >= data.total}
+                                            onClick={() => { setOffset(data.offset + data.limit); }}
+                                        >
+                                            Next
+                                        </button>
+                                    </span>
                                 </p>
                             )}
 

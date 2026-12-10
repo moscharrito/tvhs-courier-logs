@@ -49,9 +49,22 @@ const wrap = (fn: Handler) => (req: Request, res: Response, next: NextFunction) 
 
 const DATE = /^\d{4}-\d{2}-\d{2}$/;
 
-/** Plenty for a day at this contract, and a ceiling rather than a pager:
- *  a screen with more than this on it has a different problem. */
-const MOST = 200;
+/**
+ * ONE PAGE, AND THE CEILING ON ASKING FOR A BIGGER ONE.
+ *
+ * This was 200 and a flat ceiling, on the reasoning that "a screen with
+ * more than this on it has a different problem". The different problem
+ * arrived: by 9 December 2026 there were 127 outstanding replies and 126 of
+ * them had never been answered, because answering by text was switched off
+ * and nothing here let anybody work through the backlog a slice at a time.
+ *
+ * So it pages now. PAGE is what a request gets when it asks for nothing,
+ * PAGE_MAX the most it may ask for -- the same two-constant shape as the
+ * orders list, and for the same reason: a client that asks for everything
+ * should get a refusal it can read rather than a server that obliges.
+ */
+const PAGE = 50;
+const PAGE_MAX = 200;
 
 /* ═════════════════════════════════════════════════════════════════════════
  * WHAT DISPATCH MAY SAY BACK, AND WHY IT IS A LIST AND NOT A TEXT BOX.
@@ -345,6 +358,38 @@ export function createPatientRepliesRouter(
         if (q['from'] && DATE.test(q['from'])) { where.push('r.received_at >= ?'); args.push(`${q['from']}T00:00:00.000Z`); }
         if (q['to'] && DATE.test(q['to'])) { where.push('r.received_at <= ?'); args.push(`${q['to']}T23:59:59.999Z`); }
 
+        /* WHICH COUNTER, by the delivery the reply is filed against.
+           A reply matched to no delivery has no pharmacy, so asking for one
+           excludes it -- which is right, and is why the screen says how many
+           are unmatched rather than leaving them to vanish silently. */
+        const siteId = Number(q['siteId']);
+        const bySite = Number.isInteger(siteId) && siteId > 0;
+        if (bySite) { where.push('o.site_id = ?'); args.push(siteId); }
+
+        /* The joins live in both statements below, so they are written once.
+           orders is LEFT because a reply need not match a delivery at all;
+           it stays LEFT even when filtering on site_id, because the WHERE
+           then does the excluding and an INNER join here would quietly
+           change what `total` counts. */
+        const joins = `FROM patient_replies r
+                    LEFT JOIN orders o ON o.id = r.order_id
+                    LEFT JOIN sites s ON s.id = o.site_id`;
+
+        const asked = Number(q['limit']);
+        const limit = Number.isInteger(asked) && asked > 0 ? Math.min(asked, PAGE_MAX) : PAGE;
+        const from = Number(q['offset']);
+        const offset = Number.isInteger(from) && from > 0 ? from : 0;
+
+        /* COUNTED UNDER THE SAME FILTERS as the page, because the pager's
+           "1-50 of 127" is a claim about this filtered list and not about
+           the table. Separate from `outstanding` below, which deliberately
+           ignores the filters. */
+        const totalRs = await client.execute({
+            sql: `SELECT COUNT(*) AS n ${joins} WHERE ${where.join(' AND ')}`,
+            args,
+        });
+        const total = Number(totalRs.rows[0]?.['n'] ?? 0);
+
         const rs = await client.execute({
             sql: `SELECT r.*,
                          o.external_ref AS order_ref,
@@ -352,23 +397,31 @@ export function createPatientRepliesRouter(
                          o.service_date AS service_date,
                          o.status AS order_status,
                          s.name AS site_name
-                    FROM patient_replies r
-                    LEFT JOIN orders o ON o.id = r.order_id
-                    LEFT JOIN sites s ON s.id = o.site_id
+                    ${joins}
                    WHERE ${where.join(' AND ')}
                    ORDER BY r.received_at DESC, r.id DESC
-                   LIMIT ${MOST + 1}`,
-            args,
+                   LIMIT ? OFFSET ?`,
+            args: [...args, limit, offset],
         });
 
         const rows = rs.rows as unknown as ReplyRow[];
-        const truncated = rows.length > MOST;
 
         /* The count is of OUTSTANDING ones whatever the filter says, because
            it feeds a badge whose whole job is "is there anything waiting".
            Computed separately rather than from the rows above: with `all=1`
            those include handled ones, and a badge counting them would climb
            every time somebody pressed Done. */
+        const pharmaciesRs = await client.execute({
+            sql: `SELECT DISTINCT s.id AS id, s.name AS name
+                    FROM patient_replies r
+                    JOIN orders o ON o.id = r.order_id
+                    JOIN sites s ON s.id = o.site_id
+                   WHERE (r.project_id = ? OR r.project_id IS NULL)
+                   ORDER BY s.name`,
+            args: [req.project!.id],
+        });
+        const pharmacies = pharmaciesRs.rows;
+
         const waiting = await client.execute({
             sql: `SELECT COUNT(*) AS n FROM patient_replies
                    WHERE (project_id = ? OR project_id IS NULL) AND handled_at IS NULL`,
@@ -382,9 +435,21 @@ export function createPatientRepliesRouter(
            server sends whichever body matches the id and the screen would
            go on showing the old sentence on the button. */
         res.json({
-            replies: rows.slice(0, MOST).map(present),
+            replies: rows.map(present),
             outstanding: Number(waiting.rows[0]?.['n'] ?? 0),
-            truncated,
+            total,
+            returned: rows.length,
+            limit,
+            offset,
+            /* The counters that actually have replies filed against them,
+               so the picker offers nine names rather than every site the
+               project has ever had. Sent with the list, the way the drops
+               page does it, so the screen cannot offer one the server would
+               then find nothing for. */
+            pharmacies: pharmacies.map((row) => ({
+                id: Number(row['id']),
+                name: String(row['name']),
+            })),
             canned: CANNED,
             /* Whether the buttons do anything, decided here so the screen
                can say why they are absent instead of offering a button that

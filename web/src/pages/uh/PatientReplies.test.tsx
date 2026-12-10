@@ -52,8 +52,15 @@ const CANNED = [
     { id: 'rearrange', label: 'Arrange another time', body: 'Thanks for letting us know. We will try again and someone will call you to arrange a time.' },
 ];
 
+const PHARMACIES = [
+    { id: 1, name: 'Rehearsal Street Pharmacy' },
+    { id: 2, name: 'Second Counter Pharmacy' },
+];
+
 const list = (over = {}) => ({
-    replies: [reply()], outstanding: 1, truncated: false,
+    replies: [reply()], outstanding: 1,
+    total: 1, returned: 1, limit: 50, offset: 0,
+    pharmacies: PHARMACIES,
     canned: CANNED, repliesEnabled: false, texting: '', ...over,
 });
 
@@ -118,7 +125,7 @@ describe('reading what a patient said', () => {
         open(routes({
             [`GET ${BASE}*`]: {
                 replies: [reply({ order: null, body: 'who is this' })],
-                outstanding: 1, truncated: false,
+                outstanding: 1, total: 1, returned: 1, limit: 50, offset: 0, pharmacies: PHARMACIES,
             },
         }));
         await settled();
@@ -129,7 +136,7 @@ describe('reading what a patient said', () => {
     it('marks an opt-out as one, since it is not an ordinary message', async () => {
         open(routes({
             [`GET ${BASE}*`]: {
-                replies: [reply({ kind: 'stop', body: 'STOP' })], outstanding: 1, truncated: false,
+                replies: [reply({ kind: 'stop', body: 'STOP' })], outstanding: 1, total: 1, returned: 1, limit: 50, offset: 0, pharmacies: PHARMACIES,
             },
         }));
         await settled();
@@ -138,7 +145,7 @@ describe('reading what a patient said', () => {
 
     it('says how many are waiting, and says so plainly when none are', async () => {
         open(routes({
-            [`GET ${BASE}*`]: { replies: [], outstanding: 0, truncated: false },
+            [`GET ${BASE}*`]: { replies: [], outstanding: 0, total: 0, returned: 0, limit: 50, offset: 0, pharmacies: PHARMACIES },
         }));
         await settled();
         expect(await screen.findByText(/Nothing is waiting/)).toBeInTheDocument();
@@ -160,7 +167,7 @@ describe('dealing with one', () => {
         const { bodies } = open(routes({
             [`GET ${BASE}*`]: {
                 replies: [reply({ handled: true, handledBy: 'lead.one', handledAt: '2026-11-27T22:30:00.000Z' })],
-                outstanding: 0, truncated: false,
+                outstanding: 0, total: 0, returned: 0, limit: 50, offset: 0, pharmacies: PHARMACIES,
             },
         }));
         await settled();
@@ -175,11 +182,78 @@ describe('dealing with one', () => {
         open(routes({
             [`GET ${BASE}*`]: {
                 replies: [reply({ handled: true, handledBy: 'lead.one', handledAt: '2026-11-27T22:30:00.000Z' })],
-                outstanding: 0, truncated: false,
+                outstanding: 0, total: 0, returned: 0, limit: 50, offset: 0, pharmacies: PHARMACIES,
             },
         }));
         await settled();
         expect(await screen.findByText(/Done by lead\.one/)).toBeInTheDocument();
+    });
+});
+
+describe('narrowing a backlog of them', () => {
+    /* WHY THIS SCREEN NEEDED A PAGER AT ALL. On 9 December 2026 there were
+       127 outstanding replies, 126 of them never answered, because
+       answering by text had been switched off for a fortnight. The screen
+       showed all of them at once with no way to take a pharmacy or a day
+       at a time, which is not a list anybody works through. */
+
+    it('asks the server for one pharmacy rather than filtering what it holds', async () => {
+        const { calls } = open();
+        await settled();
+        fireEvent.change(screen.getByLabelText(/pharmacy/i), { target: { value: '2' } });
+        await waitFor(() => {
+            expect(calls.filter((c) => c.includes('siteId=2')).length).toBeGreaterThan(0);
+        });
+    });
+
+    it('says that choosing a pharmacy hides the unmatched ones', async () => {
+        /* A reply we could not match to a delivery has no pharmacy, so
+           naming one hides it. A reply that silently stops appearing is
+           the one nobody ever answers. */
+        open();
+        await settled();
+        fireEvent.change(screen.getByLabelText(/pharmacy/i), { target: { value: '2' } });
+        expect(await screen.findByText(/could not match to a delivery are not shown/i))
+            .toBeInTheDocument();
+    });
+
+    it('keeps the filters when it turns the page', async () => {
+        const { calls } = open(routes({
+            [`GET ${BASE}*`]: list({ total: 127, returned: 50, limit: 50, offset: 0 }),
+        }));
+        await settled();
+        fireEvent.change(screen.getByLabelText(/pharmacy/i), { target: { value: '2' } });
+        await waitFor(() => {
+            expect(calls.filter((c) => c.includes('siteId=2')).length).toBeGreaterThan(0);
+        });
+
+        fireEvent.click(screen.getByRole('button', { name: 'Next' }));
+        await waitFor(() => {
+            const asked = calls.filter(
+                (c) => c.includes('offset=50') && c.includes('siteId=2'),
+            );
+            expect(asked.length).toBeGreaterThan(0);
+        });
+    });
+
+    it('returns to the first page when a filter changes', async () => {
+        const { calls } = open(routes({
+            [`GET ${BASE}*`]: list({ total: 127, returned: 50, limit: 50, offset: 50 }),
+        }));
+        await settled();
+        fireEvent.change(screen.getByLabelText(/pharmacy/i), { target: { value: '2' } });
+        await waitFor(() => {
+            const asked = calls.filter((c) => c.includes('siteId=2'));
+            expect(asked.length).toBeGreaterThan(0);
+            expect(asked.every((c) => !c.includes('offset='))).toBe(true);
+        });
+    });
+
+    it('shows no pager at all when everything fits on one page', async () => {
+        open();
+        await settled();
+        await screen.findByText(/waiting\./);
+        expect(screen.queryByRole('button', { name: 'Next' })).toBeNull();
     });
 });
 
