@@ -16,6 +16,7 @@
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
 import { startServer } from './helpers/server.mjs';
 import { optimize } from '../src/db/optimize.ts';
+import { DUE_KEY } from '../src/modules/uh/orders.ts';
 
 let srv;
 let admin;
@@ -104,7 +105,60 @@ describe('the other queries a wave leans on', () => {
             'SELECT id FROM orders WHERE project_id = ? AND service_date = ?',
             [projectId, '2026-09-14'],
         );
-        expect(plan.join(' | ')).toMatch(/orders_project_date_idx/);
+        /* EITHER OF TWO, and the second is the better answer.
+           drizzle/0075 added orders_date_due_idx(project_id, service_date,
+           COALESCE(due_at,'~'), id) for the board's sort, and it leads with
+           the same two columns as orders_project_date_idx while also
+           carrying id -- so SQLite picks it here and reports a COVERING
+           index, never touching the table at all. The question this test
+           asks is "through an index on project and date", not "through one
+           particular name", which is why the runs test below is written
+           the same way. */
+        expect(plan.join(' | ')).toMatch(/orders_project_date_idx|orders_date_due_idx/);
+    });
+
+    /* ─────────────────────────────────────────────────────────────────────
+       THE ORDERS LIST, WHICH IS THE QUERY THIS WHOLE FILE EXISTS FOR.
+
+       Reported in December 2026 as "the search filters are slow",
+       everywhere. It was not the filters. The list sorts by
+       COALESCE(o.due_at, '~') so a delivery with no due time sorts last,
+       and no plain index serves an expression: every shape of this query
+       said USE TEMP B-TREE FOR ORDER BY, which is "read every matching row,
+       sort it all, return the first page".
+
+       The keyset cursor made it worse. It compares against the same
+       expression, so `(DUE > ? OR (DUE = ? AND id > ?))` narrowed NOTHING
+       and the planner fell back to scanning the project. Page two cost
+       exactly what page one cost.
+
+       drizzle/0075 indexes the expression. An expression index is matched
+       TEXTUALLY, which is the hazard: change DUE_SENTINEL in
+       modules/uh/orders.ts, or even add a space, and the index is silently
+       never used again. Nothing throws, no answer changes, the board just
+       goes back to being slow. DUE_KEY is imported from the module rather
+       than copied here so these two tests are the thing that notices. */
+    it('sorts the board from an index rather than a temp B-tree', async () => {
+        const plan = await planFor(
+            `SELECT o.id FROM orders o LEFT JOIN sites s ON s.id = o.site_id
+              WHERE o.project_id = ? AND o.service_date = ?
+              ORDER BY ${DUE_KEY}, o.id LIMIT 201`,
+            [projectId, '2026-09-14'],
+        );
+        expect(plan.join(' | ')).not.toMatch(/TEMP B-TREE/);
+        expect(plan.join(' | ')).toMatch(/orders_date_due_idx/);
+    });
+
+    it('makes the keyset cursor narrow something, which is its whole job', async () => {
+        const plan = await planFor(
+            `SELECT o.id FROM orders o LEFT JOIN sites s ON s.id = o.site_id
+              WHERE o.project_id = ?
+                AND (${DUE_KEY} > ? OR (${DUE_KEY} = ? AND o.id > ?))
+              ORDER BY ${DUE_KEY}, o.id LIMIT 201`,
+            [projectId, '2026-09-14', '2026-09-14', 5],
+        );
+        expect(plan.join(' | ')).not.toMatch(/TEMP B-TREE/);
+        expect(plan.join(' | ')).toMatch(/orders_due_idx/);
     });
 
     it("finds a courier's runs for a day through an index", async () => {

@@ -526,6 +526,13 @@
       "when": 1794795999000,
       "tag": "0074_patient_sms_attempts",
       "breakpoints": true
+    },
+    {
+      "idx": 75,
+      "version": "6",
+      "when": 1794799999000,
+      "tag": "0075_search_indexes",
+      "breakpoints": true
     }
   ]
 }

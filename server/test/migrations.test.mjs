@@ -82,7 +82,7 @@ const OLD_SCHEMA = `
 `;
 
 // Keep in step with drizzle/meta/_journal.json.
-const MIGRATION_TAGS = ['0000_baseline', '0001_projects', '0002_sessions', '0003_users', '0004_audit', '0005_uh_project', '0006_sites', '0007_pricing', '0008_daily_lists', '0009_custody', '0010_runs', '0011_devices', '0012_signatures', '0013_files', '0014_stop_flow', '0015_return_flow', '0016_client_events', '0017_invoices', '0018_invoice_performed_at', '0019_mfa', '0020_retention', '0021_run_stops_project_run_idx', '0022_geocodes', '0023_out_of_area_basis', '0024_discrepancies', '0025_report_sends', '0026_device_pin', '0027_drop_mfa', '0028_three_roles', '0029_driver_applications', '0030_shifts', '0031_delivery_requests', '0032_shift_positions', '0033_notifications', '0034_onboarding_submissions', '0035_signature_capture_method', '0036_reattempt', '0037_mail_suppressions', '0038_paper_form_and_identifiers', '0039_patient_messages', '0040_patient_message_stages', '0041_remove_business_center', '0042_site_lead_role', '0043_facility_transfers', '0044_dry_run_efforts', '0045_out_of_area_authorisation', '0046_zip_rates', '0047_orders_updated_at', '0048_demo_project', '0049_must_change_password', '0050_retire_must_change_password', '0051_prescription_handling', '0052_order_messages', '0053_countersignature', '0054_notification_outcome', '0055_password_reset', '0056_facility_destination', '0057_zip_points', '0058_auto_assign_off', '0059_user_phone', '0060_source_rows', '0061_notification_attempts', '0062_stamped_receipt', '0063_zone_zip_78234', '0064_list_drops', '0065_return_form', '0066_pay_zones', '0067_shift_started_by', '0068_invoice_requested_at', '0069_files_proof_index', '0070_notification_prefs', '0071_patient_sms_receipts', '0072_patient_canned_replies', '0073_finance_role', '0074_patient_sms_attempts'];
+const MIGRATION_TAGS = ['0000_baseline', '0001_projects', '0002_sessions', '0003_users', '0004_audit', '0005_uh_project', '0006_sites', '0007_pricing', '0008_daily_lists', '0009_custody', '0010_runs', '0011_devices', '0012_signatures', '0013_files', '0014_stop_flow', '0015_return_flow', '0016_client_events', '0017_invoices', '0018_invoice_performed_at', '0019_mfa', '0020_retention', '0021_run_stops_project_run_idx', '0022_geocodes', '0023_out_of_area_basis', '0024_discrepancies', '0025_report_sends', '0026_device_pin', '0027_drop_mfa', '0028_three_roles', '0029_driver_applications', '0030_shifts', '0031_delivery_requests', '0032_shift_positions', '0033_notifications', '0034_onboarding_submissions', '0035_signature_capture_method', '0036_reattempt', '0037_mail_suppressions', '0038_paper_form_and_identifiers', '0039_patient_messages', '0040_patient_message_stages', '0041_remove_business_center', '0042_site_lead_role', '0043_facility_transfers', '0044_dry_run_efforts', '0045_out_of_area_authorisation', '0046_zip_rates', '0047_orders_updated_at', '0048_demo_project', '0049_must_change_password', '0050_retire_must_change_password', '0051_prescription_handling', '0052_order_messages', '0053_countersignature', '0054_notification_outcome', '0055_password_reset', '0056_facility_destination', '0057_zip_points', '0058_auto_assign_off', '0059_user_phone', '0060_source_rows', '0061_notification_attempts', '0062_stamped_receipt', '0063_zone_zip_78234', '0064_list_drops', '0065_return_form', '0066_pay_zones', '0067_shift_started_by', '0068_invoice_requested_at', '0069_files_proof_index', '0070_notification_prefs', '0071_patient_sms_receipts', '0072_patient_canned_replies', '0073_finance_role', '0074_patient_sms_attempts', '0075_search_indexes'];
 const MIGRATION_COUNT = MIGRATION_TAGS.length;
 
 // users after 0003 (rebuilt in place; SQLite quotes the name after RENAME).
@@ -204,7 +204,11 @@ describe('fresh database', () => {
                    it and 794ms with it. */
                 'files_key_unique', 'files_order_idx', 'files_project_status_idx', 'files_proof_idx', 'geo_usage_day_idx',
                 'geocodes_key_unique', 'import_mappings_site_unique', 'invoice_adjustments_invoice_idx', 'invoice_lines_invoice_idx',
-                'invoice_lines_invoice_order_unique', 'invoices_project_number_unique', 'invoices_project_period_idx',
+                'invoice_lines_invoice_order_unique',
+                /* drizzle/0075. Deleting an order was scanning this
+                   table whole, once per delivery. */
+                'invoice_lines_order_idx',
+                'invoices_project_number_unique', 'invoices_project_period_idx',
                 /* The drop box (drizzle/0064): a file a pharmacy handed over,
                    which creates no delivery until dispatch imports it. */
                 'list_drops_project_date_idx', 'list_drops_project_handled_idx', 'list_drops_site_date_idx',
@@ -215,11 +219,26 @@ describe('fresh database', () => {
                 'mail_suppressions_address_unique', 'memberships_project_id_idx', 'memberships_user_project_unique',
                 'notification_prefs_kind_idx', 'notification_prefs_unique', 'notification_prefs_user_idx',
                 'notifications_retry_idx', 'notifications_unsent_idx', 'notifications_user_idx',
-                'onboarding_checks_application_idx', 'onboarding_checks_application_kind_unique', 'order_messages_order_idx', 'orders_dedupe_idx', 'orders_list_idx',
-                'orders_one_open_reattempt', 'orders_project_date_idx', 'orders_project_updated_idx', 'orders_reattempt_of_idx', 'orders_site_date_idx', 'orders_status_idx', 'packages_order_idx',
+                'onboarding_checks_application_idx', 'onboarding_checks_application_kind_unique', 'order_messages_order_idx',
+                /* drizzle/0075, and the two that matter most in this list.
+                   They index COALESCE(due_at, '~') -- the key every orders
+                   query sorts on -- so the sort stops being a temp B-tree
+                   over the whole project and the keyset cursor finally
+                   narrows something. The expression must match
+                   modules/uh/orders.ts exactly or they are never used and
+                   nothing fails to say so. */
+                'orders_date_due_idx', 'orders_dedupe_idx', 'orders_due_idx', 'orders_list_idx',
+                'orders_one_open_reattempt',
+                'orders_project_date_idx', 'orders_project_updated_idx', 'orders_reattempt_of_idx', 'orders_site_date_idx', 'orders_status_idx', 'packages_order_idx',
                 'password_resets_email_idx', 'password_resets_expires_idx',
-                'patient_messages_once', 'patient_messages_provider_idx',
+                'patient_messages_once',
+                /* drizzle/0075, for the pharmacy filter and paging the
+                   two patient screens gained in the same change. */
+                'patient_messages_project_sent_idx', 'patient_messages_provider_idx',
                 'patient_messages_unsent_idx', 'patient_optouts_phone_unique',
+                /* drizzle/0075. order_idx is not for a screen: without
+                   it, deleting one order scans every reply we hold. */
+                'patient_replies_order_idx', 'patient_replies_project_received_idx',
                 'patient_replies_provider_unique', 'patient_replies_unhandled_idx',
                 'price_schedules_project_from_unique', 'projects_code_unique', 'push_devices_token_unique', 'push_devices_user_idx',
                 'report_sends_day_unique', 'retention_runs_ran_at_idx', 'run_stops_order_unique', 'run_stops_project_run_idx',

@@ -70,7 +70,13 @@ const zipSchema = z.string().trim().regex(/^\d{5}(-\d{4})?$/, 'five digit ZIP, o
  * a digit, and '~' is above every digit and letter in ASCII.
  */
 const DUE_SENTINEL = '~';
-const DUE_KEY = `COALESCE(o.due_at, '${DUE_SENTINEL}')`;
+/* EXPORTED ONLY SO A TEST CAN ASSERT THE INDEX MATCHES IT.
+   drizzle/0075 indexes this exact expression, and an expression index that
+   stops matching its query is not an error -- the planner just quietly goes
+   back to sorting the whole project in a temp B-tree, which is the thing
+   that made every search slow in the first place. See the plan test in
+   test/uh-orders-search.test.mjs. */
+export const DUE_KEY = `COALESCE(o.due_at, '${DUE_SENTINEL}')`;
 
 /**
  * WHAT EVERY FILTERED QUERY SELECTS FROM, and why it is a constant.
