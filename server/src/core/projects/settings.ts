@@ -1085,6 +1085,43 @@ export function resolveSettings(raw: Record<string, unknown> | null | undefined)
 const SECTIONS = Object.keys(DEFAULT_PROJECT_SETTINGS) as Array<keyof ProjectSettings>;
 
 /** Apply a validated patch on top of a stored blob, one section at a time. */
+function isPlainObject(v: unknown): v is Record<string, unknown> {
+    return typeof v === 'object' && v !== null && !Array.isArray(v);
+}
+
+/**
+ * Merge a patch over what is stored, one plain object at a time.
+ *
+ * A SPREAD IS NOT DEEP ENOUGH, AND PAY IS WHERE THAT BIT.
+ *
+ * This used to be `{ ...current, ...incoming }` per section, with one
+ * hand-written exception for the patientSms stage map. That exception was
+ * right and its reasoning was general, but it was applied to exactly one
+ * section, so every other nested object kept the bug it described.
+ *
+ * `driverPay.perZoneCents` is such an object. A patch naming one band --
+ * `{ driverPay: { perZoneCents: { zone1: 600 } } }`, which is precisely
+ * what scripts/driver-rates.mjs sends when it is given one `--zone1` --
+ * replaced the whole map, and zones 2 to 5 fell back to their defaults of
+ * nought. A rate of nought pays nothing and reports no figure, so the
+ * failure is not loud: it is four bands quietly worth nothing until
+ * somebody is paid. `perDeliveryCents` had the same hole.
+ *
+ * So the rule is general now and the special case is gone. Objects merge,
+ * key by key, at any depth. Arrays and scalars replace, which is what
+ * businessHours.days and billing.remitToLines need -- merging those by
+ * index would make a shorter list impossible to set.
+ */
+function deepMerge(current: unknown, incoming: unknown): unknown {
+    if (!isPlainObject(current) || !isPlainObject(incoming)) return incoming;
+    const out: Record<string, unknown> = { ...current };
+    for (const [key, value] of Object.entries(incoming)) {
+        if (value === undefined) continue;
+        out[key] = key in out ? deepMerge(out[key], value) : value;
+    }
+    return out;
+}
+
 export function mergeSettings(stored: Record<string, unknown>, patch: SettingsPatchInput): Record<string, unknown> {
     const next: Record<string, unknown> = { ...stored };
     for (const name of SECTIONS) {
@@ -1092,28 +1129,7 @@ export function mergeSettings(stored: Record<string, unknown>, patch: SettingsPa
         if (!incoming) continue;
         const current = (next[name] && typeof next[name] === 'object' && !Array.isArray(next[name])
             ? next[name] : {}) as Record<string, unknown>;
-        next[name] = { ...current, ...incoming };
-
-        /* THE STAGE MAP MERGES A LEVEL DEEPER.
-         *
-         * Every other section is flat, so a spread is the whole story. This
-         * one holds six stages, and a spread of { stages: { delivered: ... } }
-         * over the stored map replaces it: turning on the delivered message
-         * would silently switch the morning notice back to its default and
-         * throw away any wording anybody had edited. */
-        if (name === 'patientSms') {
-            const patch = incoming as { stages?: Record<string, Record<string, unknown>> };
-            if (patch.stages) {
-                const before = (current['stages'] && typeof current['stages'] === 'object'
-                    ? current['stages'] : {}) as Record<string, Record<string, unknown>>;
-                const stages: Record<string, unknown> = { ...before };
-                for (const [stage, values] of Object.entries(patch.stages)) {
-                    if (!values) continue;
-                    stages[stage] = { ...(before[stage] ?? {}), ...values };
-                }
-                next[name] = { ...(next[name] as Record<string, unknown>), stages };
-            }
-        }
+        next[name] = deepMerge(current, incoming);
     }
     return next;
 }

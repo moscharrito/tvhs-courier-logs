@@ -141,6 +141,51 @@ describe('mergeSettings and changedPaths', () => {
         });
     });
 
+    /* ─────────────────────────────────────────────────────────────────
+       CHANGING ONE PAY BAND MUST NOT ZERO THE OTHER FOUR.
+
+       mergeSettings spread each section one level deep, so a patch naming
+       a single band replaced the whole map. scripts/driver-rates.mjs sends
+       exactly that shape when it is given one --zone1, and the bands it did
+       not mention fell back to nought. A rate of nought pays nothing and
+       reports no figure at all, so nobody sees it until a courier is paid.
+
+       On 10 December 2026 zone 1 went from $5.00 to $6.00 on production.
+       It was sent with all five bands written out by hand, because this
+       was not fixed yet. */
+    it('changes one pay band and leaves the other four alone', () => {
+        const stored = {
+            driverPay: {
+                basis: 'zone',
+                perZoneCents: { zone1: 500, zone2: 725, zone3: 1200, zone4: 2200, zone5: 2800 },
+                outOfZoneCents: 2800,
+            },
+        };
+        const next = mergeSettings(stored, { driverPay: { perZoneCents: { zone1: 600 } } });
+        expect(next.driverPay.perZoneCents).toEqual({
+            zone1: 600, zone2: 725, zone3: 1200, zone4: 2200, zone5: 2800,
+        });
+        /* The siblings of the map were never at risk, and still are not. */
+        expect(next.driverPay.basis).toBe('zone');
+        expect(next.driverPay.outOfZoneCents).toBe(2800);
+    });
+
+    it('keeps the other service-level rates when one is set', () => {
+        const stored = { driverPay: { perDeliveryCents: { scheduled: 500, stat: 900, adhoc: 700 } } };
+        const next = mergeSettings(stored, { driverPay: { perDeliveryCents: { stat: 1000 } } });
+        expect(next.driverPay.perDeliveryCents).toEqual({ scheduled: 500, stat: 1000, adhoc: 700 });
+    });
+
+    /* A LIST IS NOT MERGED BY INDEX. Deep-merging an array would make a
+       shorter list impossible to set: dropping a recipient would leave the
+       old one sitting in the slot after it. */
+    it('replaces a list outright rather than merging it position by position', () => {
+        const stored = { reporting: { dailyRecipients: ['a@example.com', 'b@example.com'], days: [1, 2, 3] } };
+        const next = mergeSettings(stored, { reporting: { dailyRecipients: ['c@example.com'] } });
+        expect(next.reporting.dailyRecipients).toEqual(['c@example.com']);
+        expect(next.reporting.days).toEqual([1, 2, 3]);
+    });
+
     it('names only the leaves that actually moved', () => {
         const before = resolveSettings({});
         const after = resolveSettings({ sla: { clockStart: 'pickup' }, pricing: { afterHoursEnd: '08:00' } });

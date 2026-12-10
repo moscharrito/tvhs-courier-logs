@@ -313,3 +313,22 @@ purge-photos.ps1
 # them. A dry run unless -Apply is passed. Prompts for the admin
 # password and clears it; never holds one, and never holds a name.
 delete-driver-orders.ps1
+
+# Deletes ONE delivery by order id, permanently, with its custody events,
+# messages, packages, run stop, invoice lines and proof-of-delivery
+# photographs. A dry run unless -Apply is passed, and the server refuses a
+# driven order without a written reason. Prompts for the admin password and
+# clears it; never holds one, and never holds an order id or a name.
+delete-one.ps1
+
+# Read-only sweep for deliveries marked delivered without being driven:
+# measures the gap between the collected and handed-over custody events.
+# Prompts for the Turso URL and token, or reuses what is in the session,
+# and clears whatever it set. Writes nothing to the database.
+phantoms.ps1
+
+# Sets the courier pay-zone card. Every zone is a required parameter on
+# purpose: the settings merge replaces perZoneCents whole, so a command
+# naming one zone silently wipes the other four. Prompts for the admin
+# password and clears it; never holds one.
+set-rates.ps1
