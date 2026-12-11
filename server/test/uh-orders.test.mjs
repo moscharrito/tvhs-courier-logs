@@ -612,6 +612,53 @@ describe('the custody record is evidence', () => {
 
 /* ---------------------------------------------------------------- access */
 
+/* ─────────────────────────────────────────────────────────────────────────
+   DISPATCH CAN REACH THE ACTIONS DISPATCH IS LET THROUGH THE DOOR FOR.
+
+   The role lists in lifecycle.ts named 'ops_manager' and 'dispatcher'.
+   Neither is a project role -- PROJECT_ROLES is admin, lead, courier,
+   pharmacy, finance -- so they matched nobody, and `lead` matched nothing
+   at all. availableEvents() came back EMPTY for a lead on every order in
+   every status, which is the array the board uses to decide what to offer.
+
+   Meanwhile every route already admitted them: `dispatch` is
+   requireProjectRole('admin','lead'), `operate` adds 'courier'. So the
+   guard disagreed with the doors it guards, and the visible symptom was a
+   dispatcher who could not record a handover on a delivery whose driver
+   had gone back and handed the medication over.                          */
+describe('what dispatch is allowed to record', () => {
+    it('offers a lead the actions on a delivery, not an empty list', () => {
+        expect(availableEvents('assigned', ['lead'])).not.toEqual([]);
+        expect(availableEvents('picked_up', ['lead'])).toContain('delivered');
+    });
+
+    /* THE ONE THIS WAS FOUND BY. A driver wrote the stop off, went back,
+       and handed it over. Recording that is reachable from 'failed' since
+       19 November -- but only by somebody the rules could name. */
+    it('lets a lead record the handover on a stop that failed', () => {
+        expect(availableEvents('failed', ['lead'])).toContain('delivered');
+    });
+
+    it('still keeps a pharmacy and finance out of the chain of custody', () => {
+        for (const status of ORDER_STATUSES) {
+            expect(availableEvents(status, ['pharmacy'])).toEqual([]);
+            expect(availableEvents(status, ['finance'])).toEqual([]);
+        }
+    });
+
+    /* NO RULE MAY NAME A ROLE THAT CANNOT EXIST. This is how the original
+       went unnoticed: a name that matches nobody fails silently and for
+       ever, because no test asks whether a permission is reachable. */
+    it('names only roles a person can actually hold', () => {
+        const real = ['admin', 'lead', 'courier', 'pharmacy', 'finance'];
+        for (const type of CUSTODY_EVENT_TYPES) {
+            for (const role of EVENT_RULES[type].roles) {
+                expect(real, `${type} names "${role}"`).toContain(role);
+            }
+        }
+    });
+});
+
 describe('access control', () => {
     it('needs membership, and staff to create an order', async () => {
         expect((await srv.agent().get(BASE)).status).toBe(401);

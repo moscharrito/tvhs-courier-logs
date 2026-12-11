@@ -41,9 +41,33 @@ export type CustodyEventType = (typeof CUSTODY_EVENT_TYPES)[number];
 
 export type PackageOutcome = 'pending' | 'delivered' | 'failed';
 
-/** Project roles allowed to record each event. */
-const STAFF = ['admin', 'ops_manager', 'dispatcher'] as const;
-const COURIER_AND_STAFF = ['admin', 'ops_manager', 'dispatcher', 'courier'] as const;
+/**
+ * Project roles allowed to record each event.
+ *
+ * `ops_manager` AND `dispatcher` NEVER EXISTED. PROJECT_ROLES, in
+ * db/schema/core.ts, is admin, lead, courier, pharmacy and finance. The two
+ * names here were invented when this file was written and nothing ever
+ * created a user with either, so these lists meant ['admin'] and
+ * ['admin','courier'] -- and `lead`, the dispatch role, matched nothing.
+ *
+ * WHAT THAT COST. availableEvents() builds the `allowed` array the board and
+ * the run screens use to decide which actions to offer. For a lead it came
+ * back EMPTY on every order in every status, so dispatch was shown no
+ * lifecycle action anywhere, and the generic events route answered 403 with
+ * a message naming two roles nobody can hold.
+ *
+ * The routes never agreed with this. `dispatch` is requireProjectRole(
+ * 'admin','lead') and `operate` is ('admin','lead','courier'): every door a
+ * lead walks through already admitted them. So naming `lead` here grants
+ * nothing new -- it stops this file disagreeing with the four it guards.
+ *
+ * Found on 10 December 2026, from a failed delivery whose driver returned,
+ * handed the medication over, and photographed the signed form, while the
+ * stop stayed failed. The transition existed. Dispatch simply had no way to
+ * reach it.
+ */
+const STAFF = ['admin', 'lead'] as const;
+const COURIER_AND_STAFF = ['admin', 'lead', 'courier'] as const;
 
 export interface EventRule {
     /** Statuses the order may be in for this event to be legal. */
