@@ -335,6 +335,59 @@ describe('adding the photograph afterwards', () => {
         expect(String(notes[0].reason)).not.toContain('the delivery was recorded');
     });
 
+    /* ─────────────────────────────────────────────────────────────────
+       THE SIGNED FORM SUPERSEDES THE SHEET FROM THE TRIP THAT FAILED.
+
+       Asked for on 11 December 2026, after a delivery that failed at 15:45,
+       was redelivered, and ended up holding two photographs of the same
+       piece of paper -- one with "no answer" written on it, one signed.
+
+       Replacement used to be per kind, so `exception` and `courier_form`
+       never saw each other. They are now one group: a new photograph of the
+       door paperwork replaces every earlier one, whichever slot it fills.
+
+       WHAT THIS DESTROYS, pinned deliberately. The attempt sheet is the
+       evidence the first trip failed. After this it is gone from the bucket
+       as well as the table. The custody chain still records both trips. */
+    it('replaces the attempt sheet when the signed form arrives', async () => {
+        const order = await carried();
+        const sheet = await storedFile();
+        await courier.post(`${ORDERS}/${order.id}/attempt`).send(bodyFor(order, { exceptionFileId: sheet }));
+
+        const form = await storedFile({ kind: 'courier_form' });
+        const res = await courier.post(`${ORDERS}/${order.id}/evidence`)
+            .send({ fileId: form, kind: 'courier_form' });
+        expect(res.status, JSON.stringify(res.body)).toBe(201);
+
+        const left = (await sql(
+            "SELECT id, kind FROM files WHERE order_id = ? AND status = 'stored' ORDER BY id",
+            [order.id],
+        )).rows;
+        expect(left.length).toBe(1);
+        expect(Number(left[0].id)).toBe(form);
+        expect(String(left[0].kind)).toBe('courier_form');
+    });
+
+    /* IDENTIFICATION IS NOT A SECOND GO AT THE SAME PICTURE. It has its own
+       page in the proof document and answers a different question, so a
+       signed form must never take it. */
+    it('leaves the identification photograph alone', async () => {
+        const order = await carried();
+        const sheet = await storedFile();
+        await courier.post(`${ORDERS}/${order.id}/attempt`).send(bodyFor(order, { exceptionFileId: sheet }));
+
+        const id = await storedFile({ kind: 'patient_id' });
+        await courier.post(`${ORDERS}/${order.id}/evidence`).send({ fileId: id, kind: 'patient_id' });
+        const form = await storedFile({ kind: 'courier_form' });
+        await courier.post(`${ORDERS}/${order.id}/evidence`).send({ fileId: form, kind: 'courier_form' });
+
+        const kinds = (await sql(
+            "SELECT kind FROM files WHERE order_id = ? AND status = 'stored' ORDER BY id",
+            [order.id],
+        )).rows.map((r) => String(r.kind));
+        expect(kinds).toEqual(['patient_id', 'courier_form']);
+    });
+
     it('takes the newer picture, because the first one was no good', async () => {
         const order = await carried();
         const first = await storedFile();

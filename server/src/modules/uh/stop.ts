@@ -139,6 +139,34 @@ const Arrive = z.object({ ...Where, note: z.string().trim().max(300).default('')
  * a driver realises the picture was no good, and without this route a dry
  * run photographed badly is a dry run that cannot be defended. */
 const EvidenceKinds = ['courier_form', 'patient_id', 'stamped_receipt', 'doorstep', 'return_form', 'exception'] as const;
+
+/**
+ * THE PHOTOGRAPHS THAT REPLACE EACH OTHER, asked for on 11 December 2026.
+ *
+ * All three are a picture of the paperwork at the door, and a courier who
+ * photographs it again has photographed the same thing again. Until now
+ * replacement was per kind, so the sheet from a trip that failed and the
+ * signed form from the trip that succeeded sat side by side -- two pictures
+ * of one piece of paper, in different states, on one delivery.
+ *
+ * WHAT THIS GIVES UP, stated because it is not recoverable. The attempt
+ * sheet is the evidence that the first trip failed. Once the second trip's
+ * form replaces it, a document for a delivery that took two visits shows
+ * only the visit that worked, and a dry run billed on the strength of that
+ * sheet no longer has it. The custody chain still records both trips and
+ * their times; the photograph of the first does not survive.
+ *
+ * `patient_id` is NOT here. Identification is a different artefact, not a
+ * second attempt at this one -- it has its own page in the proof document,
+ * and a signed form is no substitute for it. Same for stamped_receipt and
+ * return_form, which record the pharmacy's end rather than the door.
+ */
+const DOOR_PAPERWORK = ['courier_form', 'doorstep', 'exception'] as const;
+
+/** The kinds a new photograph of `kind` supersedes, itself included. */
+function replacementGroup(kind: string): readonly string[] {
+    return (DOOR_PAPERWORK as readonly string[]).includes(kind) ? DOOR_PAPERWORK : [kind];
+}
 const Evidence = z.object({
     ...Where,
     fileId: z.number().int().positive(),
@@ -401,12 +429,18 @@ export function createStopRouter({ client, storage }: { client: Client; storage:
     async function removeReplaced(
         projectId: number, orderId: number, kind: string,
     ): Promise<{ removed: number; leftInBucket: number }> {
+        /* THE GROUP, not the kind. See DOOR_PAPERWORK: a signed form
+           supersedes the sheet from the attempt that did not succeed,
+           because they are the same piece of paper photographed twice. */
+        const group = replacementGroup(kind);
+        const marks = group.map(() => '?').join(',');
         const rs = await client.execute({
             sql: `SELECT id, s3_key FROM files
-                   WHERE project_id = ? AND order_id = ? AND kind = ? AND status = 'stored'
+                   WHERE project_id = ? AND order_id = ? AND kind IN (${marks}) AND status = 'stored'
                      AND id < (SELECT MAX(id) FROM files
-                                WHERE project_id = ? AND order_id = ? AND kind = ? AND status = 'stored')`,
-            args: [projectId, orderId, kind, projectId, orderId, kind],
+                                WHERE project_id = ? AND order_id = ? AND kind IN (${marks})
+                                  AND status = 'stored')`,
+            args: [projectId, orderId, ...group, projectId, orderId, ...group],
         });
 
         let removed = 0;
@@ -1397,12 +1431,21 @@ export function createStopRouter({ client, storage }: { client: Client; storage:
         const marks = EvidenceKinds.map(() => '?').join(',');
 
         const groups = await client.execute({
-            sql: `SELECT order_id AS o, kind AS k, COUNT(*) AS n FROM files
+            /* GROUPED THE WAY removeReplaced REPLACES. The door paperwork
+               collapses to one bucket here too: counting it per kind would
+               report a delivery holding an attempt sheet and a signed form
+               as two tidy groups of one, and the purge would walk past the
+               pair it exists to collapse. */
+            sql: `SELECT order_id AS o,
+                         CASE WHEN kind IN ('courier_form','doorstep','exception')
+                              THEN 'door_paperwork' ELSE kind END AS k,
+                         COUNT(*) AS n
+                    FROM files
                    WHERE project_id = ? AND order_id IS NOT NULL AND status = 'stored'
                      AND kind IN (${marks})
-                   GROUP BY order_id, kind
+                   GROUP BY o, k
                   HAVING COUNT(*) > 1
-                   ORDER BY order_id, kind`,
+                   ORDER BY o, k`,
             args: [projectId, ...EvidenceKinds],
         });
 
@@ -1414,8 +1457,31 @@ export function createStopRouter({ client, storage }: { client: Client; storage:
         }));
         const extra = found.reduce((n, g) => n + g.extra, 0);
 
+        /* COUNTED BY THE KIND THAT WOULD ACTUALLY GO, not by the group.
+           Grouping is how the purge decides what supersedes what;
+           'door_paperwork' is a label invented for that decision and is not
+           a kind anybody stores. Reporting it here would tell an
+           administrator a word the files table has never heard, and break
+           every reader asking byKind.courier_form -- which is exactly what
+           it did the first time this was written. So the collapse groups,
+           and the report names names. */
+        const removing = await client.execute({
+            sql: `SELECT f.kind AS k, COUNT(*) AS n
+                    FROM files f
+                   WHERE f.project_id = ? AND f.order_id IS NOT NULL AND f.status = 'stored'
+                     AND f.kind IN (${marks})
+                     AND f.id < (SELECT MAX(g.id) FROM files g
+                                  WHERE g.project_id = f.project_id AND g.order_id = f.order_id
+                                    AND g.status = 'stored'
+                                    AND (CASE WHEN g.kind IN ('courier_form','doorstep','exception')
+                                              THEN 'door_paperwork' ELSE g.kind END)
+                                      = (CASE WHEN f.kind IN ('courier_form','doorstep','exception')
+                                              THEN 'door_paperwork' ELSE f.kind END))
+                   GROUP BY f.kind`,
+            args: [projectId, ...EvidenceKinds],
+        });
         const byKind: Record<string, number> = {};
-        for (const g of found) byKind[g.kind] = (byKind[g.kind] ?? 0) + g.extra;
+        for (const r of removing.rows) byKind[String(r['k'])] = Number(r['n']);
 
         if (!apply) {
             await req.audit('stop.replacedPhotos.count', 'project', String(projectId), {
@@ -1443,7 +1509,12 @@ export function createStopRouter({ client, storage }: { client: Client; storage:
         let removed = 0;
         let leftInBucket = 0;
         for (const g of found) {
-            const r = await removeReplaced(projectId, g.orderId, g.kind);
+            /* Any member names the group; 'door_paperwork' is a label, not
+               a kind, so it is translated back to one before the call. */
+            const r = await removeReplaced(
+                projectId, g.orderId,
+                g.kind === 'door_paperwork' ? DOOR_PAPERWORK[0] : g.kind,
+            );
             removed += r.removed;
             leftInBucket += r.leftInBucket;
         }

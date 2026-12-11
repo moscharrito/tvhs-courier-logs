@@ -1054,9 +1054,33 @@ describe('purging the photographs a replacement left behind', () => {
         return { order, ids, newest: ids[ids.length - 1] };
     }
 
+    const EVIDENCE_KINDS = ['courier_form', 'patient_id', 'stamped_receipt', 'doorstep', 'return_form', 'exception'];
+
     const kindRows = async (orderId, kind) => (await sql(
         'SELECT id FROM files WHERE order_id = ? AND kind = ? ORDER BY id', [orderId, kind],
     )).rows.map((r) => Number(r.id));
+
+    /* THE GROUP IS A DECISION, NOT A KIND.
+       'door_paperwork' is the label the purge groups by so a signed form
+       supersedes the sheet from a failed attempt. It is not a value the
+       files table has ever held, and it reached the dry run's byKind the
+       first time this was written -- which told an administrator a word
+       their data does not contain, and broke every caller reading
+       byKind.courier_form. The report names kinds; only the collapse
+       groups. */
+    it('reports the kinds it would destroy, never the group it collapses by', async () => {
+        const { order } = await twoBound();
+        const dry = await admin.post(PURGE).send({});
+        expect(dry.status, dry.text).toBe(200);
+        expect(Object.keys(dry.body.byKind)).not.toContain('door_paperwork');
+        for (const kind of Object.keys(dry.body.byKind)) {
+            expect(EVIDENCE_KINDS, `byKind reported "${kind}"`).toContain(kind);
+        }
+        /* The totals are two views of one set and must agree. */
+        const summed = Object.values(dry.body.byKind).reduce((a, b) => a + b, 0);
+        expect(summed).toBe(dry.body.photographs);
+        expect(order.id).toBeGreaterThan(0);
+    });
 
     it('finds them and destroys nothing until it is told to', async () => {
         const { order, ids } = await twoBound();
