@@ -99,6 +99,9 @@ clear-orders.ps1
 close-shifts.ps1
 close-shifts.txt
 auto-assign-off.ps1
+# deliver-one.ps1 holds the production base and prompts for the admin
+# password, same as delete-one.ps1 beside it.
+deliver-one.ps1
 list-drivers.mjs
 
 # The driver roster for create-drivers.mjs and load-roster.mjs. SAME REASON
