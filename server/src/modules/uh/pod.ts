@@ -112,9 +112,12 @@ export interface PodData {
     /** A doorstep or courier-form photo, when there is one and the file
      *  service can serve it. `bytes` is the JPEG itself, fetched by the
      *  caller: this module renders, it does not reach for a bucket. */
-    photo: { available: boolean; note: string; bytes?: Buffer | undefined; contentType?: string | undefined };
+    photo: {
+        available: boolean; note: string; bytes?: Buffer | undefined;
+        contentType?: string | undefined; takenAt?: string | undefined;
+    };
     /** Identification, where the pharmacy stamped the form ID Required. */
-    idPhoto?: { bytes?: Buffer | undefined; contentType?: string | undefined } | undefined;
+    idPhoto?: { bytes?: Buffer | undefined; contentType?: string | undefined; takenAt?: string | undefined } | undefined;
     /* collectionPhoto WAS HERE. The form the pharmacy signed at the
      * counter, dropped from this document on 9 November because one form
      * covers a trolley and names other patients' prescriptions. See the
@@ -126,7 +129,7 @@ export interface PodData {
     returnPhoto?: { bytes?: Buffer | undefined; contentType?: string | undefined } | undefined;
     /** Why the stop could not be completed, photographed at the door. The
      *  one picture that defends a billed dry run. */
-    attemptPhoto?: { bytes?: Buffer | undefined; contentType?: string | undefined } | undefined;
+    attemptPhoto?: { bytes?: Buffer | undefined; contentType?: string | undefined; takenAt?: string | undefined } | undefined;
 }
 
 const EVENT_LABEL: Record<string, string> = {
@@ -454,12 +457,37 @@ export function renderPod(data: PodData, now: Date = new Date()): Buffer {
     const pages = [page];
     const images: EmbeddedImage[] = [];
 
-    const photoPage = (bytes: Buffer, name: string, heading: string, note: string, contentType?: string) => {
+    const photoPage = (
+        bytes: Buffer, name: string, heading: string, note: string,
+        contentType?: string, takenAt?: string,
+    ) => {
         const sheet = new Page();
         let top = PAGE.height - MARGIN;
         sheet.text(heading, MARGIN, top, { font: 'Helvetica-Bold', size: 14 });
         top -= 16;
-        sheet.text(`Delivery ${data.orderId}`, MARGIN, top, { size: 9, grey: 0.45 });
+        /* THE DAY THE PICTURE WAS RECORDED, asked for on 11 December 2026.
+         *
+         * A photograph page carried the delivery number and nothing else,
+         * so two documents printed a year apart were indistinguishable, and
+         * a reader comparing a proof against an invoice had no way to tell
+         * which visit the picture came from.
+         *
+         * It matters more since photographs started replacing each other:
+         * the surviving picture is the newest of its group, and without a
+         * date the document quietly shows something different from the one
+         * it showed yesterday -- which stop.ts named as the reason to date
+         * them in the first place.
+         *
+         * "Recorded" IS THE HONEST WORD. This is files.created_at, written
+         * when the upload completed on our clock. The time the courier's
+         * handset claims is a separate thing and can be backdated on
+         * purpose; saying "taken" would assert something only the phone
+         * knows. */
+        const when = takenAt ? stamp(takenAt, data.timezone) : '';
+        sheet.text(
+            when ? `Delivery ${data.orderId}  ·  recorded ${when}` : `Delivery ${data.orderId}`,
+            MARGIN, top, { size: 9, grey: 0.45 },
+        );
         top -= 20;
         sheet.text(note, MARGIN, top, { size: 9, grey: 0.35 });
         top -= 16;
@@ -525,14 +553,14 @@ export function renderPod(data: PodData, now: Date = new Date()): Buffer {
                    honest without implying the picture proves less than it
                    does: it was still taken at the address, at the time. */
                 : 'Taken by the courier at the address, at the time of the attempt recorded overleaf.',
-            data.photo.contentType,
+            data.photo.contentType, data.photo.takenAt,
         );
     }
     if (data.idPhoto?.bytes) {
         photoPage(
             data.idPhoto.bytes, 'Ph1', 'Identification',
             'This delivery was marked ID Required by the pharmacy. The recipient presented identification, photographed at the door.',
-            data.idPhoto.contentType,
+            data.idPhoto.contentType, data.idPhoto.takenAt,
         );
     }
     /* ───────── THE COLLECTION FORM IS NOT IN THIS DOCUMENT.
@@ -581,7 +609,7 @@ export function renderPod(data: PodData, now: Date = new Date()): Buffer {
                each one belongs to. */
             'Uploaded by the courier when the delivery was recorded as attempted. '
             + 'It belongs to this delivery alone.',
-            data.attemptPhoto.contentType,
+            data.attemptPhoto.contentType, data.attemptPhoto.takenAt,
         );
     }
     if (data.returnPhoto?.bytes) {

@@ -496,6 +496,52 @@ describe('the proof of delivery', () => {
         expect(text).not.toMatch(/handover recorded overleaf/);
     });
 
+    /* ─────────────────────────────────────────────────────────────────
+       WHICH DAY THE PICTURE IS FROM, asked for on 11 December 2026.
+
+       A photograph page carried the delivery number and nothing else. Two
+       documents printed a year apart looked identical, and a reader
+       checking a proof against an invoice could not say which visit the
+       picture came from.
+
+       It matters more now photographs replace each other: the surviving
+       picture is the newest of its group, so without a date the document
+       can quietly show something different from what it showed yesterday.
+
+       "RECORDED" IS THE CLAIM, and it is deliberately the smaller one.
+       This is files.created_at, written on our clock when the upload
+       finished. The handset's own timestamp can be backdated on purpose --
+       stop.ts accepts that so a courier can fix a late tap -- so the
+       document must not say "taken", which only the phone could know. */
+    it('dates the photograph with when it reached us', () => {
+        const text = pdfText(renderPod(photographed({
+            status: 'delivered', deliveredAt: '2026-12-10T18:00:00.000Z',
+            photo: {
+                available: true, note: '',
+                bytes: solidPng(6, 4, [12, 34, 56]), contentType: 'image/png',
+                takenAt: '2026-12-10T23:31:01.505Z',
+            },
+        })));
+        /* SCOPED TO THE PHOTOGRAPH'S OWN LINE. The footer carries
+           "Produced <today>" and the caption says "handover recorded
+           overleaf", so a bare search for a date or for "recorded" passes
+           on a page with no date on it at all.
+
+           THE SEPARATOR IS A HYPHEN BY THE TIME IT IS READ. The page is
+           written with a middle dot, and core/pdf/writer.ts transliterates
+           to latin-1, so asserting on the dot asserts on a character this
+           document never contains. */
+        expect(text).toMatch(/Delivery 1\s+[-·]\s+recorded Dec 10, 2026, \d/);
+        /* 23:31 UTC is the evening of the 10th in Chicago, not the 11th:
+           a photograph dated a day late is worse than one not dated. */
+        expect(text).not.toMatch(/recorded Dec 11, 2026/);
+    });
+
+    it('says only the delivery number when nothing dates the picture', () => {
+        const text = pdfText(renderPod(photographed({ status: 'delivered' })));
+        expect(text).not.toMatch(/[-·]\s+recorded Dec/);
+    });
+
     it('still calls it a delivery when there was one', () => {
         const text = pdfText(renderPod(photographed({
             status: 'delivered', deliveredAt: '2026-12-10T18:00:00.000Z',

@@ -46,6 +46,16 @@ export interface StoredPhoto {
     id: number;
     key: string;
     contentType: string;
+    /** When the photograph reached us, from `files.created_at`.
+     *
+     * THE SERVER'S CLOCK, NOT THE PHONE'S. A custody event's `at` is a
+     * claim the handset made, and stop.ts accepts a backdated one on
+     * purpose so a courier can correct a late tap. This row is written when
+     * the upload completes and nothing outside this building can move it,
+     * which is why it is the one safe to print beside a picture. It says
+     * when the photograph was RECORDED, and the document says so in those
+     * words rather than claiming to know when the shutter went. */
+    takenAt: string;
 }
 
 /**
@@ -63,14 +73,17 @@ export async function storedPhoto(
 ): Promise<StoredPhoto | null> {
     const list = kinds.map(() => '?').join(',');
     const rs = await client.execute({
-        sql: `SELECT id, s3_key, content_type FROM files
+        sql: `SELECT id, s3_key, content_type, created_at FROM files
               WHERE project_id = ? AND order_id = ? AND kind IN (${list}) AND status = 'stored'
               ORDER BY id DESC LIMIT 1`,
         args: [projectId, orderId, ...kinds],
     });
     const row = rs.rows[0];
     return row
-        ? { id: Number(row['id']), key: String(row['s3_key']), contentType: String(row['content_type']) }
+        ? {
+            id: Number(row['id']), key: String(row['s3_key']),
+            contentType: String(row['content_type']), takenAt: String(row['created_at'] ?? ''),
+        }
         : null;
 }
 
@@ -272,7 +285,7 @@ async function batchPhotoOn(
         /* Joined to `files` so a dangling id -- a row removed by retention,
            an upload that never completed -- comes back as no photograph
            rather than as a key that fetches nothing. */
-        sql: `SELECT f.id, f.s3_key, f.content_type
+        sql: `SELECT f.id, f.s3_key, f.content_type, f.created_at
                 FROM custody_events e
                 JOIN files f ON f.id = e.file_id
                WHERE e.project_id = ? AND e.order_id = ? AND e.type = ?
@@ -284,7 +297,10 @@ async function batchPhotoOn(
     });
     const row = rs.rows[0];
     return row
-        ? { id: Number(row['id']), key: String(row['s3_key']), contentType: String(row['content_type']) }
+        ? {
+            id: Number(row['id']), key: String(row['s3_key']),
+            contentType: String(row['content_type']), takenAt: String(row['created_at'] ?? ''),
+        }
         : null;
 }
 
@@ -336,10 +352,16 @@ export async function attachPhotos(
                different faults printed one sentence blaming storage until
                this was passed along. See photoPage in pod.ts. */
             data.photo.contentType = proof.contentType;
+            data.photo.takenAt = proof.takenAt;
         }
 
         const ident = await storedPhoto(client, projectId, orderId, ID_KIND);
-        if (ident) data.idPhoto = { bytes: await fetchPhoto(storage, ident.key), contentType: ident.contentType };
+        if (ident) {
+            data.idPhoto = {
+                bytes: await fetchPhoto(storage, ident.key),
+                contentType: ident.contentType, takenAt: ident.takenAt,
+            };
+        }
 
         /* THE COLLECTION FORM IS NOT FETCHED, because it is not printed.
            It left the proof of delivery on 9 November: one form covers a
@@ -357,7 +379,12 @@ export async function attachPhotos(
            handover. Addendum 1 bills every item on an attempted delivery,
            so this is the picture an invoice line is defended with. */
         const why = await attemptPhoto(client, projectId, orderId);
-        if (why) data.attemptPhoto = { bytes: await fetchPhoto(storage, why.key), contentType: why.contentType };
+        if (why) {
+            data.attemptPhoto = {
+                bytes: await fetchPhoto(storage, why.key),
+                contentType: why.contentType, takenAt: why.takenAt,
+            };
+        }
 
         const back = await returnPhoto(client, projectId, orderId);
         if (back) data.returnPhoto = { bytes: await fetchPhoto(storage, back.key), contentType: back.contentType };
