@@ -368,6 +368,93 @@ describe('adding the photograph afterwards', () => {
         expect(String(left[0].kind)).toBe('courier_form');
     });
 
+    /* ─────────────────────────────────────────────────────────────────
+       THE UPLOAD THAT FINISHES THE DELIVERY.
+
+       Asked for on 11 December 2026. A courier writes a stop off, the
+       patient rings the pharmacy back, the courier returns and hands the
+       medication over -- and photographs the signed form, because that is
+       what proves a delivery here. 82 failed stops between 1 November and
+       10 December carried such a form while staying failed, so deliveries
+       that happened were recorded nowhere.
+
+       `delivered` has been reachable from `failed` since 19 November. What
+       was missing was anything that used it at the moment a courier
+       actually reaches for -- the photograph. */
+    it('records the handover when the signed form arrives with a name', async () => {
+        const order = await carried();
+        await courier.post(`${ORDERS}/${order.id}/attempt`).send(bodyFor(order));
+
+        const form = await storedFile({ kind: 'courier_form' });
+        const res = await courier.post(`${ORDERS}/${order.id}/evidence`)
+            .send({ fileId: form, kind: 'courier_form', signedName: 'Wendell Marbury' });
+        expect(res.status, JSON.stringify(res.body)).toBe(201);
+        expect(res.body.completedDelivery).toBe(true);
+        expect(res.body.status).toBe('delivered');
+
+        const after = (await admin.get(`${ORDERS}/${order.id}`)).body;
+        expect(after.status).toBe('delivered');
+
+        const handover = (await sql(
+            "SELECT signed_name FROM custody_events WHERE order_id = ? AND type = 'delivered'",
+            [order.id],
+        )).rows;
+        expect(handover.length).toBe(1);
+        expect(String(handover[0].signed_name)).toBe('Wendell Marbury');
+    });
+
+    /* NO NAME, NO DELIVERY. Scope 1.2.8 wants the receiving personnel's
+       printed name. Recording a handover without one would look like proof
+       and would not be -- the synthesised-signature problem in a new place.
+       The photograph is still filed, and the answer says what is missing
+       rather than leaving the screen to guess. */
+    it('files the photograph but leaves the stop failed when nobody is named', async () => {
+        const order = await carried();
+        await courier.post(`${ORDERS}/${order.id}/attempt`).send(bodyFor(order));
+
+        const form = await storedFile({ kind: 'courier_form' });
+        const res = await courier.post(`${ORDERS}/${order.id}/evidence`)
+            .send({ fileId: form, kind: 'courier_form' });
+        expect(res.status, JSON.stringify(res.body)).toBe(201);
+        expect(res.body.completedDelivery).toBe(false);
+        expect(res.body.stillFailed).toBe(true);
+        expect(res.body.note).toMatch(/signedName/);
+
+        expect((await admin.get(`${ORDERS}/${order.id}`)).body.status).toBe('failed');
+    });
+
+    /* AND IT DOES NOT REOPEN A DELIVERY THAT ALREADY SUCCEEDED. A courier
+       replacing a bad photograph on a stop that is already delivered is
+       replacing a photograph, not delivering it again. */
+    it('does not record a second handover on a delivery already recorded', async () => {
+        const order = await carried();
+        await courier.post(`${ORDERS}/${order.id}/attempt`).send(bodyFor(order));
+        const first = await storedFile({ kind: 'courier_form' });
+        await courier.post(`${ORDERS}/${order.id}/evidence`)
+            .send({ fileId: first, kind: 'courier_form', signedName: 'Wendell Marbury' });
+
+        const better = await storedFile({ kind: 'courier_form' });
+        const res = await courier.post(`${ORDERS}/${order.id}/evidence`)
+            .send({ fileId: better, kind: 'courier_form', signedName: 'Wendell Marbury' });
+        expect(res.status, JSON.stringify(res.body)).toBe(201);
+        expect(res.body.completedDelivery).toBe(false);
+
+        /* BY TYPE, NOT BY to_status. A note written after the handover
+           carries the order's current status, so counting to_status alone
+           counts the note as a second delivery and this test would pass
+           while reading the wrong thing. */
+        const handovers = (await sql(
+            "SELECT id FROM custody_events WHERE order_id = ? AND type = 'delivered'",
+            [order.id],
+        )).rows;
+        expect(handovers.length).toBe(1);
+        /* And the bad picture is gone, which is the other half of the ask. */
+        const left = (await sql(
+            "SELECT id FROM files WHERE order_id = ? AND status = 'stored'", [order.id],
+        )).rows.map((r) => Number(r.id));
+        expect(left).toEqual([better]);
+    });
+
     /* IDENTIFICATION IS NOT A SECOND GO AT THE SAME PICTURE. It has its own
        page in the proof document and answers a different question, so a
        signed form must never take it. */

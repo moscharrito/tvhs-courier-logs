@@ -136,6 +136,10 @@ export function Stop() {
        not asked to replace anything, which is nearly always. */
     const [amend, setAmend] = useState<'courier_form' | 'patient_id' | 'stamped_receipt' | 'exception' | null>(null);
     const [amendPhoto, setAmendPhoto] = useState<File | null>(null);
+    /* WHO TOOK IT, when this photograph is the delivery rather than a
+       correction. Empty on every other amendment, and the field is not
+       shown for them. See theHandover below. */
+    const [amendName, setAmendName] = useState('');
     /* ADDENDUM 2 CLAUSE 4. University Health forbid leaving a package
        anywhere unattended, and a delivery is not complete until a person has
        received it. The server refuses the doorstep endpoint outright; without
@@ -512,15 +516,47 @@ export function Stop() {
      * THE SERVER HAS HAD BOTH SINCE 4 NOVEMBER and the Expo app has had
      * the buttons. Nobody was reaching them: the drivers are on the web.
      */
+    /* ── THIS UPLOAD IS THE DELIVERY ────────────────────────────────────
+     *
+     * Asked for on 11 December 2026. The server gained this the same day:
+     * a signed form arriving on a stop the courier wrote off records the
+     * handover, so the stop stops saying "not delivered" over a picture of
+     * a signature. 82 failed stops between 1 November and 10 December
+     * carried such a form and stayed failed.
+     *
+     * THE SCREEN IS THE HALF THAT MATTERS. The transition from failed to
+     * delivered has existed since 19 November and the Expo app has had the
+     * buttons since 4 November -- and the drivers are on the web, so
+     * neither reached anybody. A server route nothing calls is the same
+     * shape of nothing. This asks for the name right where the photograph
+     * is chosen, which is the only moment the courier is still at the door
+     * and knows it.
+     *
+     * A NAME IS WHAT MAKES IT A DELIVERY. Scope 1.2.8 wants the receiving
+     * personnel's printed name, so without one the upload stays what it
+     * was: a photograph filed against a stop that is still failed. The
+     * field is optional for exactly that reason -- a courier correcting a
+     * blurred picture on a stop that really did fail must not be made to
+     * type a name for a handover that never happened. */
+    const theHandover = order.status === 'failed' && amend === 'courier_form';
+    const recording = theHandover && amendName.trim() !== '';
+
     const sendEvidence = (e: FormEvent) => {
         e.preventDefault();
         if (amend === null || amendPhoto === null) return;
         void post(
             'evidence',
-            { kind: amend },
+            { kind: amend, ...(recording ? { signedName: amendName.trim() } : {}) },
             /* NOT "proceed to your next stop": this one is an old
                delivery being tidied up, and there is no next stop on a
                day that finished last week. */
+            /* NOT WORDED FOR THE HANDOVER CASE, because this string is
+               unreachable here: an upload carries a photograph, and
+               outbox.ts queues every post that does (the picture must
+               reach the bucket before the event), so `sent` is never true
+               and the queued confirmation is shown instead. The driver
+               learns the outcome from the button they pressed and from the
+               heading, which becomes "Delivered" when the order reloads. */
             'Successful. The photo is on the delivery.',
             undefined,
             [{
@@ -874,9 +910,34 @@ export function Stop() {
                                     }}
                                 />
                             </label>
+                            {theHandover && (
+                                <label className="izy-field">
+                                    Who received it
+                                    <input
+                                        type="text"
+                                        inputMode="text"
+                                        autoComplete="off"
+                                        maxLength={160}
+                                        placeholder="Leave empty if it still was not delivered"
+                                        disabled={busy}
+                                        value={amendName}
+                                        onChange={(e) => setAmendName(e.target.value)}
+                                    />
+                                    {/* SAID PLAINLY, because the two outcomes are a
+                                        delivery and not a delivery, and the courier is
+                                        the only person who knows which. */}
+                                    <small className="izy-muted">
+                                        {recording
+                                            ? 'This stop will be recorded as delivered.'
+                                            : 'Name the person who took it and this stop '
+                                                + 'becomes a delivery. Left empty, the photo '
+                                                + 'is filed and the stop stays as it is.'}
+                                    </small>
+                                </label>
+                            )}
                             <CardButton
                                 submit
-                                title="Add this photo"
+                                title={recording ? 'Record the delivery' : 'Add this photo'}
                                 tone="primary"
                                 compact
                                 busy={busy}
@@ -887,7 +948,7 @@ export function Stop() {
                                 tone="quiet"
                                 compact
                                 disabled={busy}
-                                onClick={() => { setAmend(null); setAmendPhoto(null); }}
+                                onClick={() => { setAmend(null); setAmendPhoto(null); setAmendName(''); }}
                             />
                         </form>
                     )}

@@ -171,6 +171,16 @@ const Evidence = z.object({
     ...Where,
     fileId: z.number().int().positive(),
     kind: z.enum(EvidenceKinds),
+    /* WHO TOOK IT, when this upload is the delivery.
+     *
+     * A courier who wrote a stop off, went back and handed the medication
+     * over photographs the signed form. Sending the name with it turns the
+     * upload into the handover (see below); leaving it out keeps the old
+     * behaviour, a photograph filed against a stop that stays failed.
+     *
+     * Scope 1.2.8 wants the receiving personnel's printed name on a
+     * delivery, so there is no version of this that invents one. */
+    signedName: z.string().trim().min(1).max(160).optional(),
     /** Why it is being replaced, in the driver's words. Optional: see the
      *  same argument on Redeliver in reattempt.ts. */
     note: z.string().trim().max(300).default(''),
@@ -1185,33 +1195,88 @@ export function createStopRouter({ client, storage }: { client: Client; storage:
                            recorded and this one after the ATTEMPT. */
                         : body.kind === 'exception' ? 'the signed sheet'
                             : 'the doorstep photograph';
-        await recordOrderEvent(client, {
-            projectId,
-            order,
-            actor: actorOf(req),
-            settings: resolveSettings(req.project!.settings),
-            timezone: req.project!.timezone,
-            event: {
-                type: 'note', at,
-                fileId: body.fileId,
-                ...(body.lat !== undefined ? { lat: body.lat } : {}),
-                ...(body.lng !== undefined ? { lng: body.lng } : {}),
-                /* "the hand-back" for a return form, because "after the
-                   delivery was recorded" would be describing the wrong
-                   event on the one kind that is not about the door. */
-                reason: (() => {
-                    const after = body.kind === 'return_form' ? 'the hand-back'
-                        /* "after the delivery was recorded" on a stop where
-                           there was no delivery is the document describing
-                           the wrong event, same mistake the return form
-                           made. */
-                        : body.kind === 'exception' ? 'the attempt'
-                            : 'the delivery';
-                    const head = `A new photograph of ${what} was added after ${after} was recorded`;
-                    return body.note === '' ? `${head}.` : `${head}: ${body.note}`;
-                })(),
-            },
-        });
+        /* ── THE UPLOAD THAT FINISHES THE DELIVERY ──────────────────────
+         *
+         * Asked for on 11 December 2026, and the shape of it was found in
+         * the records: 82 failed stops between 1 November and 10 December
+         * carried a signed courier form. A driver writes a stop off, the
+         * patient rings the pharmacy back, the driver returns and hands the
+         * medication over -- and photographs the form, because that is what
+         * proves a delivery here. The stop stayed failed, so a delivery
+         * that happened was recorded nowhere, and the proof document said
+         * "not delivered" above a picture of a signed handover.
+         *
+         * `delivered` has been reachable from `failed` since 19 November,
+         * added after working around its absence produced three deliveries
+         * for one package. This is the other half of that: the transition
+         * existed, and the moment a courier actually reaches for it -- the
+         * photograph -- did not use it.
+         *
+         * ONLY WITH A NAME. Scope 1.2.8 wants the receiving personnel's
+         * printed name, and a delivery recorded with nobody's name on it is
+         * the synthesised-signature problem again in a new place: it would
+         * look like proof and would not be. Without one the photograph is
+         * filed as before and the response says the stop is still failed,
+         * so the app can ask rather than guess.
+         *
+         * The ordinary rules are untouched. This goes through
+         * recordOrderEvent like every other handover, so the lifecycle
+         * decides whether the transition is legal and refuses it here
+         * exactly as it would on the delivery screen. */
+        const finishes = order.status === 'failed'
+            && (body.kind === 'courier_form' || body.kind === 'doorstep')
+            && body.signedName !== undefined;
+
+        if (finishes) {
+            try {
+                await recordOrderEvent(client, {
+                    projectId,
+                    order,
+                    actor: actorOf(req),
+                    settings: resolveSettings(req.project!.settings),
+                    timezone: req.project!.timezone,
+                    event: {
+                        type: 'delivered', at,
+                        fileId: body.fileId,
+                        signedName: body.signedName!,
+                        ...(body.lat !== undefined ? { lat: body.lat } : {}),
+                        ...(body.lng !== undefined ? { lng: body.lng } : {}),
+                        reason: 'Handed over on a return to the door, recorded with the signed form.',
+                    },
+                });
+            } catch (err) {
+                if (refuseTransition(err, res, order)) return;
+                throw err;
+            }
+        } else {
+            await recordOrderEvent(client, {
+                projectId,
+                order,
+                actor: actorOf(req),
+                settings: resolveSettings(req.project!.settings),
+                timezone: req.project!.timezone,
+                event: {
+                    type: 'note', at,
+                    fileId: body.fileId,
+                    ...(body.lat !== undefined ? { lat: body.lat } : {}),
+                    ...(body.lng !== undefined ? { lng: body.lng } : {}),
+                    /* "the hand-back" for a return form, because "after the
+                       delivery was recorded" would be describing the wrong
+                       event on the one kind that is not about the door. */
+                    reason: (() => {
+                        const after = body.kind === 'return_form' ? 'the hand-back'
+                            /* "after the delivery was recorded" on a stop where
+                               there was no delivery is the document describing
+                               the wrong event, same mistake the return form
+                               made. */
+                            : body.kind === 'exception' ? 'the attempt'
+                                : 'the delivery';
+                        const head = `A new photograph of ${what} was added after ${after} was recorded`;
+                        return body.note === '' ? `${head}.` : `${head}: ${body.note}`;
+                    })(),
+                },
+            });
+        }
 
         /* Bound after the event, never before, exactly as the delivery does
            it: a file pointing at a delivery whose event was refused is a
@@ -1236,6 +1301,10 @@ export function createStopRouter({ client, storage }: { client: Client; storage:
                than the bucket is. Which photograph was KEPT is not recorded
                separately because it is `fileId`. */
             replaced: replaced.removed, leftInBucket: replaced.leftInBucket,
+            /* `status` above is what it WAS. This is whether this upload
+               moved it, which is the whole of the change and the thing an
+               auditor would otherwise have to infer from two rows. */
+            completedDelivery: finishes,
         });
         res.status(201).json({
             ...(await reload(projectId, Number(order.id))),
@@ -1248,6 +1317,22 @@ export function createStopRouter({ client, storage }: { client: Client; storage:
                test, should not have to query to find out. */
             replaced: replaced.removed,
             ...(replaced.leftInBucket > 0 ? { leftInBucket: replaced.leftInBucket } : {}),
+            /* WHETHER THE STOP IS STILL FAILED, AND WHY.
+               The spread above already carries the new status, but a client
+               that has just uploaded a signed form to a written-off stop is
+               asking a yes-or-no question, and "read the status field and
+               compare it with the one you sent" is how a screen ends up
+               saying nothing at all. When the name was missing, this says
+               so plainly enough for the app to ask for it. */
+            completedDelivery: finishes,
+            ...(order.status === 'failed' && !finishes
+                && (body.kind === 'courier_form' || body.kind === 'doorstep')
+                ? {
+                    stillFailed: true,
+                    note: 'The photograph was filed. This stop is still recorded as not '
+                        + 'delivered: send signedName with the upload to record the handover.',
+                }
+                : {}),
         });
     }));
 

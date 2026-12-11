@@ -599,6 +599,104 @@ describe('Stop', () => {
         expect(screen.queryByRole('button', { name: 'Replace the ID photo' })).not.toBeInTheDocument();
     });
 
+    /* ─────────────────────────────────────────────────────────────────
+       THE UPLOAD THAT FINISHES THE DELIVERY.
+
+       Asked for on 11 December 2026. A courier writes a stop off, the
+       patient rings the pharmacy back, the courier returns and hands the
+       medication over -- and photographs the signed form, because that is
+       what proves a delivery here. 82 failed stops between 1 November and
+       10 December carried such a form while staying failed.
+
+       THIS SCREEN IS THE HALF THAT MATTERS, and the comment above says
+       why: the failed-to-delivered transition has existed since 19
+       November, the Expo app has had buttons for it since 4 November, and
+       the drivers are on the web. A route nothing calls is nothing. So the
+       name is asked for where the photograph is chosen.
+
+       A NAME IS WHAT MAKES IT A DELIVERY (Scope 1.2.8), which is also why
+       the field is optional: a courier replacing a blurred picture on a
+       stop that really did fail must not be made to name a handover that
+       never happened. */
+    /* Its own file, not the `picture` helper further down: that one lives
+       in a nested describe this block is not inside. */
+    const formPhoto = () => new File([new Uint8Array([1, 2, 3])], 'form.jpg', { type: 'image/jpeg' });
+
+    const pickForm = () => {
+        fireEvent.click(screen.getByRole('button', { name: 'Replace the signed form' }));
+        fireEvent.change(screen.getByLabelText(/The signed form/), { target: { files: [formPhoto()] } });
+    };
+
+    it('asks who received it when the form lands on a failed stop', async () => {
+        renderStop(finished('failed'));
+        await screen.findByRole('heading', { name: 'Not delivered' });
+        pickForm();
+        expect(screen.getByLabelText(/Who received it/)).toBeInTheDocument();
+    });
+
+    it('does not ask on a delivery already recorded, where it is only a better picture', async () => {
+        renderStop(finished('delivered'));
+        await screen.findByRole('heading', { name: 'Delivered' });
+        pickForm();
+        expect(screen.queryByLabelText(/Who received it/)).not.toBeInTheDocument();
+    });
+
+    it('sends the name, and labels the button as recording a delivery', async () => {
+        const { fn } = renderStop({
+            ...finished('failed'),
+            ...fileRoutes,
+            [`POST ${ORDER}/evidence`]: { status: 201, body: { status: 'delivered', completedDelivery: true } },
+        });
+        await screen.findByRole('heading', { name: 'Not delivered' });
+        pickForm();
+        fireEvent.change(screen.getByLabelText(/Who received it/), { target: { value: '  Wendell Marbury  ' } });
+
+        /* The button says which of the two things is about to happen. */
+        const submit = screen.getByRole('button', { name: 'Record the delivery' });
+        fireEvent.click(submit);
+
+        /* WHAT THE DRIVER ACTUALLY SEES. An upload carries a photograph,
+           and outbox.ts queues every post that does -- the picture has to
+           reach the bucket before the event -- so `sent` is never true
+           here and the screen shows the queued confirmation, not the
+           string passed in beside it. Asserting the passed-in wording
+           would have been asserting unreachable text. The stop's heading
+           is the real feedback, once the queue drains and the order
+           reloads. */
+        await waitFor(() => expect(
+            screen.getByText('Order status sent to dispatch.'),
+        ).toBeInTheDocument());
+        /* The queue answers before it sends, so the request itself has to
+           be waited for rather than assumed present. */
+        await waitFor(() => expect(
+            fn.mock.calls.some((c) => String(c[0]).endsWith('/evidence')),
+        ).toBe(true));
+        /* Trimmed: a trailing space is not part of anybody's name. */
+        expect(bodyOf(fn, `POST ${ORDER}/evidence`).signedName).toBe('Wendell Marbury');
+    });
+
+    it('sends no name when none was given, and keeps the old wording', async () => {
+        const { fn } = renderStop({
+            ...finished('failed'),
+            ...fileRoutes,
+            [`POST ${ORDER}/evidence`]: { status: 201, body: { status: 'failed', stillFailed: true } },
+        });
+        await screen.findByRole('heading', { name: 'Not delivered' });
+        pickForm();
+
+        fireEvent.click(screen.getByRole('button', { name: 'Add this photo' }));
+        await waitFor(() => expect(
+            screen.getByText('Order status sent to dispatch.'),
+        ).toBeInTheDocument());
+        /* The queue answers before it sends, so the request itself has to
+           be waited for rather than assumed present. */
+        await waitFor(() => expect(
+            fn.mock.calls.some((c) => String(c[0]).endsWith('/evidence')),
+        ).toBe(true));
+        /* THE POINT OF THIS TEST: no name, no claim of a handover. */
+        expect(bodyOf(fn, `POST ${ORDER}/evidence`).signedName).toBeUndefined();
+    });
+
     it('offers the second attempt on a failed stop', async () => {
         renderStop(finished('failed'));
         await screen.findByRole('heading', { name: 'Not delivered' });
