@@ -457,6 +457,63 @@ describe('the proof of delivery', () => {
         expect(text).toMatch(/Nobody answered/);
     });
 
+    /* ─────────────────────────────────────────────────────────────────
+       THE DOCUMENT MUST NOT CLAIM A HANDOVER THAT DID NOT HAPPEN.
+
+       A courier photographs the signed form at a stop that failed too. The
+       photograph page said "Photograph taken at the delivery" and captioned
+       it "at the time of the handover recorded overleaf" -- on a document
+       whose own front page reads "Not delivered". Between 1 November and
+       10 December 2026, 82 failed deliveries carried such a photograph, and
+       every one of those PDFs went to University Health saying a handover
+       had happened directly beneath the line saying it had not.
+
+       stop.ts fixed this same mistake in the note it writes for a late
+       photograph and named it: describing the wrong event. The document
+       was still doing it. */
+    const photographed = (over) => ({
+        orderId: 1, reference: '', serviceType: 'scheduled', serviceDate: '2026-12-10',
+        timezone: 'America/Chicago', pickupLocation: 'Discharge', pickupAddress: '',
+        deliveryName: 'Someone', deliveryAddress: '', receivedAt: '2026-12-10T17:00:00.000Z',
+        dueAt: null, pickedUpAt: null, arrivedAt: null, deliveredAt: null, returnedAt: null,
+        returnedTo: '', courier: 'Ada', receivedBy: '', noSignatureReason: '', failureReason: '',
+        packages: [], events: [], pickupSignature: null, deliverySignature: null,
+        photo: {
+            available: true, note: '',
+            bytes: solidPng(6, 4, [12, 34, 56]), contentType: 'image/png',
+        },
+        ...over,
+    });
+
+    it('calls the picture an attempt when nothing was handed over', () => {
+        const text = pdfText(renderPod(photographed({
+            status: 'failed', failureReason: 'recipient_not_located',
+        })));
+        expect(text).toContain('Photograph taken at the attempt');
+        expect(text).toMatch(/at the time of the attempt recorded overleaf/);
+        /* The two claims that were false. */
+        expect(text).not.toContain('Photograph taken at the delivery');
+        expect(text).not.toMatch(/handover recorded overleaf/);
+    });
+
+    it('still calls it a delivery when there was one', () => {
+        const text = pdfText(renderPod(photographed({
+            status: 'delivered', deliveredAt: '2026-12-10T18:00:00.000Z',
+        })));
+        expect(text).toContain('Photograph taken at the delivery');
+        expect(text).toMatch(/handover recorded overleaf/);
+        expect(text).not.toContain('Photograph taken at the attempt');
+    });
+
+    it('does not promise a delivery photograph on a stop that failed', () => {
+        const text = pdfText(renderPod(photographed({
+            status: 'failed', failureReason: 'recipient_not_located',
+            photo: { available: true, note: 'A photograph taken at the attempt is included with this document.' },
+        })));
+        expect(text).toMatch(/photograph taken at the attempt is included/i);
+        expect(text).not.toMatch(/photograph taken at the delivery is included/i);
+    });
+
     it('is refused to a client viewer for another pharmacy, as not found', async () => {
         const theirs = await deliveredOrder({ siteId: green.id });
         const uh = srv.agent();

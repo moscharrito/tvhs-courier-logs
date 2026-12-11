@@ -515,8 +515,16 @@ export function renderPod(data: PodData, now: Date = new Date()): Buffer {
 
     if (data.photo.available && data.photo.bytes) {
         photoPage(
-            data.photo.bytes, 'Ph0', 'Photograph taken at the delivery',
-            'Taken by the courier at the address, at the time of the handover recorded overleaf.',
+            data.photo.bytes, 'Ph0',
+            data.status === 'delivered'
+                ? 'Photograph taken at the delivery'
+                : 'Photograph taken at the attempt',
+            data.status === 'delivered'
+                ? 'Taken by the courier at the address, at the time of the handover recorded overleaf.'
+                /* No handover to point at. Naming the attempt keeps the page
+                   honest without implying the picture proves less than it
+                   does: it was still taken at the address, at the time. */
+                : 'Taken by the courier at the address, at the time of the attempt recorded overleaf.',
             data.photo.contentType,
         );
     }
@@ -736,6 +744,25 @@ export async function loadPodData(client: Client, opts: LoadOptions): Promise<Po
  * The caller knows, because it has already looked the file up in order to
  * fetch the bytes. So it tells us, and a string comparison against a sentence
  * a courier could change stops deciding what is in a legal document. */
+/* WAS ANYTHING ACTUALLY HANDED OVER.
+ *
+ * Three strings below used to assert a delivery outright -- the note on the
+ * first page, the photograph's heading, and its caption, which said the
+ * picture was taken "at the time of the handover recorded overleaf". On a
+ * failed stop there is no handover recorded overleaf. The overleaf says
+ * "Not delivered".
+ *
+ * A courier photographs the signed form at a stop that did not succeed too,
+ * and 82 failed deliveries between 1 November and 10 December 2026 carried
+ * one. Every one of those documents told University Health a handover had
+ * happened, directly beneath the line saying it had not.
+ *
+ * stop.ts already fixed this exact mistake in the note it writes when a
+ * photograph arrives late, and said so: "after the delivery was recorded"
+ * on a stop where there was no delivery is the document describing the
+ * wrong event. The document itself was still doing it. */
+const handedOver = String(o['status']) === 'delivered';
+
 const hasPhoto = opts.hasPhoto ?? events.rows.some(
     (e) => String(e['type']) === 'delivered' && String(e['signed_name']) === 'Left at the door',
 );
@@ -816,7 +843,9 @@ const hasPhoto = opts.hasPhoto ?? events.rows.some(
                wonder whether one was ever taken. */
             note: hasPhoto
                 ? opts.photoAvailable
-                    ? 'A photograph taken at the delivery is included with this document.'
+                    ? handedOver
+                        ? 'A photograph taken at the delivery is included with this document.'
+                        : 'A photograph taken at the attempt is included with this document.'
                     : 'A photograph was taken at the door. File storage is not configured, so it cannot be shown.'
                 : '',
         },
