@@ -707,7 +707,7 @@ export function Orders() {
                     <table className="izy-table">
                         <thead>
                             <tr>
-                                <th>Due</th><th>Order</th><th>Recipient</th><th>Address</th>
+                                <th>Date</th><th>Due</th><th>Order</th><th>Recipient</th><th>Address</th>
                                 <th>Zone</th><th>Service</th><th>Status</th><th>Courier</th>
                             </tr>
                         </thead>
@@ -723,6 +723,21 @@ export function Orders() {
                                 const needsAttention = o.sla.state === 'overdue' || o.status === 'failed';
                                 return (
                                     <tr key={o.id} className={needsAttention ? 'izy-row-bad' : undefined}>
+                                        {/* THE DAY, BECAUSE "1:02 PM" DOES NOT SAY WHICH ONE.
+                                            Searching a recipient or an address returns their
+                                            whole history, and four rows reading 1:02 PM, 1:43
+                                            PM, 10:38 PM and 9:27 PM look like one frantic
+                                            afternoon rather than four separate days.
+
+                                            PRINTED, NOT FORMATTED. serviceDate is already
+                                            YYYY-MM-DD, which is what every other date in this
+                                            application is. Putting it through dateFor would
+                                            parse it as midnight UTC and render the day before
+                                            it in Chicago -- the invoice bug that function's own
+                                            comment was written about. A date that is already a
+                                            date needs no conversion, and converting it is the
+                                            only way to get it wrong. */}
+                                        <td className="izy-nowrap">{o.serviceDate}</td>
                                         <td>
                                             {clock(o.dueAt)}
                                             {label.text && <><br /><span className={`izy-pill ${label.tone === 'muted' ? 'muted' : label.tone}`}>{label.text}</span></>}

@@ -106,6 +106,37 @@ describe('Orders', () => {
         expect(within(stats).getByText(/1 of 2/)).toBeInTheDocument();
     });
 
+    /* ─────────────────────────────────────────────────────────────────
+       WHICH DAY, asked for on 11 December 2026.
+
+       A search by recipient or address returns their whole history, and the
+       Due column carries a time with no date on it. Four rows reading 1:02
+       PM, 1:43 PM, 10:38 PM and 9:27 PM read as one chaotic afternoon
+       rather than four deliveries on four different days.
+
+       THE DATE IS PRINTED, NOT CONVERTED. serviceDate is already a
+       YYYY-MM-DD contract day. Running it through the zone-aware formatter
+       would parse it as midnight UTC and show the day before it in Chicago,
+       which is the invoice bug dateFor's own comment records. So the test
+       asserts the exact string, and a future conversion breaks it. */
+    it('says which day each order is for', async () => {
+        renderOrders({
+            ...baseRoutes,
+            'GET /api/projects/uh/uh/orders': {
+                orders: [
+                    row({ id: 1980, serviceDate: '2026-12-08' }),
+                    row({ id: 3016, serviceDate: '2026-12-09' }),
+                ],
+                summary,
+            },
+        });
+        expect(await screen.findByRole('columnheader', { name: 'Date' })).toBeInTheDocument();
+        expect(screen.getByText('2026-12-08')).toBeInTheDocument();
+        expect(screen.getByText('2026-12-09')).toBeInTheDocument();
+        /* The day before each, which is what a UTC parse would print. */
+        expect(screen.queryByText('2026-12-07')).toBeNull();
+    });
+
     it('sends a filter to the server rather than filtering the page it already has', async () => {
         const { calls } = mockFetch(baseRoutes);
         render(
