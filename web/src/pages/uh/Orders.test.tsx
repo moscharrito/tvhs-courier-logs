@@ -9,7 +9,7 @@
 import { describe, it, expect } from 'vitest';
 import { render, screen, fireEvent, waitFor, within } from '@testing-library/react';
 import { MemoryRouter, Routes, Route } from 'react-router-dom';
-import { Orders, slaLabel, type Sla } from './Orders';
+import { Orders, slaLabel, searchKeyFor, type Sla } from './Orders';
 import { OrderDetail } from './OrderDetail';
 import { AuthProvider } from '../../app/auth';
 import { mockFetch } from '../../test/setup';
@@ -247,7 +247,7 @@ describe('Orders', () => {
         const mocked = renderOrders(withSearch);
         await screen.findByRole('heading', { name: 'Orders' });
 
-        fireEvent.change(screen.getByLabelText('Recipient name'), { target: { value: 'Dorothy Ashby' } });
+        fireEvent.change(screen.getByLabelText('Recipient name or phone'), { target: { value: 'Dorothy Ashby' } });
         fireEvent.click(screen.getByRole('button', { name: 'Find' }));
 
         await waitFor(() => {
@@ -262,7 +262,7 @@ describe('Orders', () => {
         const mocked = renderOrders(withSearch);
         await screen.findByRole('heading', { name: 'Orders' });
 
-        fireEvent.change(screen.getByLabelText('Recipient name'), { target: { value: 'Dorothy' } });
+        fireEvent.change(screen.getByLabelText('Recipient name or phone'), { target: { value: 'Dorothy' } });
         fireEvent.click(screen.getByRole('button', { name: 'Find' }));
 
         await waitFor(() => {
@@ -286,7 +286,7 @@ describe('Orders', () => {
         renderOrders(withSearch);
         await screen.findByRole('heading', { name: 'Orders' });
 
-        fireEvent.change(screen.getByLabelText('Recipient name'), { target: { value: 'Dorothy' } });
+        fireEvent.change(screen.getByLabelText('Recipient name or phone'), { target: { value: 'Dorothy' } });
         fireEvent.click(screen.getByRole('button', { name: 'Find' }));
 
         expect(await screen.findByText(/also matching/)).toHaveTextContent('Dorothy');
@@ -296,15 +296,15 @@ describe('Orders', () => {
         renderOrders(withSearch);
         await screen.findByRole('heading', { name: 'Orders' });
 
-        fireEvent.change(screen.getByLabelText('Recipient name'), { target: { value: 'Dorothy' } });
+        fireEvent.change(screen.getByLabelText('Recipient name or phone'), { target: { value: 'Dorothy' } });
         fireEvent.click(screen.getByRole('button', { name: 'Find' }));
         await screen.findByText(/also matching/);
 
         /* The box is cleared WITHOUT pressing Find, which is exactly what
            was done on production. */
-        fireEvent.change(screen.getByLabelText('Recipient name'), { target: { value: '' } });
+        fireEvent.change(screen.getByLabelText('Recipient name or phone'), { target: { value: '' } });
 
-        expect(await screen.findByText(/a name is still being matched/)).toBeInTheDocument();
+        expect(await screen.findByText(/is still being matched/)).toBeInTheDocument();
         /* And the term stays visible, so the empty box cannot be read as
            "no name filter". */
         expect(screen.getByText(/also matching/)).toHaveTextContent('Dorothy');
@@ -314,7 +314,7 @@ describe('Orders', () => {
         renderOrders(withSearch);
         await screen.findByRole('heading', { name: 'Orders' });
 
-        fireEvent.change(screen.getByLabelText('Recipient name'), { target: { value: 'Alice' } });
+        fireEvent.change(screen.getByLabelText('Recipient name or phone'), { target: { value: 'Alice' } });
         expect(await screen.findByText(/Not applied yet/)).toBeInTheDocument();
 
         fireEvent.click(screen.getByRole('button', { name: 'Find' }));
@@ -326,7 +326,7 @@ describe('Orders', () => {
         await screen.findByRole('heading', { name: 'Orders' });
         expect(screen.getByRole('link', { name: 'Export to Excel' })).toBeInTheDocument();
 
-        fireEvent.change(screen.getByLabelText('Recipient name'), { target: { value: 'Dorothy' } });
+        fireEvent.change(screen.getByLabelText('Recipient name or phone'), { target: { value: 'Dorothy' } });
         fireEvent.click(screen.getByRole('button', { name: 'Find' }));
 
         await waitFor(() => {
@@ -593,7 +593,7 @@ describe('exporting the proofs from the orders screen', () => {
            string, so neither export can claim to be what is on screen. */
         const mocked = renderOrders(withSearch);
         await screen.findByRole('heading', { name: 'Orders' });
-        fireEvent.change(screen.getByLabelText('Recipient name'), { target: { value: 'Dorothy Ashby' } });
+        fireEvent.change(screen.getByLabelText('Recipient name or phone'), { target: { value: 'Dorothy Ashby' } });
         fireEvent.click(screen.getByRole('button', { name: 'Find' }));
 
         await waitFor(() => {
@@ -974,5 +974,114 @@ describe('the Out of zone box', () => {
         const { calls } = await openOrders();
         const first = listCalls(calls)[0] ?? '';
         expect(first).not.toContain('zone');
+    });
+});
+
+/* ───────────────────────────── THE SAME BOX, TAKING A TELEPHONE NUMBER */
+
+/**
+ * One box for a name or a number, and which one it decided on.
+ *
+ * ─────────────────────────────────────────────────────────────────────────
+ * THE PART THAT CAN GO WRONG QUIETLY.
+ *
+ * The screen decides, from what was typed, whether the term is a patient's
+ * name or their telephone number, and sends it under one key or the other.
+ * Pick wrong and nothing breaks: the request succeeds, the table is empty,
+ * and the dispatcher -- with the patient still on the line -- concludes we
+ * have no delivery for them.
+ *
+ * So the decision is asserted directly, and then the fence around it: a
+ * number is no more allowed in the address bar than a name is.
+ */
+describe('finding a delivery by the number a caller is ringing from', () => {
+    it('reads letters as a name and digits as a number', () => {
+        for (const name of ['Dorothy', "O'Brien", 'Mary Lou Williams', 'Jean-Luc', 'Ines Vargas']) {
+            expect(searchKeyFor(name), name).toBe('recipientName');
+        }
+        /* Every way a dispatcher might copy what the phone showed them. */
+        for (const number of ['2105550147', '210-555-0147', '(210) 555-0147', '+1 210 555 0147', '0147']) {
+            expect(searchKeyFor(number), number).toBe('recipientPhone');
+        }
+    });
+
+    it('sends a number under recipientPhone, not as a name', async () => {
+        const mocked = renderOrders(withSearch);
+        await screen.findByRole('heading', { name: 'Orders' });
+
+        fireEvent.change(screen.getByLabelText('Recipient name or phone'), { target: { value: '(210) 555-0147' } });
+        fireEvent.click(screen.getByRole('button', { name: 'Find' }));
+
+        await waitFor(() => {
+            const sent = mocked.bodies['POST /api/projects/uh/uh/orders/search'] as {
+                recipientPhone?: string; recipientName?: string;
+            };
+            expect(sent?.recipientPhone).toBe('(210) 555-0147');
+            /* NEVER BOTH. The server ANDs its filters, so a term sent as a
+               name as well would ask for a patient whose name is their
+               telephone number and answer with nothing, every time. */
+            expect(sent?.recipientName).toBeUndefined();
+        });
+    });
+
+    it('keeps a telephone number out of the address bar too', async () => {
+        const mocked = renderOrders(withSearch);
+        await screen.findByRole('heading', { name: 'Orders' });
+
+        fireEvent.change(screen.getByLabelText('Recipient name or phone'), { target: { value: '2105550147' } });
+        fireEvent.click(screen.getByRole('button', { name: 'Find' }));
+
+        await waitFor(() => {
+            expect(mocked.calls.some((c) => c.startsWith('POST') && c.includes('/orders/search'))).toBe(true);
+        });
+        /* A number identifies a patient as surely as a name does, and a URL
+           reaches browser history, proxies and every log on the way. */
+        expect(window.location.search).not.toContain('2105550147');
+        for (const call of mocked.calls) expect(call).not.toContain('5550147');
+    });
+
+    it('says which of the two it took the term as', async () => {
+        renderOrders(withSearch);
+        await screen.findByRole('heading', { name: 'Orders' });
+
+        fireEvent.change(screen.getByLabelText('Recipient name or phone'), { target: { value: '2105550147' } });
+        fireEvent.click(screen.getByRole('button', { name: 'Find' }));
+
+        /* A dispatcher who gets nothing back has to be able to see that
+           their digits were read as a number and not as a name. */
+        expect(await screen.findByText(/also matching the number/)).toHaveTextContent('2105550147');
+    });
+
+    it('refuses too few digits rather than asking with them', async () => {
+        const mocked = renderOrders(withSearch);
+        await screen.findByRole('heading', { name: 'Orders' });
+
+        fireEvent.change(screen.getByLabelText('Recipient name or phone'), { target: { value: '55' } });
+        expect(await screen.findByText(/That is 2 digits/)).toBeInTheDocument();
+
+        const find = screen.getByRole('button', { name: 'Find' });
+        expect(find).toBeDisabled();
+        fireEvent.click(find);
+
+        /* AND NOTHING WAS ASKED. The server answers a short number with an
+           empty list, which is safe but reads as "no such patient" -- and
+           the dispatcher retypes the same two digits. */
+        await waitFor(() => {
+            expect(mocked.calls.some((c) => c.includes('/orders/search'))).toBe(false);
+        });
+    });
+
+    it("does not count a name's letters against it", async () => {
+        renderOrders(withSearch);
+        await screen.findByRole('heading', { name: 'Orders' });
+
+        /* Short, and not a number. The digit floor applies to numbers only;
+           a two-letter name is a search somebody may legitimately run. */
+        fireEvent.change(screen.getByLabelText('Recipient name or phone'), { target: { value: 'Li' } });
+        /* Scoped to the refusal's own wording. A bare /digits/ matches the
+           standing note under the box, which explains the rule and is on
+           screen the whole time -- so it passed while asserting nothing. */
+        expect(screen.queryByText(/That is \d+ digits?/)).toBeNull();
+        expect(screen.getByRole('button', { name: 'Find' })).toBeEnabled();
     });
 });

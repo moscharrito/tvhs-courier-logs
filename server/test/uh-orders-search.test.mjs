@@ -252,3 +252,124 @@ describe('searching by a patient name, through a body', () => {
         expect(text).not.toContain('Dorothy');
     });
 });
+
+/* ───────────────────────────────── AND THE NUMBER THEY ARE RINGING FROM */
+
+/**
+ * The same box, taking a telephone number.
+ *
+ * ─────────────────────────────────────────────────────────────────────────
+ * WHY A SECOND KEY AT ALL.
+ *
+ * A patient rings dispatch about a delivery. The ones who can give a
+ * usable name were already served by the block above; the ones who cannot
+ * -- a relative calling for them, a spelling we hold differently, a number
+ * that rang in and said nothing -- leave the caller ID as the only key in
+ * the room.
+ *
+ * THE FENCE IS THE SAME FENCE. A telephone number identifies a patient as
+ * surely as their name does, so it is body-only for the same reason and
+ * the audit records that the filter was used and never its value. The two
+ * tests at the end of this block are that fence, and they are deliberately
+ * the same two the name has.
+ */
+describe('the same box, taking a telephone number', () => {
+    let both;
+    beforeAll(async () => {
+        let n = 0;
+        const withPhone = async (recipientName, recipientPhone) => {
+            n += 1;
+            const created = await admin.post(ORDERS).send({
+                siteId, serviceType: 'stat', externalRef: `RX-PHONE-${n}`,
+                recipientName, recipientPhone,
+                addressLine: `${n} Telephone Row`, zip: '78229',
+                description: 'Prescription', quantity: 1, signatureRequired: false,
+            });
+            expect(created.status, JSON.stringify(created.body)).toBe(201);
+            return created.body.id;
+        };
+
+        await withPhone('Nerissa Quillane', '210-555-0147');
+        await withPhone('Bellwright Fennimore', '(210) 555-0183');
+        /* THE CELL THAT HELD TWO NUMBERS. University Health's form has a
+           Mobile and a Home box, and a spreadsheet cell carrying both is
+           stored as twenty digits once the punctuation is stripped. An
+           equality match can never find either half, which is the whole
+           reason phone-match.ts has a second branch. */
+        both = await withPhone('Tamsin Ridley', '210-555-0161 / 210-555-0194');
+    });
+
+    const named = (body) => body.orders.map((o) => o.recipientName).sort();
+
+    it('finds the delivery from the whole number, however it was typed', async () => {
+        for (const typed of ['2105550147', '210-555-0147', '(210) 555-0147', '+1 210 555 0147']) {
+            const res = await admin.post(`${ORDERS}/search`).send({ recipientPhone: typed });
+            expect(res.status, `${typed}: ${JSON.stringify(res.body)}`).toBe(200);
+            expect(named(res.body), `typed as ${typed}`).toEqual(['Nerissa Quillane']);
+        }
+    });
+
+    it('finds it from the last four, which is what a caller confirms', async () => {
+        const res = await admin.post(`${ORDERS}/search`).send({ recipientPhone: '0183' });
+        expect(res.status).toBe(200);
+        expect(named(res.body)).toEqual(['Bellwright Fennimore']);
+    });
+
+    it('finds the patient whose record holds two numbers, on either of them', async () => {
+        for (const typed of ['2105550161', '2105550194']) {
+            const res = await admin.post(`${ORDERS}/search`).send({ recipientPhone: typed });
+            expect(res.status).toBe(200);
+            expect(named(res.body), `typed as ${typed}`).toEqual(['Tamsin Ridley']);
+            expect(res.body.orders[0].id).toBe(both);
+        }
+    });
+
+    it('does not answer with a number lying across the seam between two', async () => {
+        /* '0161' and '2105' are adjacent in the stored twenty digits:
+           ...5550161 2105550194... A substring match would find
+           "01612105" in there and hand back somebody else's delivery.
+           Ten digits are only a number when they start on a ten-digit
+           boundary, which is the condition that makes the branch sound. */
+        const res = await admin.post(`${ORDERS}/search`).send({ recipientPhone: '0161210555' });
+        expect(res.status).toBe(200);
+        expect(res.body.orders.map((o) => o.id)).not.toContain(both);
+    });
+
+    it('matches the end of a number and never the middle of one', async () => {
+        /* A "contains" on four digits would match an area code and hand
+           back half a pharmacy's day. The tail is what somebody reads out;
+           the middle is not a thing anybody says. */
+        const res = await admin.post(`${ORDERS}/search`).send({ recipientPhone: '5550' });
+        expect(res.status).toBe(200);
+        expect(named(res.body)).toEqual([]);
+    });
+
+    it('answers a number too short to ask with by matching nothing', async () => {
+        /* NOT by dropping the filter, which would hand back the whole day
+           under a heading saying a number was being matched -- and every
+           row would look like an answer. The screen refuses to send one
+           this short, so this is the backstop behind that. */
+        const res = await admin.post(`${ORDERS}/search`).send({ recipientPhone: '55' });
+        expect(res.status).toBe(200);
+        expect(res.body.orders).toEqual([]);
+        expect(res.body.total).toBe(0);
+    });
+
+    it('ignores a telephone number on the query string entirely', async () => {
+        const all = await admin.get(ORDERS);
+        const tried = await admin.get(`${ORDERS}?recipientPhone=2105550147`);
+        expect(tried.body.total).toBe(all.body.total);
+        expect(tried.body.total).toBeGreaterThan(2);
+    });
+
+    it('records that the filter was used, never the number it was used on', async () => {
+        await admin.post(`${ORDERS}/search`).send({ recipientPhone: '2105550147' });
+        const audit = await admin.get('/api/audit?action=order.list&limit=5');
+        const text = JSON.stringify(audit.body);
+
+        expect(text).toContain('recipientPhone');
+        /* The number itself identifies a patient and is not written down. */
+        expect(text).not.toContain('2105550147');
+        expect(text).not.toContain('5550147');
+    });
+});

@@ -149,6 +149,39 @@ export function slaLabel(sla: Sla): { text: string; tone: 'ok' | 'warn' | 'off' 
     }
 }
 
+/**
+ * Is this a name or a telephone number?
+ *
+ * ─────────────────────────────────────────────────────────────────────────
+ * ONE BOX, BECAUSE A DISPATCHER WITH A CALLER ON THE LINE HAS ONE THING.
+ *
+ * Asked for on 11 December: patients ring about a delivery, and the ones
+ * who cannot give a usable name -- a relative calling on their behalf, a
+ * spelling we hold differently, a number that rang in and said nothing --
+ * leave the caller ID as the only key in the room. Two boxes would make
+ * somebody classify what they are holding before they can type it, while
+ * the patient waits.
+ *
+ * THE RULE IS NARROW ON PURPOSE. A term made only of digits and the
+ * punctuation telephone numbers are written with is a number; everything
+ * else is a name. "+1 (210) 555-0147" is a number, "O'Brien" is a name, and
+ * there is no patient name that survives having its letters taken away --
+ * so nothing here is a guess that can go wrong quietly.
+ *
+ * ONE KEY OR THE OTHER, NEVER BOTH. The server ANDs its filters, so a term
+ * sent as a name AND a number asks for a patient whose name is their
+ * telephone number, and answers every time with nothing.
+ */
+const LOOKS_LIKE_A_NUMBER = /^[0-9+().\s-]+$/;
+export function searchKeyFor(term: string): 'recipientName' | 'recipientPhone' {
+    return LOOKS_LIKE_A_NUMBER.test(term) ? 'recipientPhone' : 'recipientName';
+}
+/** Matches MIN_PHONE_DIGITS on the server. Four is the tail of a number and
+ *  is what a caller gives when asked to confirm theirs; three would match a
+ *  tenth of the contract. */
+const MIN_PHONE_DIGITS = 4;
+export const digitsIn = (term: string): number => (term.match(/\d/g) ?? []).length;
+
 export function Orders() {
     const { code = '' } = useParams();
     const { projects } = useAuth();
@@ -186,6 +219,12 @@ export function Orders() {
      * a name that survives a reload is a name written down somewhere. */
     const [recipientName, setRecipientName] = useState('');
     const [searchingFor, setSearchingFor] = useState('');
+
+    /* Typed a number, but not enough of one to ask with. Derived rather than
+       stored, so it cannot drift out of step with the box. */
+    const tooFewDigits = recipientName.trim() !== ''
+        && searchKeyFor(recipientName.trim()) === 'recipientPhone'
+        && digitsIn(recipientName) < MIN_PHONE_DIGITS;
 
     const query = params.toString();
     /* ── THE DAY THIS OPENS ON, AND THE OLD LINKS THAT STILL WORK.
@@ -241,7 +280,7 @@ export function Orders() {
                     /* Rebuilt from the query STRING, not from the params object:
                        a fresh object identity in the dependency list below is
                        a refetch on every render. */
-                    json: Object.fromEntries([...new URLSearchParams(query), ['recipientName', searchingFor]]),
+                    json: Object.fromEntries([...new URLSearchParams(query), [searchKeyFor(searchingFor), searchingFor]]),
                 });
                 setOrders(page.orders);
                 setTotal(page.total);
@@ -279,7 +318,7 @@ export function Orders() {
             const page = searchingFor !== ''
                 ? await api<OrderPage>(`${base}/search`, {
                     method: 'POST',
-                    json: Object.fromEntries([...new URLSearchParams(query), ['recipientName', searchingFor], ['cursor', cursor]]),
+                    json: Object.fromEntries([...new URLSearchParams(query), [searchKeyFor(searchingFor), searchingFor], ['cursor', cursor]]),
                 })
                 : await api<OrderPage>(`${base}?${query ? `${query}&` : ''}cursor=${encodeURIComponent(cursor)}`);
             setOrders((prev) => [...(prev ?? []), ...page.orders]);
@@ -605,16 +644,24 @@ export function Orders() {
                 <form
                     className="izy-row"
                     style={{ marginTop: 8 }}
-                    onSubmit={(e) => { e.preventDefault(); setSearchingFor(recipientName.trim()); }}
+                    onSubmit={(e) => {
+                        e.preventDefault();
+                        /* A number too short to ask with is not submitted at
+                           all. The server would answer it with nothing, which
+                           is safe but reads as "no such patient" -- and the
+                           dispatcher would retype the same three digits. */
+                        if (tooFewDigits) return;
+                        setSearchingFor(recipientName.trim());
+                    }}
                 >
-                    <label className="izy-field" style={{ minWidth: 260 }}>Recipient name
+                    <label className="izy-field" style={{ minWidth: 260 }}>Recipient name or phone
                         <input
                             value={recipientName}
                             onChange={(e) => setRecipientName(e.target.value)}
-                            placeholder="a name a caller read out"
+                            placeholder="a name or number a caller read out"
                         />
                     </label>
-                    <button className="izy-btn secondary" type="submit">Find</button>
+                    <button className="izy-btn secondary" type="submit" disabled={tooFewDigits}>Find</button>
                     {/* ── WHAT IS ACTUALLY BEING SEARCHED FOR ──────────────
                         The box and the live search are two different things:
                         typing changes the box, pressing Find changes the
@@ -629,31 +676,45 @@ export function Orders() {
                         next to it. */}
                     {searchingFor !== '' && (
                         <>
+                            {/* WHICH OF THE TWO IT WAS TAKEN AS, not just what
+                                was typed. The box accepts either and decides
+                                silently, so a dispatcher who gets no rows back
+                                needs to be able to see that their "0147" was
+                                read as a number and not as a name. */}
                             <span className="izy-pill warn">
-                                also matching “{searchingFor}”
+                                also matching {searchKeyFor(searchingFor) === 'recipientPhone' ? 'the number' : 'the name'}
+                                {' '}“{searchingFor}”
                             </span>
                             <button
                                 className="izy-btn secondary"
                                 type="button"
                                 onClick={() => { setRecipientName(''); setSearchingFor(''); }}
-                            >Stop searching by name</button>
+                            >Stop searching</button>
                         </>
                     )}
                 </form>
                 {/* Typed but not submitted. Without this the box reads as the
                     live filter while the list behind it answers something
                     else. */}
-                {recipientName.trim() !== searchingFor && (
+                {tooFewDigits && (
+                    <p className="izy-muted" style={{ marginTop: 8 }}>
+                        That is {digitsIn(recipientName)} {digitsIn(recipientName) === 1 ? 'digit' : 'digits'}.
+                        {' '}Give at least {MIN_PHONE_DIGITS} — the last four of the number will do.
+                    </p>
+                )}
+                {!tooFewDigits && recipientName.trim() !== searchingFor && (
                     <p className="izy-muted" style={{ marginTop: 8 }}>
                         {recipientName.trim() === ''
-                            ? 'The box is empty but a name is still being matched. Press Find to search for nothing, or Stop searching by name.'
+                            ? 'The box is empty but something is still being matched. Press Find to search for nothing, or Stop searching.'
                             : 'Not applied yet — press Find.'}
                     </p>
                 )}
                 <p className="izy-muted" style={{ marginTop: 8 }}>
-                    A name is sent in the request rather than put in the address bar, so it does not
-                    reach browser history, proxies or logs — and it is forgotten when this page
-                    reloads. The pharmacy reference a caller reads out is still the surer match.
+                    A name or number is sent in the request rather than put in the address bar, so it
+                    does not reach browser history, proxies or logs — and it is forgotten when this
+                    page reloads. Anything made only of digits is taken as a telephone number, and a
+                    number is matched whole or on its last digits. The pharmacy reference a caller
+                    reads out is still the surer match.
                 </p>
             </div>
 

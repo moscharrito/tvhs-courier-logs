@@ -37,6 +37,7 @@ import { resolveZone, pricingSettingsFrom } from './pricing';
 import { zipZoneMap, scheduleOn, siteZipMileMap, payKey } from './zones';
 import { payZoneForMiles } from './driver-pay';
 import { dedupeKeyFor, normalizePhone, normalizeZip } from './import-parse';
+import { phoneMatch, MIN_PHONE_DIGITS } from './phone-match';
 import { sendSpreadsheet, tooManyRows, EXPORT_MAX_ROWS } from '../../core/http/spreadsheet';
 import { searchFragment, ORDER_SEARCH_COLUMNS } from './search';
 import { recordOrderEvent, insertCustodyEvent } from './order-events';
@@ -1043,6 +1044,51 @@ export function createOrdersRouter(
             where.push("o.recipient_name LIKE ? ESCAPE '\\'");
             args.push(`%${wanted}%`);
             applied.push('recipientName');
+        }
+        /* ── OR THE NUMBER THEY ARE RINGING FROM ───────────────────────────
+         *
+         * Asked for on 11 December. The same call as the one above: a
+         * patient rings dispatch about a delivery. Some of them read out a
+         * name, and the ones who cannot -- a relative calling on their
+         * behalf, a name we hold a different spelling of, a number that
+         * rang us and said nothing -- leave the caller ID as the only key
+         * in the room.
+         *
+         * EVERY WORD OF THE RULE ABOVE APPLIES UNCHANGED. A telephone
+         * number identifies a patient as surely as their name does, so this
+         * is body-only too: a ?recipientPhone= on the GET is ignored rather
+         * than served, and no link, bookmark or pasted address can carry
+         * one. `applied` records that the filter was USED and never its
+         * value. sort.ts says the same thing at greater length about why
+         * the sorting bench is a POST.
+         *
+         * THE MATCHING IS NOT WRITTEN HERE. It is phone-match.ts, shared
+         * with that bench, because a stored number can be two numbers in
+         * one cell and a predicate that does not know it silently cannot
+         * find the patient. Non-digits are stripped on the way in, so a
+         * dispatcher may type what the phone showed them -- (210) 555-0147,
+         * +1 210 555 0147, or the last four off a sticky note.
+         *
+         * Short of four digits it matches NOTHING, which is the one answer
+         * of the three that is safe. Dropping the filter would hand back
+         * the whole day under a heading saying a number was being matched
+         * -- the exact shape of mistake the courier filter made on 10
+         * November, where a filter nobody could see got blamed on the
+         * filter beside it. Returning everything is the dangerous wrong
+         * answer here, because the rows all look like answers.
+         *
+         * The screen refuses to send a short one at all and says why, so
+         * this is a backstop and not the explanation anybody reads. */
+        if (fromBody && typeof q['recipientPhone'] === 'string' && q['recipientPhone'].trim() !== '') {
+            const digits = normalizePhone(q['recipientPhone']);
+            if (digits.length >= MIN_PHONE_DIGITS) {
+                const m = phoneMatch('o.recipient_phone', digits);
+                where.push(m.sql);
+                args.push(...m.args);
+            } else {
+                where.push('1 = 0');
+            }
+            applied.push('recipientPhone');
         }
         if (q['zone'] === 'out_of_area') {
             /* ── BUILT FROM THE RULE, NOT FROM A SITE CODE TYPED IN SQL ───

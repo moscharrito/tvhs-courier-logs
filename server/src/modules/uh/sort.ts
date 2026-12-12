@@ -49,6 +49,7 @@ import { requireProjectRole } from '../../core/projects/middleware';
 import { leadScope } from './lead-scope';
 import { scopeFor } from './client-portal';
 import { normalizePhone } from './import-parse';
+import { phoneMatch, MIN_PHONE_DIGITS } from './phone-match';
 import { todayIn } from '../../core/dates';
 import { presentHandling, handlingFlags, handlingColumns, type HandlingRow } from './handling';
 import { narrowByStreet } from './street-match';
@@ -56,16 +57,10 @@ import { narrowByStreet } from './street-match';
 type Handler = (req: Request, res: Response) => Promise<void>;
 const wrap = (fn: Handler) => (req: Request, res: Response, next: NextFunction) => { fn(req, res).catch(next); };
 
-/**
- * Fewest digits we will look up.
- *
- * Four is the tail of a telephone number and is what somebody types when
- * the camera could not read the sheet. It is not unique and is not meant to
- * be: the answer is every delivery that ends in those digits, with the
- * patient's name beside each, and the person asking is holding the sheet
- * that names them. Three would match a tenth of the contract.
- */
-const MIN_DIGITS = 4;
+/** Fewest digits we will look up. Reasoned about in phone-match.ts, which
+ *  is also where the matching itself lives; the bench and the orders screen
+ *  must not disagree about what counts as enough of a number. */
+const MIN_DIGITS = MIN_PHONE_DIGITS;
 
 /**
  * One key off the sheet: a telephone number, or a doorstep.
@@ -257,17 +252,13 @@ export function createSortRouter({ client }: { client: Client }): Router {
                above, so it carries no LIKE wildcard to escape. */
             base.push('o.zip = ? AND (o.address_line LIKE ? OR o.address_line = ?)');
             baseArgs.push(zip as string, `${house as string} %`, house as string);
-        } else if (digits.length >= 10) {
-            const ten = digits.slice(-10);
-            base.push(`(o.recipient_phone = ?
-                         OR (length(o.recipient_phone) > 10
-                             AND length(o.recipient_phone) % 10 = 0
-                             AND instr(o.recipient_phone, ?) > 0
-                             AND (instr(o.recipient_phone, ?) - 1) % 10 = 0))`);
-            baseArgs.push(ten, ten, ten);
         } else {
-            base.push('o.recipient_phone LIKE ?');
-            baseArgs.push(`%${digits}`);
+            /* The rule itself lives in phone-match.ts, because the orders
+               screen needs the same one and the two branches below are not
+               the obvious SQL they look like. */
+            const m = phoneMatch('o.recipient_phone', digits);
+            base.push(m.sql);
+            baseArgs.push(...m.args);
         }
 
         /* A cancelled delivery is not in anybody's pile. */
