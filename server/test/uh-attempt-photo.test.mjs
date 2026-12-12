@@ -527,3 +527,134 @@ describe('adding the photograph afterwards', () => {
         expect(res.body.code).toBe('evidence.notFailed');
     });
 });
+
+/* ───────────────────────── FINISHING THE STOP AGAIN, WHICH IS WHAT THEY DO */
+
+/**
+ * The replacement, on the routes a driver actually walks.
+ *
+ * ─────────────────────────────────────────────────────────────────────────
+ * WHY THIS BLOCK EXISTS SEPARATELY FROM THE ONE ABOVE.
+ *
+ * The rule -- one delivery, one photograph of each group, the last one
+ * taken -- was first written onto /evidence, and the block above proves it
+ * there. /evidence is the route for adding a photograph to a stop that is
+ * already finished, reached from an amendment form behind a button.
+ *
+ * A driver who has just photographed the wrong sheet does not go there.
+ * They finish the stop again: they attempt, or they deliver. Those routes
+ * bound the new photograph and collapsed nothing, so the delivery held both
+ * -- which is the defect that was reported, still present after the fix
+ * that was supposed to end it, on the only path anybody uses.
+ *
+ * So these assert the rule from the routes, not from the function. A test
+ * that called collapseAfterBind directly would have passed on the day the
+ * bug was live.
+ */
+describe('replacing the photograph by finishing the stop again', () => {
+    it('collapses the attempt sheet into the signed form on a handover', async () => {
+        const order = await carried();
+        const sheet = await storedFile({ kind: 'exception' });
+        await courier.post(`${ORDERS}/${order.id}/attempt`)
+            .send(bodyFor(order, { exceptionFileId: sheet }));
+
+        /* THE 10 DECEMBER SHAPE. A stop written off at the door, then
+           handed over on the way back a couple of hours later: the
+           exception sheet and the signed form are the same piece of paper
+           photographed twice, which is why DOOR_PAPERWORK groups them. */
+        const form = await storedFile({ kind: 'courier_form' });
+        const res = await courier.post(`${ORDERS}/${order.id}/deliver`)
+            .send({ signedName: 'Wendell Marbury', courierFormFileId: form });
+        expect(res.status, JSON.stringify(res.body)).toBe(201);
+        expect(res.body.status).toBe('delivered');
+
+        /* ONE PHOTOGRAPH, AND IT IS THE SIGNED FORM. Asserted as the whole
+           list rather than as a count: a count of one passes just as
+           happily when the wrong one survived.
+
+           ASSERTED BEFORE `replaced`, deliberately. Both lines fail against
+           the broken route, but `replaced` fails because the field is
+           missing, which a route could satisfy by reporting a number it did
+           not act on. This one fails with [sheet, form] -- the two
+           photographs on one delivery that were reported from production,
+           named in the failure message. */
+        const left = (await sql(
+            "SELECT id FROM files WHERE project_id = ? AND order_id = ? AND status = 'stored' ORDER BY id",
+            [projectId, order.id],
+        )).rows.map((r) => Number(r.id));
+        expect(left).toEqual([form]);
+        expect(res.body.replaced).toBe(1);
+    });
+
+    it('leaves the ID photograph alone, because it is not the same piece of paper', async () => {
+        const order = await carried();
+        const sheet = await storedFile({ kind: 'exception' });
+        await courier.post(`${ORDERS}/${order.id}/attempt`)
+            .send(bodyFor(order, { exceptionFileId: sheet }));
+
+        /* A patient's ID is its own group. The collapse is per group, and
+           a replacement that took the ID photograph with the sheet would
+           destroy the one piece of evidence Scope 1.2.8 asks for on a
+           controlled medication -- silently, on an ordinary delivery. */
+        const form = await storedFile({ kind: 'courier_form' });
+        const id = await storedFile({ kind: 'patient_id' });
+        const res = await courier.post(`${ORDERS}/${order.id}/deliver`).send({
+            signedName: 'Wendell Marbury', courierFormFileId: form, patientIdFileId: id,
+        });
+        expect(res.status, JSON.stringify(res.body)).toBe(201);
+        expect(res.body.replaced).toBe(1);
+
+        const left = (await sql(
+            "SELECT id FROM files WHERE project_id = ? AND order_id = ? AND status = 'stored' ORDER BY id",
+            [projectId, order.id],
+        )).rows.map((r) => Number(r.id));
+        expect(left).toEqual([form, id].sort((a, b) => a - b));
+    });
+
+    it('keeps the only sheet there is, when the attempt is the first photograph', async () => {
+        const order = await carried();
+        const sheet = await storedFile({ kind: 'exception' });
+
+        /* THE LINE THAT HAS TO HOLD FOR THE BILLING TO SURVIVE. Addendum
+           No. 1 charges for an attempted delivery and the sheet is what
+           defends the line. Nothing newer exists in its group, so there is
+           nothing for it to be replaced BY -- and a collapse that reached
+           for "the previous one" rather than "everything but the newest"
+           would take it. */
+        const res = await courier.post(`${ORDERS}/${order.id}/attempt`)
+            .send(bodyFor(order, { exceptionFileId: sheet }));
+        expect(res.status, JSON.stringify(res.body)).toBe(201);
+        expect(res.body.replaced).toBe(0);
+
+        const left = (await sql(
+            "SELECT id FROM files WHERE project_id = ? AND order_id = ? AND status = 'stored'",
+            [projectId, order.id],
+        )).rows.map((r) => Number(r.id));
+        expect(left).toEqual([sheet]);
+    });
+
+    it('does not reach into another delivery, or into the trolley sheet', async () => {
+        const mine = await carried();
+        const theirs = await carried();
+
+        /* Two deliveries in one van and one collection sheet covering the
+           lot (order_id NULL). Replacing a form on one stop touching
+           either of the others is the failure that would be found weeks
+           later, by somebody missing a photograph they never watched. */
+        const otherForm = await storedFile({ kind: 'courier_form', orderId: theirs.id });
+        const batch = await storedFile({ kind: 'courier_form', orderId: null });
+
+        const old = await storedFile({ kind: 'exception' });
+        await courier.post(`${ORDERS}/${mine.id}/attempt`)
+            .send(bodyFor(mine, { exceptionFileId: old }));
+        const form = await storedFile({ kind: 'courier_form' });
+        await courier.post(`${ORDERS}/${mine.id}/deliver`)
+            .send({ signedName: 'Wendell Marbury', courierFormFileId: form });
+
+        const survivors = (await sql(
+            "SELECT id FROM files WHERE id IN (?, ?) AND status = 'stored'",
+            [otherForm, batch],
+        )).rows.map((r) => Number(r.id));
+        expect(survivors.sort((a, b) => a - b)).toEqual([otherForm, batch].sort((a, b) => a - b));
+    });
+});

@@ -44,6 +44,15 @@
  * `operate` below is all three -- so this is one rule rather than a driver
  * rule with an administrator's exception beside it.
  *
+ * AND ON EVERY ROUTE THAT BINDS ONE, from 11 December 2026. The rule above
+ * was first written onto /evidence alone, which is the route for adding a
+ * photograph to a stop that is already finished. Drivers do not use it to
+ * fix a mistake: they finish the stop again. /deliver, /doorstep and
+ * /attempt each bound a photograph and collapsed nothing, so a stop that
+ * failed with an exception sheet and was handed over with a signed form
+ * still held both -- the defect, unchanged, on the path everybody walks.
+ * All four routes now call collapseAfterBind.
+ *
  * AND FOR EVERY KIND IT ACCEPTS. The screen says "Replace the signed form",
  * "Replace the ID photo", "Add or replace the stamped receipt", "Add or
  * replace the photo", and all four now mean it: where there is nothing, a
@@ -479,6 +488,72 @@ export function createStopRouter({ client, storage }: { client: Client; storage:
         return { removed, leftInBucket };
     }
 
+    /**
+     * Collapse the duplicates left by whatever was just bound, whichever
+     * route did the binding.
+     *
+     * ─────────────────────────────────────────────────────────────────────
+     * WHY THIS EXISTS RATHER THAN A SECOND CALL TO removeReplaced.
+     *
+     * Four routes on this file bind a photograph to an order -- /deliver,
+     * /doorstep, /attempt and /evidence -- and when the replacement was
+     * first written only /evidence called removeReplaced. That is the
+     * "add another photograph afterwards" path, and it is the one path a
+     * driver correcting a mistake does NOT usually take.
+     *
+     * What they actually do is finish the stop again. A delivery that
+     * failed at 21:45 with an exception sheet and was handed over at 23:31
+     * with a signed form ends up holding both, because /deliver bound the
+     * form and nothing collapsed the sheet. That is the two-photograph
+     * delivery that was reported from production, and it survived the first
+     * fix untouched: the feature was real, the route it was on was not the
+     * one being used. Third time this codebase has shipped a capability
+     * onto a path nobody walks, so the collapse now lives where any route
+     * can reach it and every route that binds calls it.
+     *
+     * ─────────────────────────────────────────────────────────────────────
+     * THE KIND IS READ BACK, NEVER ASSUMED FROM THE FIELD NAME.
+     *
+     * /deliver takes courierFormFileId, patientIdFileId and
+     * stampedReceiptFileId, and it would be one line shorter to pass the
+     * matching kind beside each. But the kind is chosen by the handset when
+     * the upload is presigned, and the field it is then sent back in is a
+     * separate decision made by a separate screen. Guessing wrong here does
+     * not fail loudly -- it collapses the wrong GROUP, and the photograph
+     * it destroys is somebody's delivery. So the files table is asked what
+     * these rows actually are.
+     *
+     * One call per distinct group, because removeReplaced already works on
+     * the group: asking it for 'exception' and then 'courier_form' in the
+     * same request would be the same query twice, the second one finding
+     * the work already done.
+     */
+    async function collapseAfterBind(
+        projectId: number, orderId: number, fileIds: readonly number[],
+    ): Promise<{ removed: number; leftInBucket: number }> {
+        const ids = [...new Set(fileIds)];
+        if (ids.length === 0) return { removed: 0, leftInBucket: 0 };
+
+        const rs = await client.execute({
+            sql: `SELECT DISTINCT kind FROM files
+                   WHERE project_id = ? AND id IN (${ids.map(() => '?').join(',')})`,
+            args: [projectId, ...ids],
+        });
+
+        /* The group is named by its first member, so the three door kinds
+           all answer 'courier_form' and are asked for once. */
+        const groups = new Set(rs.rows.map((r) => replacementGroup(String(r['kind']))[0]!));
+
+        let removed = 0;
+        let leftInBucket = 0;
+        for (const kind of groups) {
+            const one = await removeReplaced(projectId, orderId, kind);
+            removed += one.removed;
+            leftInBucket += one.leftInBucket;
+        }
+        return { removed, leftInBucket };
+    }
+
     async function orderOr404(req: Request, res: Response): Promise<OrderRow | null> {
         const id = Number(req.params['id']);
         if (!Number.isInteger(id) || id <= 0) { res.status(404).json({ error: 'Order not found' }); return null; }
@@ -897,13 +972,29 @@ export function createStopRouter({ client, storage }: { client: Client; storage:
            sweep can find them. Done after the custody event, never before: a
            file pointing at a delivery that was then refused is a file nobody
            can explain. */
+        const bound: number[] = [];
         for (const fileId of [body.courierFormFileId, body.patientIdFileId, body.stampedReceiptFileId]) {
             if (fileId === undefined) continue;
             await client.execute({
                 sql: 'UPDATE files SET order_id = ? WHERE project_id = ? AND id = ?',
                 args: [Number(order.id), projectId, fileId],
             });
+            bound.push(fileId);
         }
+
+        /* AND THE ONES THEY REPLACE ARE GONE.
+         *
+         * After the bind, so the arriving photographs are in the table when
+         * the newest of each group is worked out -- before it, the newest is
+         * the picture being replaced and the delete takes the only one the
+         * delivery has. Same ordering as /evidence, for the same reason.
+         *
+         * On a stop that failed and was then handed over, this is what
+         * collapses the attempt's sheet into the signed form. The order is
+         * no longer an attempted delivery once it reaches here, so the sheet
+         * is not the proof of anything Addendum No. 1 bills for; it is the
+         * same piece of paper, photographed on the way back. */
+        const replaced = await collapseAfterBind(projectId, Number(order.id), bound);
 
         /* What the courier confirmed at the door, and when.
          *
@@ -939,12 +1030,18 @@ export function createStopRouter({ client, storage }: { client: Client; storage:
             refrigerated: handling.refrigerated,
             controlled: handling.controlled,
             signerNotPatient: body.signerNotPatientReason !== '',
+            /* Counts, never keys. Usually 0; non-zero on a stop that failed
+               earlier and was handed over on the way back. */
+            replaced: replaced.removed,
+            leftInBucket: replaced.leftInBucket,
         });
         res.status(201).json({
             ...(await reload(projectId, Number(order.id))),
             inferredArrival,
             notes: inferredArrival ? ['No arrival was recorded separately, so it was taken as the delivery time.'] : [],
             packages: await packagesOf(projectId, Number(order.id)),
+            replaced: replaced.removed,
+            ...(replaced.leftInBucket > 0 ? { leftInBucket: replaced.leftInBucket } : {}),
         });
     }));
 
@@ -1064,13 +1161,20 @@ export function createStopRouter({ client, storage }: { client: Client; storage:
             sql: 'UPDATE files SET order_id = ? WHERE project_id = ? AND id = ?',
             args: [Number(order.id), projectId, body.fileId],
         });
+        /* After the bind, as everywhere else. See collapseAfterBind. */
+        const replaced = await collapseAfterBind(projectId, Number(order.id), [body.fileId]);
 
-        await req.audit('stop.doorstep', 'order', String(order.id), { fileId: body.fileId, inferredArrival, hasGps: body.lat !== undefined });
+        await req.audit('stop.doorstep', 'order', String(order.id), {
+            fileId: body.fileId, inferredArrival, hasGps: body.lat !== undefined,
+            replaced: replaced.removed, leftInBucket: replaced.leftInBucket,
+        });
         res.status(201).json({
             ...(await reload(projectId, Number(order.id))),
             inferredArrival,
             photoFileId: body.fileId,
             packages: await packagesOf(projectId, Number(order.id)),
+            replaced: replaced.removed,
+            ...(replaced.leftInBucket > 0 ? { leftInBucket: replaced.leftInBucket } : {}),
         });
     }));
 
@@ -1445,11 +1549,18 @@ export function createStopRouter({ client, storage }: { client: Client; storage:
            also what makes it findable -- attemptPhoto looks photographs up
            by order id, and an unbound row would be stored, paid for and
            invisible. */
+        let replaced = { removed: 0, leftInBucket: 0 };
         if (body.exceptionFileId !== undefined) {
             await client.execute({
                 sql: 'UPDATE files SET order_id = ? WHERE project_id = ? AND id = ?',
                 args: [Number(order.id), projectId, body.exceptionFileId],
             });
+            /* After the bind, as everywhere else. See collapseAfterBind.
+               A stop reaches 'failed' only from 'picked_up' (lifecycle.ts),
+               so there is no second attempt on one order for this to eat:
+               what it collapses here is a door photograph taken before the
+               attempt was written off. */
+            replaced = await collapseAfterBind(projectId, Number(order.id), [body.exceptionFileId]);
         }
 
         for (const p of body.packages) {
@@ -1469,6 +1580,8 @@ export function createStopRouter({ client, storage }: { client: Client; storage:
                the id: the audit trail says a photograph was taken, and the
                custody event says which one. */
             exceptionPhoto: body.exceptionFileId !== undefined,
+            replaced: replaced.removed,
+            leftInBucket: replaced.leftInBucket,
         });
 
         res.status(201).json({
@@ -1476,6 +1589,8 @@ export function createStopRouter({ client, storage }: { client: Client; storage:
             inferredArrival,
             packages: after,
             ...(body.exceptionFileId !== undefined ? { photoFileId: body.exceptionFileId } : {}),
+            replaced: replaced.removed,
+            ...(replaced.leftInBucket > 0 ? { leftInBucket: replaced.leftInBucket } : {}),
             /* The billing consequence, said plainly: Addendum 1 charges the
                flat fee for each item, so this is what the stop costs. */
             dryRunItems: failed.reduce((n, p) => n + p.quantity, 0),
