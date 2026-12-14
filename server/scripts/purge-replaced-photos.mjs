@@ -94,6 +94,30 @@ async function call(path, method = 'GET', body = null) {
     return { status: res.status, body: parsed };
 }
 
+/**
+ * What a 404 from this script almost always means.
+ *
+ * ─────────────────────────────────────────────────────────────────────────
+ * NOT "the purge does not exist", which is how it was read on 7 December,
+ * for an afternoon, before anybody asked what was actually answering.
+ *
+ * Port 3000 is a default half the web shares. A Next.js or Vite dev server
+ * holding it replies to an unknown path with its own 404, and that is
+ * indistinguishable from ours unless something says so at the moment it
+ * happens. So this says it.
+ */
+function notThisApplication() {
+    return [
+        '',
+        `  A 404 almost always means ${base} is not this application.`,
+        '  Another dev server on that port answers an unknown path the same',
+        '  way. Check what is actually there before concluding the purge is',
+        '  missing:',
+        `      curl ${base}/health`,
+        '  Ours answers with JSON naming the commit. Anything else is not ours.',
+    ].join('\n');
+}
+
 async function main() {
     if (process.exitCode) return;
 
@@ -114,7 +138,15 @@ async function main() {
         body: JSON.stringify({ username: user, password: pass }),
         redirect: 'manual',
     });
-    if (!login.ok) { say(`  Could not sign in as ${user}: HTTP ${login.status}.`); return finish(1); }
+    if (!login.ok) {
+        say(`  Could not sign in as ${user}: HTTP ${login.status}.`);
+        /* 404 ON THE LOGIN IS THE ONE THAT MISLEADS, and it is the first
+           request, so it is the only message anybody sees. /api/login
+           exists on every build this script has ever talked to -- if it is
+           missing, the thing at that address is not this application. */
+        if (login.status === 404) say(notThisApplication());
+        return finish(1);
+    }
     const set = login.headers.getSetCookie?.() ?? [];
     cookie = set.length > 0
         ? set.map((c) => c.split(';')[0]).join('; ')
@@ -130,6 +162,20 @@ async function main() {
     const dry = await call(route, 'POST', { apply: false });
     if (dry.status !== 200) {
         say(`  Refused (HTTP ${dry.status}). ${dry.body?.error ?? ''}`);
+        /* ── A 404 HERE IS ALMOST NEVER A MISSING ROUTE ───────────────────
+         *
+         * It is the commonest way to run this and get nothing, and the bare
+         * status is useless: "Refused (HTTP 404)" reads as "the purge does
+         * not exist", which is what it was taken to mean on 7 December. It
+         * had cost an afternoon before anyone checked what was actually
+         * answering.
+         *
+         * What it usually means is that something else is listening on
+         * that address. Port 3000 is a default half the web shares, and a
+         * Next.js or Vite dev server holding it answers an unknown path
+         * with its own 404 -- indistinguishable from ours unless somebody
+         * says this out loud, here, at the moment it happens. */
+        if (dry.status === 404) say(notThisApplication());
         return finish(1);
     }
 
