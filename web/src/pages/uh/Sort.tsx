@@ -251,6 +251,9 @@ export function Sort({ projectCode }: { projectCode: string }) {
     const [aside, setAside] = useState<Match[]>([]);
     /** Today's answer only. The number's older deliveries wait here. */
     const [older, setOlder] = useState<Match[]>([]);
+    /** And the same for the ones on somebody else's round, which are a
+     *  different shape and were missed entirely the first time. */
+    const [olderOthers, setOlderOthers] = useState<OtherRound[]>([]);
     const [matches, setMatches] = useState<Match[] | null>(null);
     /** Held, but on somebody else's round. Driver only -- no patient. */
     const [otherRounds, setOtherRounds] = useState<OtherRound[]>([]);
@@ -384,6 +387,7 @@ export function Sort({ projectCode }: { projectCode: string }) {
         setAskedDoor(wanted.some((k) => !isPhone(k)));
         setAside([]);
         setOlder([]);
+        setOlderOthers([]);
         try {
             /* A POST, and the number is in the BODY. A telephone number
                identifies a patient, and a patient's identifier in a URL
@@ -446,6 +450,15 @@ export function Sort({ projectCode }: { projectCode: string }) {
 
             const byOrder = new Map<number, Match>();
             for (const one of rounds) for (const m of one.matches) byOrder.set(m.orderId, m);
+            /* ── AND THE ONES THAT ARE NOT THIS DRIVER'S, deduped the
+               same way and for the same reason: a mobile and a landline
+               are two lookups and usually one patient, so the same
+               package comes back on both. Built here rather than after
+               the narrowing because the narrowing needs it: see below. */
+            const byOther = new Map<number, OtherRound>();
+            for (const one of rounds) {
+                for (const m of one.otherRounds ?? []) byOther.set(m.orderId, m);
+            }
             /* NEWEST FIRST ACROSS BOTH NUMBERS. Each lookup comes back in
                date order, but a mobile and a landline are two lookups and
                merging them by order id would interleave the dates. The
@@ -507,24 +520,37 @@ export function Sort({ projectCode }: { projectCode: string }) {
              * !== ''` is true of every card, which on the first attempt
              * put the whole answer in `older` and grew a button on a page
              * whose contract is that it has none. */
-            const todays = dated === '' ? [] : all.filter((m) => m.serviceDate === dated);
-            const day = todays.length > 0 ? dated : (all[0]?.serviceDate ?? '');
-            const shown = todays.length > 0 ? todays : all.filter((m) => m.serviceDate === day);
-            setMatches(shown);
+            /* ── AND THE OTHER LIST, WHICH IS THE ONE THE BENCH SAW ────
+             *
+             * This narrowed `matches` alone twice, and both times the
+             * screen reported from the bench was unchanged -- because
+             * every card on it said "not your round". A courier scanning
+             * the heap is scoped to their own work, so a package held for
+             * one of the other thirty-four drivers comes back on the thin
+             * list instead, and the thin list draws when `matches` is
+             * empty. Which, for that scan, it was. The narrowing was real
+             * and was being applied to nothing.
+             *
+             * So the day is chosen across BOTH lists and both are cut to
+             * it. The two render exclusively, but only one of them has to
+             * be non-empty for a date to exist, and picking the day from
+             * `matches` alone would leave the thin list unnarrowed in
+             * exactly the case where it is the only thing on screen. */
+            const others = [...byOther.values()]
+                .sort((a, b) => b.serviceDate.localeCompare(a.serviceDate));
+            const everyDate = [...all, ...others].map((m) => m.serviceDate);
+            const hasToday = dated !== '' && everyDate.includes(dated);
+            /* Newest across both, and still a date that arrived in a card:
+               the guard that a non-empty answer cannot narrow to an empty
+               one holds over the pair exactly as it did over the one. */
+            const day = hasToday
+                ? dated
+                : everyDate.reduce((a, b) => (b > a ? b : a), '');
+
+            setMatches(all.filter((m) => m.serviceDate === day));
             setOlder(all.filter((m) => m.serviceDate !== day));
-            /* ── AND THE ONES THAT ARE NOT THIS DRIVER'S, deduped the
-               same way and for the same reason: a mobile and a landline
-               are two lookups and usually one patient, so the same
-               package comes back on both. Nothing is filtered against
-               `byOrder` here -- these are only ever drawn when that one
-               is empty, which is the server's contract and is enforced
-               again at the render below. */
-            const byOther = new Map<number, OtherRound>();
-            for (const one of rounds) {
-                for (const m of one.otherRounds ?? []) byOther.set(m.orderId, m);
-            }
-            setOtherRounds([...byOther.values()]
-                .sort((a, b) => b.serviceDate.localeCompare(a.serviceDate)));
+            setOtherRounds(others.filter((m) => m.serviceDate === day));
+            setOlderOthers(others.filter((m) => m.serviceDate !== day));
             setToday(rounds.find((g) => typeof g.today === 'string')?.today ?? '');
         } catch (e) {
             setErr(why(e, 'That number could not be looked up.'));
@@ -781,12 +807,12 @@ export function Sort({ projectCode }: { projectCode: string }) {
                         A sorter who expected four cards and sees one is
                         entitled to know the other three still exist --
                         otherwise this reads as data that went missing. */}
-                    {older.length > 0 && (
+                    {older.length + olderOthers.length > 0 && (
                         <p className="izy-muted izy-small">
                             <span>
-                                {older.length === 1
+                                {older.length + olderOthers.length === 1
                                     ? 'This number has one older delivery. '
-                                    : `This number has ${older.length} older deliveries. `}
+                                    : `This number has ${older.length + olderOthers.length} older deliveries. `}
                                 {/* NOT ALWAYS "today's": when nothing on
                                     the number is dated today the newest
                                     date stands in, and saying "today's"
@@ -794,7 +820,7 @@ export function Sort({ projectCode }: { projectCode: string }) {
                                     sorter puts the wrong package in the
                                     pile. The card carries its own date
                                     and its own "not today" marker. */}
-                                {matches.some((m) => m.serviceDate === today)
+                                {[...matches, ...otherRounds].some((m) => m.serviceDate === today)
                                     ? 'Showing today\u2019s.'
                                     : 'Showing the most recent.'}
                             </span>
@@ -803,9 +829,17 @@ export function Sort({ projectCode }: { projectCode: string }) {
                                 type="button"
                                 className="izy-btn secondary small"
                                 onClick={() => {
+                                    /* Both lists, because the screen draws
+                                       whichever one is not empty and a
+                                       sorter pressing this means "show me
+                                       the rest", not "show me the rest of
+                                       one of them". */
                                     setMatches((was) => [...(was ?? []), ...older]
                                         .sort((a, b) => b.serviceDate.localeCompare(a.serviceDate)));
+                                    setOtherRounds((was) => [...was, ...olderOthers]
+                                        .sort((a, b) => b.serviceDate.localeCompare(a.serviceDate)));
                                     setOlder([]);
+                                    setOlderOthers([]);
                                 }}
                             >
                                 {/* NOT 'Show it too' and NOT 'Show all N':
@@ -813,9 +847,9 @@ export function Sort({ projectCode }: { projectCode: string }) {
                                       above, and two buttons reading the
                                       same thing is a sorter pressing the
                                       wrong one. */}
-                                {older.length === 1
+                                {older.length + olderOthers.length === 1
                                     ? 'Show the older one'
-                                    : `Show the ${older.length} older`}
+                                    : `Show the ${older.length + olderOthers.length} older`}
                             </button>
                         </p>
                     )}

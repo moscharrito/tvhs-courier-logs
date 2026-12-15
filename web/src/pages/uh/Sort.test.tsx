@@ -288,6 +288,83 @@ describe('looking a number up', () => {
         expect(screen.getAllByRole('article')).toHaveLength(2);
     });
 
+    /* ── THE SCREEN THE BENCH ACTUALLY HAD, AND THE ONE I KEPT MISSING.
+     *
+     * Reported twice, from a real scan, with three cards showing: one
+     * from 14 December and two from November. Both times this was
+     * narrowed and both times the bench saw no change, because every
+     * card on it read "not your round".
+     *
+     * A courier scanning the heap is scoped to their own work. A package
+     * held for one of the other thirty-four drivers does not come back
+     * on `matches` at all -- it comes back on the thin list, without a
+     * patient name, and that list draws precisely when `matches` is
+     * empty. Which it was. The narrowing was working perfectly on a list
+     * that had nothing in it.
+     *
+     * A new browser ruling out the cache is what finally made that the
+     * only remaining explanation. */
+    it('narrows the ones on somebody else\u2019s round too', async () => {
+        mockFetch({
+            [LOOKUP]: {
+                today: '2026-12-15',
+                matches: [],
+                otherRounds: [
+                    elsewhere({ orderId: 71, serviceDate: '2026-12-14' }),
+                    elsewhere({ orderId: 72, serviceDate: '2026-11-17' }),
+                    elsewhere({ orderId: 73, serviceDate: '2026-11-04' }),
+                ],
+            },
+        });
+        scanned('Mobile: 210-555-0147');
+
+        await screen.findByText(/2 older deliveries/);
+        expect(screen.getAllByRole('article')).toHaveLength(1);
+        expect(screen.queryByText('2026-11-17')).not.toBeInTheDocument();
+        expect(screen.queryByText('2026-11-04')).not.toBeInTheDocument();
+    });
+
+    it('puts those back on one press as well', async () => {
+        mockFetch({
+            [LOOKUP]: {
+                today: '2026-12-15',
+                matches: [],
+                otherRounds: [
+                    elsewhere({ orderId: 71, serviceDate: '2026-12-14' }),
+                    elsewhere({ orderId: 72, serviceDate: '2026-11-17' }),
+                    elsewhere({ orderId: 73, serviceDate: '2026-11-04' }),
+                ],
+            },
+        });
+        scanned('Mobile: 210-555-0147');
+
+        fireEvent.click(await screen.findByRole('button', { name: 'Show the 2 older' }));
+        expect(screen.getAllByRole('article')).toHaveLength(3);
+        expect(screen.queryByText(/older deliver/)).not.toBeInTheDocument();
+    });
+
+    it('counts a day across both lists before deciding there is no today', async () => {
+        /* The day is chosen over the pair. Picking it from `matches`
+           alone would leave the thin list uncut in the one case where it
+           is the only thing on screen -- which is the bug above. */
+        mockFetch({
+            [LOOKUP]: {
+                today: '2026-12-15',
+                matches: [],
+                otherRounds: [
+                    elsewhere({ orderId: 71, serviceDate: '2026-12-15' }),
+                    elsewhere({ orderId: 72, serviceDate: '2026-11-17' }),
+                ],
+            },
+        });
+        scanned('Mobile: 210-555-0147');
+
+        await screen.findByText(/one older delivery/);
+        expect(screen.getAllByRole('article')).toHaveLength(1);
+        /* Today exists on the thin list, so it is today's that shows. */
+        expect(screen.getByText(/Showing today/)).toBeInTheDocument();
+    });
+
     it('narrows on the newest date when the server did not say what today is', async () => {
         /* THE 25 NOVEMBER GUARD, as an invariant rather than a case. An
            older server, or a project without a timezone, sends no
