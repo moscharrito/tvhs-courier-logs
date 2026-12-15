@@ -807,50 +807,37 @@ export function Sort({ projectCode }: { projectCode: string }) {
                         A sorter who expected four cards and sees one is
                         entitled to know the other three still exist --
                         otherwise this reads as data that went missing. */}
+                    {/* ── THE COUNT, AND NO WAY TO OPEN IT ──────────────
+                        Asked for on 15 December 2026, once the narrowing
+                        was working: the button went. A bench wants the
+                        package in their hand, and a control that puts
+                        November back on the screen is a control that
+                        gets pressed by accident.
+
+                        THE SENTENCE STAYS, and it is not decoration. A
+                        sorter who expected four cards and sees one has
+                        to be able to tell "narrowed" from "lost", and
+                        this is the only thing on the screen that says
+                        which. Saying how many exist costs a line and
+                        answers the question before it is asked.
+
+                        They are still reachable -- by date on History,
+                        or by looking the delivery up -- just not from
+                        here, where the only question is which package
+                        is being held right now. */}
                     {older.length + olderOthers.length > 0 && (
                         <p className="izy-muted izy-small">
-                            <span>
-                                {older.length + olderOthers.length === 1
-                                    ? 'This number has one older delivery. '
-                                    : `This number has ${older.length + olderOthers.length} older deliveries. `}
-                                {/* NOT ALWAYS "today's": when nothing on
-                                    the number is dated today the newest
-                                    date stands in, and saying "today's"
-                                    over a card dated November is how a
-                                    sorter puts the wrong package in the
-                                    pile. The card carries its own date
-                                    and its own "not today" marker. */}
-                                {[...matches, ...otherRounds].some((m) => m.serviceDate === today)
-                                    ? 'Showing today\u2019s.'
-                                    : 'Showing the most recent.'}
-                            </span>
-                            {' '}
-                            <button
-                                type="button"
-                                className="izy-btn secondary small"
-                                onClick={() => {
-                                    /* Both lists, because the screen draws
-                                       whichever one is not empty and a
-                                       sorter pressing this means "show me
-                                       the rest", not "show me the rest of
-                                       one of them". */
-                                    setMatches((was) => [...(was ?? []), ...older]
-                                        .sort((a, b) => b.serviceDate.localeCompare(a.serviceDate)));
-                                    setOtherRounds((was) => [...was, ...olderOthers]
-                                        .sort((a, b) => b.serviceDate.localeCompare(a.serviceDate)));
-                                    setOlder([]);
-                                    setOlderOthers([]);
-                                }}
-                            >
-                                {/* NOT 'Show it too' and NOT 'Show all N':
-                                      both are the tie-breaker's, directly
-                                      above, and two buttons reading the
-                                      same thing is a sorter pressing the
-                                      wrong one. */}
-                                {older.length + olderOthers.length === 1
-                                    ? 'Show the older one'
-                                    : `Show the ${older.length + olderOthers.length} older`}
-                            </button>
+                            {older.length + olderOthers.length === 1
+                                ? 'This number has one older delivery. '
+                                : `This number has ${older.length + olderOthers.length} older deliveries. `}
+                            {/* NOT ALWAYS "today's": when nothing on the
+                                number is dated today the newest date
+                                stands in, and saying "today's" over a
+                                card dated November is how a sorter puts
+                                the wrong package in the pile. */}
+                            {[...matches, ...otherRounds].some((m) => m.serviceDate === today)
+                                ? 'Showing today\u2019s.'
+                                : 'Showing the most recent.'}
                         </p>
                     )}
 

@@ -223,24 +223,9 @@ describe('looking a number up', () => {
         expect(cards[0]).toHaveTextContent('2026-11-25');
         expect(screen.queryByText('2026-11-17')).not.toBeInTheDocument();
         expect(screen.queryByText('2026-11-04')).not.toBeInTheDocument();
-        expect(screen.getByRole('button', { name: 'Show the 2 older' })).toBeInTheDocument();
-    });
-
-    it('puts the older ones back on one press', async () => {
-        mockFetch({
-            [LOOKUP]: {
-                today: '2026-11-25',
-                matches: [
-                    match({ orderId: 51, serviceDate: '2026-11-25' }),
-                    match({ orderId: 52, serviceDate: '2026-11-17' }),
-                ],
-            },
-        });
-        scanned('Mobile: 210-555-0147');
-
-        fireEvent.click(await screen.findByRole('button', { name: 'Show the older one' }));
-        expect(screen.getAllByRole('article')).toHaveLength(2);
-        expect(screen.queryByText(/older deliver/)).not.toBeInTheDocument();
+        /* The count, not a control: the button this used to assert was
+           removed on 15 December. */
+        expect(screen.getByText(/2 older deliveries/)).toBeInTheDocument();
     });
 
     /* ── NOTHING DATED TODAY IS STILL ONE CARD, NOT ALL OF THEM.
@@ -267,6 +252,36 @@ describe('looking a number up', () => {
         expect(cards[0]).toHaveTextContent('2026-11-17');
         /* NOT "Showing today\u2019s" over a card dated November. */
         expect(screen.getByText(/Showing the most recent/)).toBeInTheDocument();
+    });
+
+    /* ── AND THERE IS NO WAY TO OPEN IT FROM HERE ─────────────────────
+     *
+     * There was a "Show the N older" button and it was removed on 15
+     * December, the day the narrowing finally worked: a bench wants the
+     * package in their hand, and a control that puts November back on
+     * the screen is a control that gets pressed by accident.
+     *
+     * The page's older contract -- that it has no buttons at all except
+     * the camera retry -- is tested elsewhere; this guards the specific
+     * one that existed for a few hours, so it does not come back on the
+     * strength of the sentence still being there. */
+    it('offers no way to put the older ones back', async () => {
+        mockFetch({
+            [LOOKUP]: {
+                today: '2026-11-25',
+                matches: [
+                    match({ orderId: 51, serviceDate: '2026-11-25' }),
+                    match({ orderId: 52, serviceDate: '2026-11-17' }),
+                ],
+            },
+        });
+        scanned('Mobile: 210-555-0147');
+
+        /* The count is still said: "narrowed" has to be tellable from
+           "lost", and this sentence is the only thing that says which. */
+        await screen.findByText(/one older delivery/);
+        expect(screen.getAllByRole('article')).toHaveLength(1);
+        expect(screen.queryByRole('button')).not.toBeInTheDocument();
     });
 
     it('keeps every card of the day it settles on', async () => {
@@ -322,25 +337,6 @@ describe('looking a number up', () => {
         expect(screen.getAllByRole('article')).toHaveLength(1);
         expect(screen.queryByText('2026-11-17')).not.toBeInTheDocument();
         expect(screen.queryByText('2026-11-04')).not.toBeInTheDocument();
-    });
-
-    it('puts those back on one press as well', async () => {
-        mockFetch({
-            [LOOKUP]: {
-                today: '2026-12-15',
-                matches: [],
-                otherRounds: [
-                    elsewhere({ orderId: 71, serviceDate: '2026-12-14' }),
-                    elsewhere({ orderId: 72, serviceDate: '2026-11-17' }),
-                    elsewhere({ orderId: 73, serviceDate: '2026-11-04' }),
-                ],
-            },
-        });
-        scanned('Mobile: 210-555-0147');
-
-        fireEvent.click(await screen.findByRole('button', { name: 'Show the 2 older' }));
-        expect(screen.getAllByRole('article')).toHaveLength(3);
-        expect(screen.queryByText(/older deliver/)).not.toBeInTheDocument();
     });
 
     it('counts a day across both lists before deciding there is no today', async () => {
