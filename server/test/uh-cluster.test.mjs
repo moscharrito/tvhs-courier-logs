@@ -420,3 +420,104 @@ describe('keeping a round inside one part of town', () => {
         expect(tight.driversNeeded).toBeGreaterThan(loose.driversNeeded);
     });
 });
+
+/* ═════════════════ THE DOORSTEP, WHERE AWS HAS FOUND IT ══════════════
+ *
+ * From 15 December 2026 the packing measures each delivery's own point
+ * rather than the centre of its ZIP. Same invented coordinates as above
+ * and for the same reason: what is under test is the rule, not a map.
+ * One degree of latitude is about 69 miles, so 0.1 is ~6.9.
+ *
+ * WHAT THIS DOES NOT DO, and the first draft of these tests got wrong:
+ * it does not break a ZIP up because the ZIP is wide. A (counter, ZIP)
+ * group is placed whole and the first one opens a run without a width
+ * check, which is deliberate -- same or similar postcodes belong with
+ * one driver, and a big ZIP is wide precisely because it is big.
+ *
+ * What the doorsteps buy is the NEIGHBOUR. A run already spanning ten
+ * miles of 78207 used to measure as a single point and would cheerfully
+ * take on another ZIP four miles from that point, which is how a round
+ * that looks tight on screen is not tight on the road.
+ */
+describe('packing by doorstep rather than by postcode', () => {
+    const at = (lat, lng) => ({ lat, lng });
+    const WIDE = '78207';
+    const NEIGHBOUR = '78201';
+    /* Centres. Four and a half miles apart -- comfortably inside the
+       ten-mile limit, which is the whole point of the pair below. */
+    const points = new Map([
+        [WIDE, at(29.40, -98.50)],
+        [NEIGHBOUR, at(29.335, -98.50)],
+    ]);
+    const settings = { ...DEFAULT_CLUSTER_SETTINGS, drivers: 10, maxStopsPerRun: 40, maxSpreadMiles: 10 };
+
+    /** A delivery in the wide ZIP, at a known door. */
+    const door = (id, lat) => order({ id, zip: WIDE, zone: 1, lat, lng: -98.50 });
+    /** The same delivery before AWS looked it up: no point, so the centre. */
+    const undoored = (id, zip) => order({ id, zip, zone: 1 });
+
+    it('keeps a wide ZIP whole and stops it taking on the neighbour', () => {
+        /* 78207's two doors are ten miles apart, so the far one is
+           fifteen from the neighbouring ZIP's centre. Over the limit,
+           refused, and the neighbour opens a round of its own -- while
+           78207 itself stays in one piece. */
+        const p = proposeRuns(
+            [door(1, 29.40), door(2, 29.55), undoored(3, NEIGHBOUR)],
+            settings,
+            points,
+        );
+        expect(placed(p)).toHaveLength(3);
+        expect(p.runs).toHaveLength(2);
+        const wide = p.runs.find((r) => r.orderIds.includes(1));
+        expect([...wide.orderIds].sort((a, b) => a - b)).toEqual([1, 2]);
+    });
+
+    it('took it on when every stop was its postcode centre, which is the bug', () => {
+        /* The identical three with no doors: 78207 collapses to one
+           point, the neighbour is four and a half miles from it, and all
+           three ride together. One run, a reported width of four and a
+           half, and a driver covering nearer twenty-five. */
+        const p = proposeRuns(
+            [undoored(1, WIDE), undoored(2, WIDE), undoored(3, NEIGHBOUR)],
+            settings,
+            points,
+        );
+        expect(p.runs).toHaveLength(1);
+        expect(placed(p)).toHaveLength(3);
+    });
+
+    it('keeps the neighbour when the doors really are close', () => {
+        /* The other half of the pair, so the test above is about distance
+           and not merely about refusing whatever it is handed. */
+        const p = proposeRuns(
+            [door(1, 29.40), door(2, 29.42), undoored(3, NEIGHBOUR)],
+            settings,
+            points,
+        );
+        expect(p.runs).toHaveLength(1);
+        expect(placed(p)).toHaveLength(3);
+    });
+
+    it('resolves each delivery on its own, not the list as a whole', () => {
+        /* A part-geocoded list is the normal state at the hour a
+           dispatcher presses the button. One door known and far out, one
+           not yet looked up: the first is measured from its door and the
+           second from the centre, and the neighbour is still refused. */
+        const p = proposeRuns(
+            [door(1, 29.55), undoored(2, WIDE), undoored(3, NEIGHBOUR)],
+            settings,
+            points,
+        );
+        expect(placed(p)).toHaveLength(3);
+        expect(p.runs).toHaveLength(2);
+    });
+
+    it('still routes a list with no points and no centres at all', () => {
+        /* Neither door nor centre: the zone band decides, exactly as it
+           did before any of this existed. A list that cannot be measured
+           still has to be carried today. */
+        const p = proposeRuns([...many(6, { zip: WIDE, zone: 2 })], settings);
+        expect(placed(p)).toHaveLength(6);
+        expect(p.runs).toHaveLength(1);
+    });
+});

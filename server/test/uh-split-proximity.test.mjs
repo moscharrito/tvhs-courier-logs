@@ -160,7 +160,17 @@ async function knot(centre, n) {
     return ids;
 }
 
-const split = (extra = '') => admin.get(
+/* ── ASKS FOR THE SOLVER BY NAME, FROM 15 DECEMBER 2026 ────────────────
+ *
+ * It did not have to before, because the road engine ran whenever Google
+ * was configured. It is opt-in now: the default splits on the AWS
+ * doorsteps we already hold, so a file about what the solver does has to
+ * say so on every request or it is quietly testing the other engine.
+ *
+ * The `&clustering=zip` calls further down are unchanged and still mean
+ * what they say -- they are the comparisons, and they now compare
+ * against an engine that can see doorsteps. */
+const split = (extra = '&clustering=road') => admin.get(
     `${UH}/runs/split?site=wheatley&serviceDate=${DAY}&couriers=prox.ana,prox.ben${extra}`,
 );
 
@@ -182,10 +192,17 @@ describe('does a driver actually get stops near each other', () => {
         }
         expect(road.body.rounds.flatMap((r) => r.orderIds).sort()).toEqual([...all].sort());
 
-        /* AND THE THING IT REPLACES CANNOT DO IT. Same stops, same
-           drivers, same day -- every stop is 78207, so to the ZIP engine
-           they are one pile at one point and the division between them is
-           whatever order they came out of the database in. */
+        /* AND THE OTHER ENGINE STILL CANNOT DO IT, for a reason that
+           survived the 15 December change. It measures real doorsteps
+           now, so it knows these ten are not one point -- but it GROUPS
+           by (counter, ZIP), and all ten are 78207. One group, cut into
+           slices to fit two drivers, and a slice is whatever order the
+           rows came out in.
+
+           That is the trade that was asked for in those words: same or
+           similar postcodes with one driver. Seeing inside a postcode is
+           what the solver is for, and it is why this path is still
+           here. */
         const zip = await split('&clustering=zip');
         expect(zip.status, zip.text).toBe(200);
         const straddles = zip.body.rounds.filter((r) => {
@@ -237,7 +254,7 @@ describe('who it is split between', () => {
     it('splits between one driver when only one is ticked', async () => {
         const ids = await knot(NORTH, 5);
         const res = await admin.get(
-            `${UH}/runs/split?site=wheatley&serviceDate=${DAY}&couriers=prox.ana`,
+            `${UH}/runs/split?site=wheatley&serviceDate=${DAY}&couriers=prox.ana&clustering=road`,
         );
         expect(res.status, res.text).toBe(200);
         expect(sent[0].model.vehicles).toHaveLength(1);

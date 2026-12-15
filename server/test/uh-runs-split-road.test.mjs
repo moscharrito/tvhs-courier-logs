@@ -138,7 +138,15 @@ async function orders(n, { withPoints = true } = {}) {
     return made;
 }
 
-const split = (extra = '') => admin.get(
+/* ── ASKS FOR THE SOLVER BY NAME, FROM 15 DECEMBER 2026 ────────────────
+ *
+ * It did not have to before: the road engine ran whenever Google was
+ * configured. It is opt-in now, because the default splits on the AWS
+ * doorsteps already on the rows, so a file about the solver has to say
+ * so on every request or it is quietly testing the other engine.
+ *
+ * `&clustering=zip` below replaces this and still means what it says. */
+const split = (extra = '&clustering=road') => admin.get(
     `${UH}/runs/split?site=discharge&serviceDate=${DAY}&couriers=road.ana,road.ben${extra}`,
 );
 
@@ -315,7 +323,12 @@ describe('saying which engine produced the split', () => {
             /* AND IT NAMES THE FIX. "Split by ZIP" is not actionable; "the
                pharmacy has no map point" is a minute's work for somebody. */
             const said = res.body.notes.join(' ');
-            expect(said).toMatch(/not by driving distance/);
+            /* The phrasing moved on 15 December, when asking for the
+               solver became something a dispatcher does deliberately
+               rather than the default: it now says the thing they asked
+               for could not run, rather than reporting which engine
+               happened to answer. What must not move is the rest. */
+            expect(said).toMatch(/could not run/);
             expect(said).toMatch(/no map point/);
             expect(said).toMatch(/Look the pharmacy up/);
             /* The rounds still arrive: this is a fallback, not a failure. */
@@ -332,8 +345,19 @@ describe('saying which engine produced the split', () => {
         const res = await split('&clustering=zip');
         expect(res.body.engine).toBe('zip');
         const said = res.body.notes.join(' ');
-        expect(said).toMatch(/turned off for this request/);
-        /* Not dressed up as a problem: somebody asked for this one. */
+        /* ── AND IT SAYS NOTHING ABOUT IT AT ALL NOW.
+         *
+         * This used to add "driving-distance clustering was turned off
+         * for this request", which was worth saying while the solver was
+         * the default and its absence was the surprise. Since 15 December
+         * the doorstep engine IS the default, and announcing it on every
+         * split would be a line explaining that nothing unusual has
+         * happened -- which is how a notes box stops being read.
+         *
+         * The engine field still says which one answered, for anything
+         * that needs to know. */
+        expect(said).not.toMatch(/turned off for this request/);
+        /* Still not dressed up as a problem: somebody asked for this. */
         expect(said).not.toMatch(/no map point|did not answer|not configured/);
     });
 

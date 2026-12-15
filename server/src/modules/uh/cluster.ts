@@ -89,11 +89,14 @@ export interface Clusterable {
     /** ISO, or null when no deadline has been stamped yet. */
     dueAt: string | null;
     serviceType: string;
-    /* THE DOORSTEP, WHEN IT IS KNOWN. Optional, and ignored entirely by
-       proposeRuns below, which groups by (pharmacy, ZIP) and measures from
-       ZIP centres. It is here for cluster-road.ts, which hands the real
-       points to a solver. Null until the address lookup has run, which is
-       the normal state for an order imported a minute ago. */
+    /* THE DOORSTEP, WHEN IT IS KNOWN -- and from 15 December 2026 this is
+       what both engines here measure from, not the centre of the ZIP.
+
+       AWS Location found it. Null until the address lookup has run, which
+       is the normal state for an order imported a minute ago, and that is
+       why every distance below falls back to the ZIP centre rather than
+       refusing: a list part-geocoded still has to be carried today. See
+       pointFor(). */
     lat?: number | null;
     lng?: number | null;
 }
@@ -186,6 +189,60 @@ function milesApart(a: ZipPoint, b: ZipPoint): number {
     const s = Math.sin(dLat / 2) ** 2
         + Math.cos(rad(a.lat)) * Math.cos(rad(b.lat)) * Math.sin(dLng / 2) ** 2;
     return 2 * R * Math.asin(Math.min(1, Math.sqrt(s)));
+}
+
+/**
+ * Where a delivery actually is.
+ *
+ * ── THE DOORSTEP FIRST, THE POSTCODE ONLY AS A FALLBACK ────────────────
+ *
+ * Asked for on 15 December 2026, and the reason is what a ZIP centre does
+ * to a big ZIP: every one of a day's 78207 deliveries is the same point,
+ * so a round holding fifty-five of them measures a width of zero and the
+ * planner believes it. The doorsteps are several miles apart and the
+ * driver finds that out.
+ *
+ * AWS Location geocoded these -- the BAA that permits it was confirmed on
+ * 20 November -- so the real point is already on the row. It was sitting
+ * unused because both engines here predate it.
+ *
+ * THE FALLBACK IS NOT OPTIONAL. An order imported a minute ago has no
+ * point yet, and a list is routinely part-geocoded at the hour a
+ * dispatcher presses the button. Refusing to measure would turn a normal
+ * morning into an outage, so an address with no point is measured from
+ * the centre of its ZIP -- exactly as every order was before this -- and
+ * the answer is a little coarser for that one stop rather than absent for
+ * the day.
+ *
+ * Returns undefined only when BOTH are missing, which is an unmapped ZIP
+ * on an ungeocoded address. Callers treat that as "cannot measure" and
+ * fall back to the zone band, which is what they did before.
+ */
+export function pointFor(
+    o: Clusterable,
+    points?: ReadonlyMap<string, ZipPoint>,
+): ZipPoint | undefined {
+    /* Number.isFinite, not a null check: a NaN that reached a row would
+       otherwise sail into milesApart and make every distance NaN, and
+       NaN > limit is false -- so a broken point would read as "near
+       enough to everything" and widen rounds silently. */
+    if (typeof o.lat === 'number' && typeof o.lng === 'number'
+        && Number.isFinite(o.lat) && Number.isFinite(o.lng)) {
+        return { lat: o.lat, lng: o.lng };
+    }
+    return points?.get(o.zip);
+}
+
+/** pointFor, read once per order. The packing loops ask for the same
+ *  point O(stops x stops) times and this is a map lookup either way, but
+ *  it keeps the fallback decision in one place per call. */
+function pointIndex(
+    orders: readonly Clusterable[],
+    points?: ReadonlyMap<string, ZipPoint>,
+): Map<number, ZipPoint | undefined> {
+    const m = new Map<number, ZipPoint | undefined>();
+    for (const o of orders) m.set(o.id, pointFor(o, points));
+    return m;
 }
 
 export const DEFAULT_CLUSTER_SETTINGS: ClusterSettings = {
@@ -361,13 +418,14 @@ export function proposeRuns(
     interface Open { orders: Clusterable[]; sites: Set<number>; zones: Set<number | null>; zips: Set<string> }
     const open: Open[] = [];
 
-    const pointOf = (zip: string): ZipPoint | undefined => points?.get(zip);
+    /* EVERY DELIVERY'S OWN POINT, not its postcode's. See pointFor. */
+    const where = pointIndex(rest, points);
+    const pointOf = (o: Clusterable): ZipPoint | undefined => where.get(o.id);
 
-    /** Every ZIP in both the run and the group has a known centre. */
+    /** Every delivery on both sides can be placed on the map. */
     const allPlaced = (run: Open, group: Clusterable[]): boolean => {
-        if (points === undefined) return false;
-        for (const zip of run.zips) if (pointOf(zip) === undefined) return false;
-        for (const o of group) if (pointOf(o.zip) === undefined) return false;
+        for (const o of run.orders) if (pointOf(o) === undefined) return false;
+        for (const o of group) if (pointOf(o) === undefined) return false;
         return true;
     };
 
@@ -377,7 +435,7 @@ export function proposeRuns(
         for (const o of group) sites.add(o.siteId);
         if (sites.size > settings.maxSitesPerRun) return false;
 
-        /* WHERE THE ZIPS ACTUALLY ARE, when we know.
+        /* WHERE THE DELIVERIES ACTUALLY ARE, when we know.
            The zone rule below is a proxy for this and a poor one: zone is a
            distance BAND from the pickup, so two ZIPs in zone 3 are both
            that far out and can be on opposite sides of the county. A run
@@ -385,25 +443,32 @@ export function proposeRuns(
            first week: drivers crossing San Antonio between consecutive
            stops on a round that the planner thought was tight.
 
-           With centres in hand the test is the real one, and it is a
-           DIAMETER: the new ZIP must be within maxSpreadMiles of every ZIP
-           already on the run, not of some drifting average. A centroid-and-
-           radius test lets a run grow a stop at a time across the city with
-           each addition looking reasonable; bounding every pair cannot. */
+           With points in hand the test is the real one, and it is a
+           DIAMETER: the new stop must be within maxSpreadMiles of every
+           stop already on the run, not of some drifting average. A
+           centroid-and-radius test lets a run grow a stop at a time across
+           the city with each addition looking reasonable; bounding every
+           pair cannot.
+
+           From 15 December the points are the doorsteps AWS found, not the
+           centres of their ZIPs, so this measures the width a driver
+           actually drives. */
         if (allPlaced(run, group)) {
             for (const o of group) {
-                const to = pointOf(o.zip)!;
-                for (const zip of run.zips) {
-                    if (zip === o.zip) continue;
-                    if (milesApart(pointOf(zip)!, to) > settings.maxSpreadMiles) return false;
+                const to = pointOf(o)!;
+                for (const other of run.orders) {
+                    if (milesApart(pointOf(other)!, to) > settings.maxSpreadMiles) return false;
                 }
-                /* And the group's own ZIPs against each other, for the day
-                   a group spans more than one -- it does not today, but the
-                   check costs nothing and the invariant should hold whoever
-                   changes the grouping above. */
+                /* AND THE GROUP AGAINST ITSELF, which used to be a
+                   formality and is not one any more. Measured from ZIP
+                   centres every delivery in a group sat on the same point
+                   and this loop could not fail; measured from doorsteps a
+                   single large ZIP has a real width, and a group wider
+                   than the limit on its own now says so instead of
+                   reporting a round of width zero. */
                 for (const other of group) {
-                    if (other.zip === o.zip) continue;
-                    if (milesApart(pointOf(other.zip)!, to) > settings.maxSpreadMiles) return false;
+                    if (other.id === o.id) continue;
+                    if (milesApart(pointOf(other)!, to) > settings.maxSpreadMiles) return false;
                 }
             }
             return true;
@@ -721,8 +786,9 @@ export interface BalanceSettings {
 
 export interface BalancedRound {
     run: ProposedRun;
-    /** Widest gap between two ZIPs on it, or null when any ZIP on the round
-     *  has no known centre -- a partial answer here reads as a real one. */
+    /** Widest gap between two DELIVERIES on it, or null when a stop can be
+     *  placed neither by doorstep nor by ZIP centre -- a partial answer
+     *  here reads as a real one. */
     spreadMiles: number | null;
     /** True when that width is over the limit, because carrying the list
      *  with this many drivers mattered more. Shown, never hidden. */
@@ -736,12 +802,17 @@ export interface Balance {
     notes: string[];
 }
 
-/** The widest gap between any two ZIPs on a run. */
-function spreadOf(zips: readonly string[], points?: ReadonlyMap<string, ZipPoint>): number | null {
-    if (points === undefined) return null;
+/** The widest gap between any two DELIVERIES on a run -- doorstep to
+ *  doorstep where AWS found them, ZIP centre where it has not yet.
+ *  Null when any stop can be placed neither way, because a width
+ *  measured over some of a round reads as the width of the round. */
+function spreadOf(
+    orders: readonly Clusterable[],
+    points?: ReadonlyMap<string, ZipPoint>,
+): number | null {
     const put: ZipPoint[] = [];
-    for (const z of zips) {
-        const p = points.get(z);
+    for (const o of orders) {
+        const p = pointFor(o, points);
         if (p === undefined) return null;
         put.push(p);
     }
@@ -799,6 +870,9 @@ export function balanceAcross(
     }
     groups.sort((a, b) => (b.length - a.length) || (a[0]!.id - b[0]!.id));
 
+    /* Every delivery's own point, doorstep first. See pointFor. */
+    const where = pointIndex(orders, points);
+
     interface Pile { orders: Clusterable[]; zips: Set<string>; sites: Set<number> }
     const piles: Pile[] = Array.from(
         { length: Math.min(seats, groups.length) },
@@ -808,13 +882,13 @@ export function balanceAcross(
     /** How far a group sits from a pile: the worst pair, which is the
      *  number the width limit is about. Infinity when it cannot be read. */
     const reach = (pile: Pile, group: Clusterable[]): number => {
-        if (points === undefined || pile.zips.size === 0) return 0;
+        if (pile.orders.length === 0) return 0;
         let worst = 0;
         for (const o of group) {
-            const to = points.get(o.zip);
+            const to = where.get(o.id);
             if (to === undefined) return Number.POSITIVE_INFINITY;
-            for (const z of pile.zips) {
-                const from = points.get(z);
+            for (const other of pile.orders) {
+                const from = where.get(other.id);
                 if (from === undefined) return Number.POSITIVE_INFINITY;
                 worst = Math.max(worst, milesApart(from, to));
             }
@@ -924,9 +998,18 @@ export function balanceAcross(
      */
     const roomFor = (pile: Pile, far: number): boolean => {
         if (far <= settings.maxSpreadMiles) return true;
-        const already = spreadOf([...pile.zips], points);
+        const already = spreadOf(pile.orders, points);
         return already !== null && far <= already;
     };
+
+    /* WHY THE COLUMN IS NOT LEVEL, when it is not. A dispatcher looking
+       at 14/7/7/7 is owed the actual reason, and the two are different
+       problems with different answers: a ZIP held whole is a choice this
+       code made and can be overridden by ticking a driver off, while a
+       round too far away is geography and cannot. The note blamed
+       distance for both until 15 December, which sent people looking for
+       a map problem that was not there. */
+    let heldWhole = false;
 
     for (let pass = 0; pass < 500; pass += 1) {
         const ranked = [...piles].sort((a, b) => b.orders.length - a.orders.length);
@@ -950,8 +1033,47 @@ export function balanceAcross(
                 .sort((a, b) => (a.p.orders.length - b.p.orders.length) || (a.far - b.far))[0]?.p;
             if (!to) continue;
 
-            const take = Math.min(group.length, Math.floor((heavy.orders.length - to.orders.length) / 2));
-            if (take < 1) continue;
+            /* ── A ZIP GOES WHOLE, OR IT DOES NOT GO ───────────────────
+             *
+             * Asked for on 15 December 2026, in those terms: same or
+             * similar ZIPs to one driver. The 12 December split done by
+             * hand is the shape wanted -- twenty-seven ZIPs across three
+             * drivers and exactly one of them shared.
+             *
+             * Until now this moved `floor(gap / 2)` deliveries out of a
+             * group regardless of the group's size, which levels the
+             * counts beautifully and hands two drivers the same street.
+             * Evenness is the tie-break here, not the objective.
+             *
+             * THE ONE EXCEPTION IS THE ONE THAT CANNOT BE HONOURED. A
+             * group bigger than a driver's whole fair share has to be
+             * cut, because no single driver can carry it and still leave
+             * the others work: 78207 at fifty-five a day is three rounds
+             * on its own. Those are already cut to `cap` before the piles
+             * are filled; this is the same rule applied again to whatever
+             * is still oversized once the first pass has run.
+             *
+             * A WHOLE GROUP MOVES ONLY IF IT HELPS. Shifting g from a
+             * pile that is `gap` heavier leaves |gap - 2g|, which is an
+             * improvement exactly when 0 < g < gap. Outside that range
+             * the move either does nothing or makes the receiver the new
+             * heavy pile, so it is refused and the next group is tried.
+             *
+             * It still cannot cycle: the sum of the squared pile sizes
+             * changes by 2g(g - gap), negative for every g in that range,
+             * so each accepted move strictly lowers a positive integer.
+             * The 500 above remains a tripwire, not the rule. */
+            const gap = heavy.orders.length - to.orders.length;
+            const take = group.length > share
+                ? Math.min(group.length, Math.floor(gap / 2))
+                : (group.length < gap ? group.length : 0);
+            if (take < 1) {
+                /* Near enough and light enough to take it -- `to` passed
+                   both those checks -- so the only thing stopping this
+                   move is that the group would have to be cut. */
+                if (group.length <= share) heldWhole = true;
+                continue;
+            }
             const slice = group.slice(0, take);
             const ids = new Set(slice.map((o) => o.id));
             heavy.orders = heavy.orders.filter((o) => !ids.has(o.id));
@@ -968,7 +1090,7 @@ export function balanceAcross(
         .filter((p) => p.orders.length > 0)
         .map((p) => {
             const run = runOf('standard', p.orders);
-            const spreadMiles = spreadOf(run.zips, points);
+            const spreadMiles = spreadOf(p.orders, points);
             return { run, spreadMiles, stretched: spreadMiles !== null && spreadMiles > settings.maxSpreadMiles };
         })
         /* Heaviest first: the round a dispatcher checks is the big one. */
@@ -987,10 +1109,12 @@ export function balanceAcross(
         );
     }
     if (high - low > 1) {
-        notes.push(
-            `Rounds run from ${low} to ${high} stops. They are not evened further because the work `
-            + 'left on the big ones is too far from the small ones to move without widening them.',
-        );
+        notes.push(heldWhole
+            ? `Rounds run from ${low} to ${high} stops. Levelling them further would put one ZIP `
+                + 'on two drivers, and keeping each postcode with a single driver was chosen over '
+                + 'a level column. Tick another driver if the big round is too long.'
+            : `Rounds run from ${low} to ${high} stops. They are not evened further because the work `
+                + 'left on the big ones is too far from the small ones to move without widening them.');
     }
     const stretched = rounds.filter((r) => r.stretched).length;
     if (stretched > 0) {

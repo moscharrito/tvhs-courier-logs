@@ -309,6 +309,164 @@ describe('evening out a split the cap would have left alone', () => {
         const out = balanceAcross(orders, { ...SETTINGS, drivers: 4 }, POINTS);
         const c = counts(out);
         expect(allIds(out)).toHaveLength(35);
-        expect(Math.max(...c) - Math.min(...c)).toBeLessThanOrEqual(1);
+
+        /* ── AND IT NO LONGER LEVELS THIS ONE, ON PURPOSE.
+         *
+         * Until 15 December this asserted a gap of one, which the pass
+         * reached by cutting a seven between two drivers. Five ZIPs over
+         * four drivers means one driver takes two of them whichever way
+         * it is done, and the question answered that morning was which
+         * cost to pay: 14/7/7/7 with every postcode whole, or 9/9/9/8
+         * with one postcode on two rounds. Whole won.
+         *
+         * The termination property this test exists for is unchanged and
+         * is what the length check above still proves -- a pass that
+         * wandered would not return at all. */
+        expect(c).toEqual([14, 7, 7, 7]);
+        expect(out.notes.join(' ')).toMatch(/one ZIP on two drivers/);
+    });
+});
+
+/* ═════════════════════ THE DOORSTEP, AND THE ZIP THAT STAYS WHOLE
+ *
+ * Asked for on 15 December 2026: cluster on the AWS geolocation we
+ * already hold rather than the Google Maps API, keep same or similar
+ * ZIPs with one driver, and spread the stops evenly.
+ *
+ * The 12 December split done by hand is the shape wanted -- twenty-seven
+ * ZIPs over three drivers with exactly one of them shared -- so ZIP
+ * integrity is the objective here and evenness is the tie-break, not the
+ * other way round.
+ */
+
+/** `n` deliveries to one ZIP, each with its own doorstep. */
+function lotAt(zip, pts, siteId = 1) {
+    return pts.map((p) => ({
+        id: next++, siteId, zip, zone: 1, dueAt: null,
+        serviceType: 'scheduled', lat: p.lat, lng: p.lng,
+    }));
+}
+
+const zipsOf = (b) => {
+    const owners = new Map();
+    b.rounds.forEach((r, i) => {
+        for (const o of r.run.orderIds) void o;
+        for (const z of r.run.zips) {
+            if (!owners.has(z)) owners.set(z, new Set());
+            owners.get(z).add(i);
+        }
+    });
+    return owners;
+};
+
+describe('a ZIP goes whole, or it does not go', () => {
+    /* THE MOVE THIS REFUSES. Four groups over three drivers lands 8/6/6,
+       a gap of two. The old pass took floor(gap / 2) = 1 delivery off the
+       heavy round to make it 7/7/6 -- a tidier column, and two drivers
+       sent to the same postcode for the sake of one stop.
+
+       78201's two are the smallest group on the heavy round, so they are
+       exactly what that pass reached for first. */
+    const SPLITTABLE = [
+        ...lot('78207', 6),
+        ...lot('78228', 6),
+        ...lot('78237', 6),
+        ...lot('78201', 2),
+    ];
+
+    it('leaves a ZIP under a driver\u2019s fair share with one driver', () => {
+        const b = balanceAcross(SPLITTABLE, { ...SETTINGS, drivers: 3 }, POINTS);
+        const owners = zipsOf(b);
+        for (const [zip, rounds] of owners) {
+            expect(rounds.size, `${zip} is on ${rounds.size} rounds`).toBe(1);
+        }
+        expect(owners.size).toBe(4);
+    });
+
+    it('accepts the uneven column that keeping them whole costs', () => {
+        /* 8/6/6, not 7/7/6. Stated out loud because it is the trade the
+           answer to the question made, and a reader finding this later
+           should see it was chosen rather than missed. */
+        const b = balanceAcross(SPLITTABLE, { ...SETTINGS, drivers: 3 }, POINTS);
+        expect(counts(b)).toEqual([8, 6, 6]);
+        expect(allIds(b)).toHaveLength(20);
+    });
+
+    it('still cuts the one group no driver could carry', () => {
+        /* THE EXCEPTION THAT CANNOT BE HONOURED. 78207 at thirty over
+           three drivers is bigger than any one of them, so it is cut --
+           the alternative is one driver with thirty stops and two with
+           three. A rule that cannot bend here is not a rule, it is a
+           refusal to split the list. */
+        const b = balanceAcross(
+            [...lot('78207', 30), ...lot('78228', 3), ...lot('78237', 3)],
+            { ...SETTINGS, drivers: 3 },
+            POINTS,
+        );
+        expect(zipsOf(b).get('78207').size).toBeGreaterThan(1);
+        expect(allIds(b)).toHaveLength(36);
+    });
+});
+
+describe('measured from the doorstep, not the middle of the postcode', () => {
+    /* WHAT A ZIP CENTRE DOES TO A BIG ZIP. Every delivery in it is the
+       same point, so a round holding fifty-five of them reports a width
+       of zero and the planner believes it. These two are both in 78207
+       and five miles apart. */
+    const FIVE_APART = lotAt('78207', [
+        { lat: 29.4241, lng: -98.5353 },
+        { lat: 29.4966, lng: -98.5353 },
+    ]);
+
+    it('reports the width between two doorsteps in one ZIP', () => {
+        const b = balanceAcross(FIVE_APART, { ...SETTINGS, drivers: 1 }, POINTS);
+        expect(b.rounds).toHaveLength(1);
+        expect(b.rounds[0].spreadMiles).toBeGreaterThan(4);
+        expect(b.rounds[0].spreadMiles).toBeLessThan(6);
+    });
+
+    it('reported zero for the same two before this, which was the bug', () => {
+        /* The same two deliveries with no point on them: the centre of
+           78207 twice, and a width of nothing. Kept as a test because it
+           is what every round measured until 15 December, and it is what
+           the fallback still measures for an address AWS has not looked
+           up yet -- correct for that case, and wrong as a general rule. */
+        const noPoint = FIVE_APART.map((o) => ({ ...o, lat: null, lng: null }));
+        const b = balanceAcross(noPoint, { ...SETTINGS, drivers: 1 }, POINTS);
+        expect(b.rounds[0].spreadMiles).toBe(0);
+    });
+
+    it('falls back per delivery, not per list', () => {
+        /* A part-geocoded list is the normal state at the hour a
+           dispatcher presses the button. The one with a point is measured
+           from it; the one without is measured from its ZIP centre; and
+           the round still gets a width rather than null. */
+        /* The geocoded one sits two miles north of 78207's centre; the
+           other has no point and is therefore measured AT that centre.
+           A width of about two proves each was placed by its own rule --
+           nulling the far one instead would have put both on the centre
+           and measured zero, which is how the first draft of this test
+           passed for the wrong reason. */
+        const mixed = [
+            { ...FIVE_APART[0], lat: 29.4531, lng: -98.5353 },
+            { ...FIVE_APART[1], lat: null, lng: null },
+        ];
+        const b = balanceAcross(mixed, { ...SETTINGS, drivers: 1 }, POINTS);
+        expect(b.rounds[0].spreadMiles).not.toBeNull();
+        expect(b.rounds[0].spreadMiles).toBeGreaterThan(1.5);
+        expect(b.rounds[0].spreadMiles).toBeLessThan(3);
+    });
+
+    it('gives up on a width only when a stop can be placed neither way', () => {
+        /* No point on the order and no centre for its ZIP. A width over
+           part of a round reads as the width of the round, so it is null
+           rather than a number computed from the stops that happened to
+           be placeable. */
+        const b = balanceAcross(
+            [...lot('78207', 2), ...lot('99999', 1)],
+            { ...SETTINGS, drivers: 1 },
+            POINTS,
+        );
+        expect(b.rounds[0].spreadMiles).toBeNull();
     });
 });

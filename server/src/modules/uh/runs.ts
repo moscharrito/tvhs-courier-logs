@@ -1596,56 +1596,90 @@ export function createRunsRouter(
         const points = await zipPointMap(client, project.id, serviceDate);
         let balance = balanceAcross(standard, settings, points);
         let engine: 'zip' | 'road' = 'zip';
-        /* ── THE SILENT SKIP, WHICH WAS THE WORST OF THE THREE.
+
+        /* ─── WHICH ENGINE DECIDES WHO CARRIES WHAT.
          *
-         * 29 November 2026. Routing was configured, a dispatcher pressed
-         * Cluster, and /health still read "nothing routed yet" -- because
-         * the condition below is an `if` with no `else`, so the two ways
-         * of not running it produced a ZIP split and no explanation
-         * anywhere. The catch arm has said why since it was written; the
-         * arms that never reach it had nothing.
+         * THE DOORSTEP ENGINE, FROM 15 DECEMBER 2026. Asked for in those
+         * words: use the AWS geolocation we already have and not the
+         * Google Maps API.
          *
-         * Both are ordinary states, not faults: a pharmacy whose address
-         * has not been looked up yet, and a server with no Google
-         * credentials. Neither is a reason to fail, and both are a reason
-         * to say so -- otherwise the button looks like it worked. */
-        if (q['clustering'] === 'zip') {
-            balance.notes.unshift(
-                'Split by ZIP because driving-distance clustering was turned off for this request.',
-            );
-        } else if (!optimizer.available) {
-            balance.notes.unshift(
-                `Split by ZIP, not by driving distance. ${optimizer.reason ?? 'Routing is not configured.'}`,
-            );
-        } else if (origin === null) {
-            balance.notes.unshift(
-                `Split by ZIP, not by driving distance: ${site.name} has no map point, and every `
-                + 'distance here is measured from the pharmacy the list was collected at. '
-                + 'Look the pharmacy up and the same list splits by road.',
-            );
-        }
-        if (q['clustering'] !== 'zip' && optimizer.available && origin !== null) {
-            try {
-                balance = await balanceByRoad(
-                    standard,
-                    {
-                        drivers: settings.drivers,
-                        maxSpreadMiles: settings.maxSpreadMiles,
-                        minStopsPerRun: settings.minStopsPerRun,
-                    },
-                    { optimizer, depot: origin },
+         * What changed is not which function runs -- it is still
+         * balanceAcross -- but what it measures. Until now it read ZIP
+         * centres, so a day's fifty-five deliveries to 78207 were one
+         * point and a round holding all of them measured a width of zero.
+         * It now measures the doorsteps AWS Location found, falling back
+         * to the ZIP centre only for an address not yet geocoded. That
+         * was the entire reason the road engine was reached for: a driver
+         * finishing stops near each other rather than stops that share a
+         * postcode. The ZIP engine can see that now.
+         *
+         * WHY THIS IS THE DEFAULT AND GOOGLE IS NOT ANY MORE. Google was
+         * preferred because it was the only thing that saw doorsteps.
+         * That is no longer true, and the remaining differences favour
+         * this one: it is free, it has no quota and no outage, it carries
+         * a stop whose address never resolved, and it keeps patient
+         * addresses inside an AWS account covered by the BAA confirmed on
+         * 20 November. In production routing has read "off -- not
+         * configured" throughout, so this is also what has actually been
+         * running.
+         *
+         * ?clustering=road still reaches the solver, for comparing the
+         * two on a real list without turning anything back on. Nothing
+         * calls it by default, and nothing here calls it at all unless a
+         * dispatcher asks by name. */
+        if (q['clustering'] === 'road') {
+            /* ── THE SILENT SKIP, WHICH WAS THE WORST OF THE THREE.
+             *
+             * 29 November 2026. Routing was configured, a dispatcher
+             * pressed Cluster, and /health still read "nothing routed
+             * yet" -- because the condition was an `if` with no `else`,
+             * so the two ways of not running it produced a ZIP split and
+             * no explanation anywhere. Asking for road and silently not
+             * getting it is still the worst outcome, so both arms speak. */
+            if (!optimizer.available) {
+                balance.notes.unshift(
+                    'Driving-distance clustering was asked for and is not available. '
+                    + `${optimizer.reason ?? 'Routing is not configured.'} `
+                    + 'Split by doorstep distance instead.',
                 );
-                engine = 'road';
-            } catch (err) {
-                if (err instanceof RoadClusterError) {
-                    balance.notes.unshift(`Split by ZIP instead of by driving distance. ${err.message}`);
-                } else {
-                    req.log?.warn('split by road failed, fell back to zip', {
-                        error: err instanceof Error ? err.message : String(err),
-                    });
-                    balance.notes.unshift(
-                        'Split by ZIP instead of by driving distance, because the routing service did not answer.',
+            } else if (origin === null) {
+                balance.notes.unshift(
+                    'Driving-distance clustering was asked for and could not run: '
+                    + `${site.name} has no map point, and every distance there is measured `
+                    + 'from the pharmacy the list was collected at. '
+                    /* AND IT NAMES THE FIX. "Split by ZIP" is not actionable;
+                       "look the pharmacy up" is a minute's work for somebody,
+                       and this sentence was dropped once already while the
+                       message was being reworded -- a test caught it. */
+                    + 'Look the pharmacy up and the same list splits by road. '
+                    + 'Split by doorstep distance instead.',
+                );
+            } else {
+                try {
+                    balance = await balanceByRoad(
+                        standard,
+                        {
+                            drivers: settings.drivers,
+                            maxSpreadMiles: settings.maxSpreadMiles,
+                            minStopsPerRun: settings.minStopsPerRun,
+                        },
+                        { optimizer, depot: origin },
                     );
+                    engine = 'road';
+                } catch (err) {
+                    if (err instanceof RoadClusterError) {
+                        balance.notes.unshift(
+                            `Split by doorstep distance instead of by driving distance. ${err.message}`,
+                        );
+                    } else {
+                        req.log?.warn('split by road failed, fell back to zip', {
+                            error: err instanceof Error ? err.message : String(err),
+                        });
+                        balance.notes.unshift(
+                            'Split by doorstep distance instead of by driving distance, '
+                            + 'because the routing service did not answer.',
+                        );
+                    }
                 }
             }
         }
