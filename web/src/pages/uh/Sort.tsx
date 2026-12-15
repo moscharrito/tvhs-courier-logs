@@ -249,6 +249,8 @@ export function Sort({ projectCode }: { projectCode: string }) {
      * one press away and already downloaded.
      */
     const [aside, setAside] = useState<Match[]>([]);
+    /** Today's answer only. The number's older deliveries wait here. */
+    const [older, setOlder] = useState<Match[]>([]);
     const [matches, setMatches] = useState<Match[] | null>(null);
     /** Held, but on somebody else's round. Driver only -- no patient. */
     const [otherRounds, setOtherRounds] = useState<OtherRound[]>([]);
@@ -381,6 +383,7 @@ export function Sort({ projectCode }: { projectCode: string }) {
         setAsked(wanted.map((k) => (isPhone(k) ? pretty(k.phone) : `no. ${k.house} · ${k.zip}`)));
         setAskedDoor(wanted.some((k) => !isPhone(k)));
         setAside([]);
+        setOlder([]);
         try {
             /* A POST, and the number is in the BODY. A telephone number
                identifies a patient, and a patient's identifier in a URL
@@ -448,7 +451,43 @@ export function Sort({ projectCode }: { projectCode: string }) {
                merging them by order id would interleave the dates. The
                package in somebody's hand is the most likely to be recent,
                so that one goes at the top. */
-            setMatches([...byOrder.values()].sort((a, b) => b.serviceDate.localeCompare(a.serviceDate)));
+            /* ──────────── TODAY'S, WHEN THERE IS A TODAY'S ────────────
+             *
+             * A number at the bench answers with every delivery that
+             * number has ever had. A patient on a monthly repeat gives
+             * back today's card and two from November, and the sorter
+             * reads three dates to find the package in their hand.
+             *
+             * So today's are shown and the rest wait in `older`, one
+             * press away, exactly as the street tie-breaker does.
+             *
+             * THIS IS NOT A DATE WINDOW, and it must not become one. The
+             * window the server used to apply was removed on 25 November
+             * because it answered "no such delivery" about deliveries we
+             * were holding, and two hours went on hunting a bug that was
+             * that rule working as designed. The guard is the fallback:
+             * nothing dated today means the whole answer, unchanged.
+             * Tomorrow's package, or yesterday's that never went out,
+             * comes back exactly as it did before. What no longer comes
+             * back on top of it is November.
+             *
+             * It is done here and not in the server on purpose. The
+             * server still answers with everything it holds, so no scope,
+             * no audit line and no other caller changes shape -- this is
+             * a sorting bench deciding what to put in front of somebody,
+             * not a rule about what exists. */
+            const dated = rounds.find((g) => typeof g.today === 'string')?.today ?? '';
+            const all = [...byOrder.values()]
+                .sort((a, b) => b.serviceDate.localeCompare(a.serviceDate));
+            /* NO `today` MEANS NO NARROWING, not narrowing against ''.
+               An older server, or a project without a timezone, sends
+               nothing here -- and `m.serviceDate !== ''` is true of every
+               card, which put the whole answer in `older` and grew a
+               button on a page whose contract is that it has none. */
+            const todays = dated === '' ? [] : all.filter((m) => m.serviceDate === dated);
+            const narrowing = todays.length > 0;
+            setMatches(narrowing ? todays : all);
+            setOlder(narrowing ? all.filter((m) => m.serviceDate !== dated) : []);
             /* ── AND THE ONES THAT ARE NOT THIS DRIVER'S, deduped the
                same way and for the same reason: a mobile and a landline
                are two lookups and usually one patient, so the same
@@ -708,6 +747,42 @@ export function Sort({ projectCode }: { projectCode: string }) {
                                 }}
                             >
                                 {aside.length === 1 ? 'Show it too' : `Show all ${aside.length + matches.length}`}
+                            </button>
+                        </p>
+                    )}
+
+                    {/* THE SAME BARGAIN AS THE TIE-BREAKER ABOVE: the
+                        screen narrowed, so the screen says so, and the
+                        rest are one press away and already downloaded.
+                        A sorter who expected four cards and sees one is
+                        entitled to know the other three still exist --
+                        otherwise this reads as data that went missing. */}
+                    {older.length > 0 && (
+                        <p className="izy-muted izy-small">
+                            <span>
+                                {older.length === 1
+                                    ? 'This number has one older delivery. '
+                                    : `This number has ${older.length} older deliveries. `}
+                                Showing today&rsquo;s.
+                            </span>
+                            {' '}
+                            <button
+                                type="button"
+                                className="izy-btn secondary small"
+                                onClick={() => {
+                                    setMatches((was) => [...(was ?? []), ...older]
+                                        .sort((a, b) => b.serviceDate.localeCompare(a.serviceDate)));
+                                    setOlder([]);
+                                }}
+                            >
+                                {/* NOT 'Show it too' and NOT 'Show all N':
+                                      both are the tie-breaker's, directly
+                                      above, and two buttons reading the
+                                      same thing is a sorter pressing the
+                                      wrong one. */}
+                                {older.length === 1
+                                    ? 'Show the older one'
+                                    : `Show the ${older.length} older`}
                             </button>
                         </p>
                     )}

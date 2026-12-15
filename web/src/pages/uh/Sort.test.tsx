@@ -193,6 +193,100 @@ describe('looking a number up', () => {
         expect(card).toHaveTextContent('2026-09-02');
     });
 
+    /* ── AND ONE PACKAGE IS IN THEIR HAND, NOT FOUR.
+     *
+     * A patient on a monthly repeat answers with today's card and every
+     * card the number has ever had. At the bench that is three dates to
+     * read to find the one package being held. So the screen shows
+     * today's and keeps the rest a press away.
+     *
+     * THE FALLBACK IS THE WHOLE POINT. The server's date window was
+     * removed on 25 November for saying "no such delivery" about
+     * deliveries we hold; this must never bring it back. Nothing dated
+     * today means the whole answer, unchanged. */
+    it('shows only today\u2019s when the number also has older deliveries', async () => {
+        mockFetch({
+            [LOOKUP]: {
+                today: '2026-11-25',
+                matches: [
+                    match({ orderId: 51, serviceDate: '2026-11-25' }),
+                    match({ orderId: 52, serviceDate: '2026-11-17' }),
+                    match({ orderId: 53, serviceDate: '2026-11-04' }),
+                ],
+            },
+        });
+        scanned('Mobile: 210-555-0147');
+
+        await screen.findByText(/2 older deliveries/);
+        const cards = screen.getAllByRole('article');
+        expect(cards).toHaveLength(1);
+        expect(cards[0]).toHaveTextContent('2026-11-25');
+        expect(screen.queryByText('2026-11-17')).not.toBeInTheDocument();
+        expect(screen.queryByText('2026-11-04')).not.toBeInTheDocument();
+        expect(screen.getByRole('button', { name: 'Show the 2 older' })).toBeInTheDocument();
+    });
+
+    it('puts the older ones back on one press', async () => {
+        mockFetch({
+            [LOOKUP]: {
+                today: '2026-11-25',
+                matches: [
+                    match({ orderId: 51, serviceDate: '2026-11-25' }),
+                    match({ orderId: 52, serviceDate: '2026-11-17' }),
+                ],
+            },
+        });
+        scanned('Mobile: 210-555-0147');
+
+        fireEvent.click(await screen.findByRole('button', { name: 'Show the older one' }));
+        expect(screen.getAllByRole('article')).toHaveLength(2);
+        expect(screen.queryByText(/older deliver/)).not.toBeInTheDocument();
+    });
+
+    it('shows everything when nothing is dated today', async () => {
+        /* THE 25 NOVEMBER GUARD. A package for tomorrow, or yesterday's
+           that never went out, is still in somebody's hand. Narrowing to
+           an empty today would say "no such delivery" about a delivery
+           we are holding, which is the exact outage this screen was
+           changed to stop. */
+        mockFetch({
+            [LOOKUP]: {
+                today: '2026-11-25',
+                matches: [
+                    match({ orderId: 52, serviceDate: '2026-11-17' }),
+                    match({ orderId: 53, serviceDate: '2026-11-04' }),
+                ],
+            },
+        });
+        scanned('Mobile: 210-555-0147');
+
+        /* The date is on each card twice -- marker and facts -- so this
+           counts cards, not text nodes. */
+        /* findAll, not find: both cards carry the same driver. */
+        await screen.findAllByText('Ana Driver');
+        expect(screen.getAllByRole('article')).toHaveLength(2);
+        expect(screen.queryByText(/older deliver/)).not.toBeInTheDocument();
+    });
+
+    it('shows everything when the server did not say what today is', async () => {
+        /* Same guard, different cause: an older server, or a project
+           without a timezone, sends no `today`. Comparing every date
+           against '' would hide the lot. */
+        mockFetch({
+            [LOOKUP]: {
+                matches: [
+                    match({ orderId: 51, serviceDate: '2026-11-25' }),
+                    match({ orderId: 52, serviceDate: '2026-11-17' }),
+                ],
+            },
+        });
+        scanned('Mobile: 210-555-0147');
+
+        await screen.findAllByText('Ana Driver');
+        expect(screen.getAllByRole('article')).toHaveLength(2);
+        expect(screen.queryByRole('button')).not.toBeInTheDocument();
+    });
+
     it('marks anything that is not today, so it cannot go in today’s pile', async () => {
         mockFetch({
             [LOOKUP]: { today: '2026-11-25', matches: [match({ serviceDate: '2026-09-02' })] },
