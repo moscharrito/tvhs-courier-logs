@@ -479,15 +479,39 @@ export function Sort({ projectCode }: { projectCode: string }) {
             const dated = rounds.find((g) => typeof g.today === 'string')?.today ?? '';
             const all = [...byOrder.values()]
                 .sort((a, b) => b.serviceDate.localeCompare(a.serviceDate));
-            /* NO `today` MEANS NO NARROWING, not narrowing against ''.
-               An older server, or a project without a timezone, sends
-               nothing here -- and `m.serviceDate !== ''` is true of every
-               card, which put the whole answer in `older` and grew a
-               button on a page whose contract is that it has none. */
+            /* ── ONE DATE'S WORTH, AND TODAY'S WHEN THERE IS A TODAY'S ──
+             *
+             * First try was today-or-everything, and everything is what a
+             * bench actually got: scanning a repeat patient on 15 December
+             * returned 12-14, 11-17 and 11-04, none of them today, so the
+             * fallback handed back all three -- which is the pile this was
+             * asked to stop.
+             *
+             * "No card dated today" is not a reason to show November. The
+             * package in somebody's hand is overwhelmingly the newest one,
+             * so when today has nothing the newest date present takes its
+             * place and the rest go behind the button with the others.
+             *
+             * `all` is sorted newest-first directly above, so all[0] is
+             * that date.
+             *
+             * THE 25 NOVEMBER GUARD IS UNCHANGED and is now structural
+             * rather than conditional: a date is only ever chosen from
+             * dates that are actually in the answer, so a non-empty answer
+             * cannot narrow to an empty one. That is the rule the removed
+             * server-side window broke, and nothing here can break it --
+             * there is no date in this code that did not arrive in a card.
+             *
+             * NO `today` IS NOT NARROWING AGAINST ''. An older server, or
+             * a project without a timezone, sends nothing; `serviceDate
+             * !== ''` is true of every card, which on the first attempt
+             * put the whole answer in `older` and grew a button on a page
+             * whose contract is that it has none. */
             const todays = dated === '' ? [] : all.filter((m) => m.serviceDate === dated);
-            const narrowing = todays.length > 0;
-            setMatches(narrowing ? todays : all);
-            setOlder(narrowing ? all.filter((m) => m.serviceDate !== dated) : []);
+            const day = todays.length > 0 ? dated : (all[0]?.serviceDate ?? '');
+            const shown = todays.length > 0 ? todays : all.filter((m) => m.serviceDate === day);
+            setMatches(shown);
+            setOlder(all.filter((m) => m.serviceDate !== day));
             /* ── AND THE ONES THAT ARE NOT THIS DRIVER'S, deduped the
                same way and for the same reason: a mobile and a landline
                are two lookups and usually one patient, so the same
@@ -763,7 +787,16 @@ export function Sort({ projectCode }: { projectCode: string }) {
                                 {older.length === 1
                                     ? 'This number has one older delivery. '
                                     : `This number has ${older.length} older deliveries. `}
-                                Showing today&rsquo;s.
+                                {/* NOT ALWAYS "today's": when nothing on
+                                    the number is dated today the newest
+                                    date stands in, and saying "today's"
+                                    over a card dated November is how a
+                                    sorter puts the wrong package in the
+                                    pile. The card carries its own date
+                                    and its own "not today" marker. */}
+                                {matches.some((m) => m.serviceDate === today)
+                                    ? 'Showing today\u2019s.'
+                                    : 'Showing the most recent.'}
                             </span>
                             {' '}
                             <button

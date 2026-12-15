@@ -243,12 +243,13 @@ describe('looking a number up', () => {
         expect(screen.queryByText(/older deliver/)).not.toBeInTheDocument();
     });
 
-    it('shows everything when nothing is dated today', async () => {
-        /* THE 25 NOVEMBER GUARD. A package for tomorrow, or yesterday's
-           that never went out, is still in somebody's hand. Narrowing to
-           an empty today would say "no such delivery" about a delivery
-           we are holding, which is the exact outage this screen was
-           changed to stop. */
+    /* ── NOTHING DATED TODAY IS STILL ONE CARD, NOT ALL OF THEM.
+     *
+     * The first version fell back to the whole answer, and a bench on 15
+     * December got exactly that: 12-14, 11-17 and 11-04 together, none of
+     * them today, which is the pile this was asked to stop. The newest
+     * date stands in for today instead. */
+    it('falls back to the newest date, not to everything', async () => {
         mockFetch({
             [LOOKUP]: {
                 today: '2026-11-25',
@@ -260,18 +261,42 @@ describe('looking a number up', () => {
         });
         scanned('Mobile: 210-555-0147');
 
-        /* The date is on each card twice -- marker and facts -- so this
-           counts cards, not text nodes. */
-        /* findAll, not find: both cards carry the same driver. */
-        await screen.findAllByText('Ana Driver');
-        expect(screen.getAllByRole('article')).toHaveLength(2);
-        expect(screen.queryByText(/older deliver/)).not.toBeInTheDocument();
+        await screen.findByText(/one older delivery/);
+        const cards = screen.getAllByRole('article');
+        expect(cards).toHaveLength(1);
+        expect(cards[0]).toHaveTextContent('2026-11-17');
+        /* NOT "Showing today\u2019s" over a card dated November. */
+        expect(screen.getByText(/Showing the most recent/)).toBeInTheDocument();
     });
 
-    it('shows everything when the server did not say what today is', async () => {
-        /* Same guard, different cause: an older server, or a project
-           without a timezone, sends no `today`. Comparing every date
-           against '' would hide the lot. */
+    it('keeps every card of the day it settles on', async () => {
+        /* Two deliveries to one number on one date are two packages.
+           The narrowing is by DAY, not down to a single card. */
+        mockFetch({
+            [LOOKUP]: {
+                today: '2026-11-25',
+                matches: [
+                    match({ orderId: 52, serviceDate: '2026-11-17' }),
+                    match({ orderId: 54, serviceDate: '2026-11-17' }),
+                    match({ orderId: 53, serviceDate: '2026-11-04' }),
+                ],
+            },
+        });
+        scanned('Mobile: 210-555-0147');
+
+        await screen.findByText(/one older delivery/);
+        expect(screen.getAllByRole('article')).toHaveLength(2);
+    });
+
+    it('narrows on the newest date when the server did not say what today is', async () => {
+        /* THE 25 NOVEMBER GUARD, as an invariant rather than a case. An
+           older server, or a project without a timezone, sends no
+           `today`; comparing every date against '' hid the lot the first
+           time this was written. The date settled on is always one that
+           arrived in a card, so a non-empty answer cannot narrow to an
+           empty one -- which is the rule the removed server window broke
+           and the only thing standing between this screen and saying "no
+           such delivery" about a package somebody is holding. */
         mockFetch({
             [LOOKUP]: {
                 matches: [
@@ -282,10 +307,12 @@ describe('looking a number up', () => {
         });
         scanned('Mobile: 210-555-0147');
 
-        await screen.findAllByText('Ana Driver');
-        expect(screen.getAllByRole('article')).toHaveLength(2);
-        expect(screen.queryByRole('button')).not.toBeInTheDocument();
+        await screen.findByText(/one older delivery/);
+        const cards = screen.getAllByRole('article');
+        expect(cards).toHaveLength(1);
+        expect(cards[0]).toHaveTextContent('2026-11-25');
     });
+
 
     it('marks anything that is not today, so it cannot go in today’s pile', async () => {
         mockFetch({
