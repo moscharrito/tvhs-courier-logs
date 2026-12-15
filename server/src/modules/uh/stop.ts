@@ -1665,19 +1665,41 @@ export function createStopRouter({ client, storage }: { client: Client; storage:
            every reader asking byKind.courier_form -- which is exactly what
            it did the first time this was written. So the collapse groups,
            and the report names names. */
+        /* ── ONE PASS, NOT ONE PASS PER ROW ───────────────────────────────
+         *
+         * This was written as a correlated subquery -- for each file, the
+         * newest of its group on its delivery -- and it was correct and it
+         * was unusable. Measured on 22,857 files across 20,000 deliveries,
+         * which is this contract inside a few months:
+         *
+         *     correlated subquery     204,156 ms
+         *     window function             106 ms
+         *
+         * Three and a half minutes against a local file. Against Turso,
+         * over the network, behind Cloudflare, it does not return at all:
+         * the purge answered HTTP 500 on production on 14 December and the
+         * dry run could not be read. A dispatcher cannot tell a query that
+         * never finishes from a feature that is broken, and neither could
+         * anybody here.
+         *
+         * MAX(id) OVER (PARTITION BY delivery, group) is the same question
+         * asked once per row instead of once per row per row. Checked
+         * against the old form on 40 random datasets -- several duplicates
+         * to a group, kinds that must not collapse together, pending rows
+         * and a second project mixed in -- and they agree exactly. */
         const removing = await client.execute({
-            sql: `SELECT f.kind AS k, COUNT(*) AS n
-                    FROM files f
-                   WHERE f.project_id = ? AND f.order_id IS NOT NULL AND f.status = 'stored'
-                     AND f.kind IN (${marks})
-                     AND f.id < (SELECT MAX(g.id) FROM files g
-                                  WHERE g.project_id = f.project_id AND g.order_id = f.order_id
-                                    AND g.status = 'stored'
-                                    AND (CASE WHEN g.kind IN ('courier_form','doorstep','exception')
-                                              THEN 'door_paperwork' ELSE g.kind END)
-                                      = (CASE WHEN f.kind IN ('courier_form','doorstep','exception')
-                                              THEN 'door_paperwork' ELSE f.kind END))
-                   GROUP BY f.kind`,
+            sql: `SELECT kind AS k, COUNT(*) AS n
+                    FROM (SELECT f.kind AS kind, f.id AS id,
+                                 MAX(f.id) OVER (
+                                     PARTITION BY f.order_id,
+                                                  CASE WHEN f.kind IN ('courier_form','doorstep','exception')
+                                                       THEN 'door_paperwork' ELSE f.kind END
+                                 ) AS newest
+                            FROM files f
+                           WHERE f.project_id = ? AND f.order_id IS NOT NULL AND f.status = 'stored'
+                             AND f.kind IN (${marks}))
+                   WHERE id < newest
+                   GROUP BY kind`,
             args: [projectId, ...EvidenceKinds],
         });
         const byKind: Record<string, number> = {};

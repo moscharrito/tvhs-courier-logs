@@ -1068,6 +1068,65 @@ describe('purging the photographs a replacement left behind', () => {
        their data does not contain, and broke every caller reading
        byKind.courier_form. The report names kinds; only the collapse
        groups. */
+    /* ── AND IT HAS TO COME BACK ──────────────────────────────────────
+       The dry run was correct and unusable. Counting what it would
+       destroy was written as a correlated subquery -- for every file, the
+       newest of its group on its delivery -- which is one pass per row
+       per row. Measured at 22,857 files over 20,000 deliveries: 204
+       seconds against a local file, and against Turso over the network it
+       did not return at all. Production answered HTTP 500 on 14 December
+       and the sweep could not be read.
+
+       The shape is quadratic, and the guard is sized from measurement
+       rather than from a guess. Against this schema: 3.4k files 3.8s,
+       9.1k 23s, 22.9k 204s, while the window function stays between 13
+       and 106ms throughout. 6,000 files puts the old form near eleven
+       seconds and the new one near twenty milliseconds.
+
+       The first attempt at this test seeded 3,600 and allowed three
+       seconds, which the OLD form passed -- the numbers were extrapolated
+       instead of measured and the guard sat on the boundary, which is no
+       guard at all. The budget is not measuring speed; it is catching the
+       return of an algorithm, and it has to be impossible to pass by
+       accident on a slow morning. */
+    it('answers at the size this contract actually reaches', async () => {
+        const BULK = 5000;
+        const pid = Number((await sql(`SELECT id FROM projects WHERE code = 'uh'`)).rows[0].id);
+        const now = new Date().toISOString();
+        const rows = [];
+        for (let i = 1; i <= BULK; i += 1) {
+            /* order ids well clear of anything the suite creates; these
+               rows are only ever read by the counting query. */
+            const orderId = 900000 + i;
+            const n = i % 5 === 0 ? 2 : 1;
+            for (let k = 0; k < n; k += 1) {
+                rows.push({
+                    sql: `INSERT INTO files (project_id, order_id, kind, s3_key, content_type, bytes,
+                                             status, uploaded_by, created_at, stored_at)
+                          VALUES (?, ?, ?, ?, 'image/jpeg', 32, 'stored', 'bulk', ?, ?)`,
+                    /* THE SAME KIND BOTH TIMES. Two different kinds are two
+                       different groups and supersede nothing, which is why the
+                       first version of this seeded 3,000 orders and found 134
+                       duplicates. */
+                    args: [pid, orderId, EVIDENCE_KINDS[i % EVIDENCE_KINDS.length],
+                           `bulk/${orderId}/${k}.jpg`, now, now],
+                });
+            }
+        }
+        for (let i = 0; i < rows.length; i += 1000) {
+            await srv.core.client.batch(rows.slice(i, i + 1000));
+        }
+
+        const began = Date.now();
+        const dry = await admin.post(PURGE).send({});
+        const took = Date.now() - began;
+        expect(dry.status, dry.text).toBe(200);
+        expect(dry.body.photographs).toBeGreaterThanOrEqual(BULK / 5);
+        expect(took, `the dry run took ${took}ms on ${rows.length} files`).toBeLessThan(2000);
+
+        await sql('DELETE FROM files WHERE uploaded_by = ?', ['bulk']);
+    });
+
     it('reports the kinds it would destroy, never the group it collapses by', async () => {
         const { order } = await twoBound();
         const dry = await admin.post(PURGE).send({});
