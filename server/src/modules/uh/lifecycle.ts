@@ -209,7 +209,33 @@ export const EVENT_RULES: Record<CustodyEventType, EventRule> = {
         describes: 'Handed over and signed for.',
     },
     attempted: {
-        from: ['picked_up'], to: 'failed', roles: COURIER_AND_STAFF, requires: ['reason'],
+        /* `failed` IS HERE FOR THE SECOND DRY RUN, 15 December 2026.
+         *
+         * A courier who writes a stop off, is sent back by `redeliver`, and
+         * fails AGAIN could not record it: the order was already `failed`,
+         * which is this rule's own `to`, so the duplicate guard below
+         * answered `transition.alreadyDone`. The second trip went unrecorded
+         * and the photograph taken at the second door had nowhere to go --
+         * which is how it was found, as "the reattempt does not replace the
+         * first upload". It never replaced anything because it never
+         * happened.
+         *
+         * The precedent is `delivered`, three rules up, which gained
+         * `failed` on 19 November for the same reason: a driver standing at
+         * a door they had already written off had no way to record what
+         * they had just done.
+         *
+         * BILLING IS UNTOUCHED, which is what made this safe to do rather
+         * than a question for the client. invoices.ts bills from the
+         * ORDER -- `o.status IN ('delivered','failed')` -- and counts failed
+         * PACKAGES once per order. Two attempted events on one order is one
+         * dry run fee, exactly as one event was. Nothing counts attempted
+         * events anywhere else; the only reader is the custody chain on the
+         * client portal, which is the one place a second row belongs.
+         *
+         * A DUPLICATE TAP IS STILL REFUSED. See the `settled` guard: this
+         * opens on a reopen, not on the status. */
+        from: ['picked_up', 'failed'], to: 'failed', roles: COURIER_AND_STAFF, requires: ['reason'],
         describes: 'Attempted but not completed. Bills as a dry run, per item.',
     },
     returned: {
@@ -233,6 +259,26 @@ export const EVENT_RULES: Record<CustodyEventType, EventRule> = {
 };
 
 export const TERMINAL_STATUSES: readonly OrderStatus[] = ['delivered', 'cancelled'];
+
+/**
+ * HOW A REOPENED STOP IS RECOGNISED, and it is a prose match, which wants
+ * defending.
+ *
+ * `redeliver` records no status change -- the order stays failed until an
+ * outcome is recorded -- so the only trace it leaves in custody_events is a
+ * `note` whose reason begins with this. There is no column and no event type
+ * for "the driver went back", and inventing one would mean a migration, a
+ * new member of CUSTODY_EVENT_TYPES and a change to every reader that
+ * filters on it.
+ *
+ * So the prefix is the marker, and it lives HERE rather than being spelled
+ * out at both ends: reattempt.ts writes it, order-events.ts reads it back,
+ * and a constant is the only thing that stops those two drifting apart in a
+ * way that would fail silently -- a reader looking for a sentence nobody
+ * writes any more simply never finds a reopen, and the driver is told their
+ * second attempt is a duplicate.
+ */
+export const REOPENED_NOTE_PREFIX = 'Back at the door.';
 
 export interface EventInput {
     type: CustodyEventType;
@@ -289,6 +335,25 @@ export interface OrderState {
      * recorded", which is what it was before the column was consulted.
      */
     returnedAt?: Date | null | undefined;
+
+    /**
+     * Whether the driver was sent back to the door AFTER the last dry run.
+     *
+     * Here for the same reason `returnedAt` is: `redeliver` moves no status,
+     * so "this stop was reopened" cannot be expressed as a `from` on a rule.
+     * Without it a second genuine dry run is indistinguishable from a phone
+     * resending the first one, and the duplicate guard has to refuse both.
+     *
+     * SINCE the last attempt, not merely "at some point". A stop reopened
+     * once and attempted again is reopened-then-attempted; if this said only
+     * "has ever been reopened" it would stay true afterwards and the third
+     * tap of that second attempt would be accepted as a fourth trip.
+     *
+     * Optional, and undefined reads as "not reopened" -- the behaviour every
+     * caller had before 15 December 2026. Only the attempted path consults
+     * it, and only order-events.ts computes it, because it costs a query.
+     */
+    reopenedSinceAttempt?: boolean | undefined;
 }
 
 export interface Applied {
@@ -372,6 +437,36 @@ export function applyEvent(order: OrderState, event: EventInput, settings: Proje
         throw new TransitionError(
             `Cannot record "${event.type}" while the order is ${order.status}: ${expected}.`,
             'transition.illegal',
+        );
+    }
+
+    /* ── A LEGAL TRANSITION THAT IS STILL A DUPLICATE ────────────────────
+     *
+     * The guard above lives inside `if (!rule.from.includes(status))`,
+     * because until now every duplicate was also an illegal transition: an
+     * event whose `to` the order had already reached could not have a
+     * matching `from`. `attempted` broke that on 15 December. Its `to` is
+     * `failed` and `failed` is now one of its `from`s, so a resent tap
+     * sails through the legality check and would be recorded as a second
+     * dry run that never happened.
+     *
+     * THIS IS THE REGRESSION THAT FINDING COST, written down because it is
+     * the whole reason the check is a second block rather than a condition
+     * on the first. Adding `failed` to `from` silently turned the duplicate
+     * guard off for this one event -- the probe said 201 where the baseline
+     * said 409, and nothing in the suite objected.
+     *
+     * THE MESSAGE AND CODE ARE IDENTICAL to the guard above, deliberately.
+     * web/src/lib/outbox.ts drops a queued event on `transition.alreadyDone`
+     * and must go on doing so for a phone that resent the same dry run; a
+     * second code meaning the same thing would be a second thing to
+     * remember. */
+    if (event.type === 'attempted'
+        && order.status === 'failed'
+        && order.reopenedSinceAttempt !== true) {
+        throw new TransitionError(
+            `"${event.type}" is already recorded on this order.`,
+            'transition.alreadyDone',
         );
     }
 

@@ -72,6 +72,146 @@ async function storedForm() {
     return Number(rs.rows[0].id);
 }
 
+/** The same, for any other kind. The second dry run's sheet needs one. */
+async function storedFileOf(kind) {
+    const at = new Date().toISOString();
+    const rs = await sql(
+        `INSERT INTO files (project_id, order_id, kind, s3_key, content_type, bytes, status, uploaded_by, created_at, stored_at)
+         VALUES ((SELECT id FROM projects WHERE code = 'uh'), NULL, ?, ?, 'image/jpeg', 2048, 'stored', 'ada.courier', ?, ?)
+         RETURNING id`,
+        [kind, `uh/test/${kind}/${Math.random()}.jpg`, at, at],
+    );
+    return Number(rs.rows[0].id);
+}
+
+/* ─────────────────────────────────────────────────────────────────────────
+ * THE SECOND DRY RUN, 15 December 2026.
+ *
+ * Reported as "the reattempt does not replace the first upload", and the
+ * photograph was innocent: the second attempt was refused outright. A stop
+ * reopened by `redeliver` stays `failed`, which is `attempted`'s own `to`,
+ * so the duplicate guard answered `transition.alreadyDone` to a driver who
+ * had genuinely just failed at the door a second time. The trip went
+ * unrecorded and the sheet from it had no order to bind to, so the first
+ * sheet stayed as the only evidence -- which is what was seen.
+ *
+ * What makes this safe to allow is that nothing counts attempted EVENTS.
+ * invoices.ts bills from the order -- status in ('delivered','failed') --
+ * and counts failed packages once per order, so two attempts on one order
+ * is one dry run fee. The only reader of the second row is the custody
+ * chain, which is where a second trip belongs.
+ *
+ * These four tests are the whole contract, and the duplicate ones are not
+ * padding: adding `failed` to the rule's `from` list turned the duplicate
+ * guard off for this event, because that guard lived inside the
+ * illegal-transition branch and a legal transition never reached it. The
+ * suite said nothing. A probe against the pre-change baseline is what
+ * caught it, and these hold the line it was found on.
+ */
+describe('a second dry run on a stop that was reopened', () => {
+    /* Its own agent: `ada` belongs to a beforeAll further down this file and
+       would be undefined up here. `redeliver` is the driver's own route and
+       refuses anybody the stop is not assigned to, so admin will not do. */
+    let driver;
+    beforeAll(async () => { driver = await agentFor('ada.courier', 'courier-pass-1'); });
+
+    const sheetsOn = async (orderId) => (await rows(
+        "SELECT id, kind FROM files WHERE order_id = ? AND status = 'stored' ORDER BY id", [orderId],
+    )).map((r) => Number(r.id));
+
+    it('is recorded, and its photograph replaces the first sheet', async () => {
+        const order = await failedOrder();
+        const first = await storedFileOf('exception');
+        await driver.post(`${ORDERS}/${order.id}/evidence`).send({ fileId: first, kind: 'exception' });
+
+        await driver.post(`${ORDERS}/${order.id}/redeliver`).send({});
+
+        const second = await storedFileOf('exception');
+        const res = await driver.post(`${ORDERS}/${order.id}/attempt`).send({
+            packages: (await get(order.id)).packages.map((p) => ({
+                packageId: p.id, reasonCode: 'no_access', note: '',
+            })),
+            exceptionFileId: second,
+        });
+        expect(res.status, JSON.stringify(res.body)).toBe(201);
+
+        /* THE POINT OF THE BUG REPORT. One sheet, and it is the new one:
+           the door paperwork replaces itself, and the second trip's picture
+           is what the proof of delivery will show. */
+        expect(await sheetsOn(order.id)).toEqual([second]);
+    });
+
+    it('leaves both trips on the custody chain', async () => {
+        /* The chain is append-only and the first dry run genuinely happened.
+           A second attempt that quietly replaced the first row would make a
+           stop that took two trips look like one, which is the mistake
+           reattempt.ts exists to avoid. */
+        const order = await failedOrder();
+        await driver.post(`${ORDERS}/${order.id}/redeliver`).send({});
+        await driver.post(`${ORDERS}/${order.id}/attempt`).send({
+            packages: (await get(order.id)).packages.map((p) => ({
+                packageId: p.id, reasonCode: 'no_access', note: '',
+            })),
+        });
+
+        const chain = (await rows(
+            'SELECT type FROM custody_events WHERE order_id = ? ORDER BY id', [order.id],
+        )).map((r) => String(r.type));
+        expect(chain.filter((t) => t === 'attempted').length).toBe(2);
+        /* And the reopen sits between them rather than after both. */
+        expect(chain.indexOf('note')).toBeGreaterThan(chain.indexOf('attempted'));
+        expect(chain.lastIndexOf('attempted')).toBeGreaterThan(chain.indexOf('note'));
+    });
+
+    it('still refuses a resent tap when nobody was sent back', async () => {
+        /* THE REGRESSION GUARD. failedOrder() already recorded one attempt
+           and no redeliver followed, so this is a phone sending the same dry
+           run twice -- the 17 November case. The code matters as much as the
+           status: web/src/lib/outbox.ts drops a queued event on
+           `transition.alreadyDone` and would otherwise retry forever. */
+        const order = await failedOrder();
+        const res = await driver.post(`${ORDERS}/${order.id}/attempt`).send({
+            packages: (await get(order.id)).packages.map((p) => ({
+                packageId: p.id, reasonCode: 'no_access', note: '',
+            })),
+        });
+        expect(res.status).toBe(409);
+        expect(res.body.code).toBe('transition.alreadyDone');
+    });
+
+    it('refuses a resent tap of the SECOND attempt too', async () => {
+        /* Why the reopen is compared against the LAST attempt rather than
+           merely being present. If "was this ever reopened" were the test,
+           it would stay true after the second attempt was recorded and the
+           phone's retry of THAT would be accepted as a third trip. */
+        const order = await failedOrder();
+        await driver.post(`${ORDERS}/${order.id}/redeliver`).send({});
+        const body = {
+            packages: (await get(order.id)).packages.map((p) => ({
+                packageId: p.id, reasonCode: 'no_access', note: '',
+            })),
+        };
+        expect((await driver.post(`${ORDERS}/${order.id}/attempt`).send(body)).status).toBe(201);
+
+        const again = await driver.post(`${ORDERS}/${order.id}/attempt`).send(body);
+        expect(again.status).toBe(409);
+        expect(again.body.code).toBe('transition.alreadyDone');
+    });
+
+    it('does not disturb delivering a reopened stop', async () => {
+        /* The path that already worked. A second dry run and a late handover
+           are both reached from the same reopened stop, and the fix must not
+           have bought one at the other's expense. */
+        const order = await failedOrder();
+        await driver.post(`${ORDERS}/${order.id}/redeliver`).send({});
+        const res = await driver.post(`${ORDERS}/${order.id}/deliver`).send({
+            signedName: 'Ines Vargas', courierFormFileId: await storedForm(),
+        });
+        expect(res.status, JSON.stringify(res.body)).toBe(201);
+        expect((await get(order.id)).status).toBe('delivered');
+    });
+});
+
 describe('what a reattempt is', () => {
     it('creates a new delivery and leaves the first one failed', async () => {
         const first = await failedOrder();

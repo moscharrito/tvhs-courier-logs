@@ -69,7 +69,7 @@ import type { Client, InValue } from '@libsql/client';
 import { requireProjectRole } from '../../core/projects/middleware';
 import { dateIn } from '../../core/dates';
 import { resolveSettings, type ProjectSettings } from '../../core/projects/settings';
-import { dueForNewOrder } from './lifecycle';
+import { dueForNewOrder, REOPENED_NOTE_PREFIX } from './lifecycle';
 import { insertCustodyEvent, recordOrderEvent, type OrderStateRow } from './order-events';
 import { TransitionError } from './lifecycle';
 import type { ServiceType } from './import-parse';
@@ -584,7 +584,10 @@ export function createReattemptRouter({ client }: { client: Client }): Router {
             actor,
             settings: resolveSettings(project.settings),
             timezone: project.timezone,
-            event: { type: 'note', at: new Date(), reason: `Back at the door. ${reason}` },
+            /* The prefix is REOPENED_NOTE_PREFIX, not a literal: order-events.ts
+               reads it back to tell a genuine second dry run from a phone
+               resending the first. See its definition in lifecycle.ts. */
+            event: { type: 'note', at: new Date(), reason: `${REOPENED_NOTE_PREFIX} ${reason}` },
         });
 
         /* Which run it is on, so the app can send the driver to the right

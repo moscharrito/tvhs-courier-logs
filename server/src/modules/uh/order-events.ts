@@ -19,8 +19,7 @@ import { queueStageNotice, queueRoundNotices } from './patient-sms';
 import { EVENT_STAGES, type Stage } from '../../core/notify/sms-template';
 import type { ProjectSettings } from '../../core/projects/settings';
 import {
-    applyEvent, type Applied, type CustodyEventType, type EventInput, type OrderStatus,
-} from './lifecycle';
+    applyEvent, type Applied, type CustodyEventType, type EventInput, type OrderStatus, REOPENED_NOTE_PREFIX } from './lifecycle';
 import type { ServiceType } from './import-parse';
 
 /** The columns of `orders` this needs. A row read with SELECT * satisfies it. */
@@ -212,6 +211,42 @@ export async function recordOrderEvent(client: Client, opts: RecordOptions): Pro
         }
     }
 
+    /* ── WAS THE DRIVER SENT BACK SINCE THE LAST DRY RUN? ───────────────
+     *
+     * Asked only on the one path that can answer differently because of it:
+     * a second `attempted` on a stop that is already `failed`. Everywhere
+     * else this is a query nobody needs, which is why it is behind the
+     * condition rather than part of the object literal below.
+     *
+     * COMPARED BY id, NOT BY `at`. A custody event's `at` is a claim the
+     * handset made and stop.ts accepts a backdated one on purpose, so a
+     * driver correcting a late tap could otherwise produce an attempt that
+     * sorts BEFORE the reopen that preceded it and read as a second trip
+     * forever. Row order is ours and cannot be moved from a phone.
+     *
+     * Null attempted id cannot happen on a failed order in practice -- the
+     * status got there somehow -- but it is handled rather than asserted,
+     * because a stop whose history was repaired by hand should fall back to
+     * the old refusal rather than silently become reopenable. */
+    let reopenedSinceAttempt = false;
+    if (event.type === 'attempted' && order.status === 'failed') {
+        const marks = await client.execute({
+            sql: `SELECT
+                    (SELECT MAX(id) FROM custody_events
+                      WHERE project_id = ? AND order_id = ? AND type = 'note'
+                        AND reason LIKE ?) AS reopened,
+                    (SELECT MAX(id) FROM custody_events
+                      WHERE project_id = ? AND order_id = ? AND type = 'attempted') AS attempted`,
+            args: [projectId, orderId, `${REOPENED_NOTE_PREFIX}%`, projectId, orderId],
+        });
+        const row = marks.rows[0];
+        const reopened = row?.['reopened'] === null || row?.['reopened'] === undefined
+            ? null : Number(row['reopened']);
+        const attempted = row?.['attempted'] === null || row?.['attempted'] === undefined
+            ? null : Number(row['attempted']);
+        reopenedSinceAttempt = reopened !== null && attempted !== null && reopened > attempted;
+    }
+
     const applied = applyEvent(
         {
             status: order.status as OrderStatus,
@@ -221,6 +256,7 @@ export async function recordOrderEvent(client: Client, opts: RecordOptions): Pro
             arrivedAt: order.arrived_at ? new Date(order.arrived_at) : null,
             returnedAt: order.returned_at ? new Date(order.returned_at) : null,
             dueAt: order.due_at ? new Date(order.due_at) : null,
+            reopenedSinceAttempt,
         },
         event,
         settings,
