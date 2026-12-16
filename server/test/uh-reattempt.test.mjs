@@ -321,16 +321,25 @@ describe('a driver who got back to the door', () => {
         expect(second.deliveredAt ?? null).toBeNull();
     });
 
-    it('demands the signed form on the second attempt exactly as on the first', async () => {
-        /* THE POINT OF THE WHOLE DESIGN, in one assertion. Softening the
-           gate must not soften what proves a delivery: a second attempt
-           that could be completed without the photograph would be a way
-           round the rule rather than a way back to the door. */
+    it('treats the second attempt exactly as the first, which now takes it bare', async () => {
+        /* THE POINT OF THE WHOLE DESIGN, still, though the assertion flipped
+           on 15 December. What this file protects is that reopening a failed
+           stop is a way back to the DOOR and not a way round the rules: a
+           second attempt must be held to the first attempt's standard,
+           whatever that standard is. It used to be "photograph or no
+           delivery" and this demanded 400. The standard changed; the
+           equality did not, so the test now proves a bare second delivery is
+           taken exactly as a bare first one is.
+
+           Written this way deliberately rather than deleted. If the
+           photograph is ever made compulsory again, this is the assertion
+           that has to flip back with it, and leaving it here is what makes
+           that visible. */
         const order = await failedOrder();
         await ada.post(`${ORDERS}/${order.id}/redeliver`).send({});
         const bare = await ada.post(`${ORDERS}/${order.id}/deliver`).send({ signedName: 'A Neighbour' });
-        expect(bare.status, bare.text).toBe(400);
-        expect(bare.body.code).toBe('deliver.formPhotographRequired');
+        expect(bare.status, bare.text).toBe(201);
+        expect((await get(order.id)).status).toBe('delivered');
     });
 
     it('then takes the ordinary delivery, and both trips stay true', async () => {

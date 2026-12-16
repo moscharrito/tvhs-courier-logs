@@ -424,13 +424,15 @@ export function Stop() {
 
     const deliver = (e: FormEvent) => {
         e.preventDefault();
-        /* Checked here as well as on the server. The server's refusal is the
-           one that counts, but a courier who only learns at the door that
-           they needed a photograph has already handed the packages over. */
-        if (order.idRequired === true && idPhoto === null) {
-            setMsg({ kind: 'error', text: 'This delivery is marked ID Required. Photograph the identification before recording it.' });
-            return;
-        }
+        /* NOTHING IS CHECKED HERE ANY MORE. This refused an ID Required
+           delivery with no identification photograph, matching a server
+           refusal that is also gone as of 15 December. The reasoning it
+           carried was sound and is the reason the change was worth writing
+           down: a courier who only learns at the door that they needed a
+           photograph has already handed the packages over. That argument
+           now runs the other way -- the packages are over the threshold
+           either way, and the only question left is whether the record says
+           so. */
         /* ─────────────────────────────────────────────────────────────────
          * THE PHOTOGRAPHS GO THROUGH THE QUEUE, NOT AHEAD OF IT.
          *
@@ -1060,7 +1062,7 @@ export function Stop() {
                                 acceptable is a generated mark standing in
                                 for either. See the Deliver schema in
                                 stop.ts. */}
-                            <label className="izy-field">Photo of the signed form
+                            <label className="izy-field">Photo of the signed form (if you can)
                                 <input
                                     type="file"
                                     accept={PHOTO_ACCEPT}
@@ -1082,7 +1084,7 @@ export function Stop() {
                                 />
                                 <span className="izy-muted izy-field-note">
                                     {formPhoto === null
-                                        ? 'The pharmacy form the recipient signed. Take one now, or choose one you already have.'
+                                        ? 'The pharmacy form the recipient signed. Take one now, or choose one you already have. The delivery records either way.'
                                         : `Ready to send: ${formPhoto.name}`}
                                 </span>
                             </label>
@@ -1168,7 +1170,8 @@ export function Stop() {
                                     <div className="izy-alert warn" role="status">
                                         This delivery is marked <b>ID Required</b>. The pharmacy stamped it
                                         because this medication may only go to someone who proved who they
-                                        are. Photograph the identification before recording it.
+                                        are. Photograph the identification if you can &mdash; it is what shows
+                                        the check was made.
                                     </div>
                                     <label className="izy-field">Photo of the identification
                                         <input
@@ -1185,7 +1188,7 @@ export function Stop() {
                                         />
                                         <span className="izy-muted izy-field-note">
                                             {idPhoto === null
-                                                ? 'Required for this delivery. Take one now, or choose one you already have.'
+                                                ? 'Asked for on this delivery. Take one now, or choose one you already have.'
                                                 : `Ready to send: ${idPhoto.name}`}
                                         </span>
                                     </label>
@@ -1219,20 +1222,22 @@ export function Stop() {
                                 </div>
                             )}
 
-                            {/* NO SIGNATURE, AND NO WAY ROUND THE PHOTOGRAPH.
+                            {/* NO SIGNATURE PAD, AND NO REASON BOX EITHER.
                                 The pad went when the pharmacy's own form
-                                became the thing that gets signed. What has
-                                gone now is the escape beside it: a typed
-                                reason used to stand in for the photograph,
-                                and `strokes` was still being sent empty.
+                                became the thing that gets signed. The typed
+                                reason that briefly stood in for the
+                                photograph went after it, because `strokes`
+                                was being sent empty behind it.
 
-                                The server requires courierFormFileId on
-                                every delivery, controlled or not, so there
-                                is nothing for this screen to offer instead.
-                                A courier who cannot photograph the form has
-                                not missed a field -- they cannot evidence
-                                the handover, and "could not deliver" with a
-                                reason is the honest record of that. */}
+                                Neither came back on 15 December when the
+                                photograph stopped being compulsory. There is
+                                nothing to ask a courier to say: the delivery
+                                records, the photograph follows when there is
+                                one, and a typed sentence explaining its
+                                absence would be filed where nobody reads it.
+                                What replaced the gate is the grey line under
+                                the button, which names the missing picture
+                                without standing in its way. */}
 
                             {/* CONTROLLED DRUG: BOTH PARTIES SIGN.
 
@@ -1254,31 +1259,42 @@ export function Stop() {
                                 handover. */}
                             {order.controlled === true && (
                                 <div className="izy-alert warn" role="status">
-                                    This is a controlled drug. The photograph of the signed form is
-                                    required: it carries both signatures, the person receiving it and yours.
+                                    This is a controlled drug. The signed form carries both signatures,
+                                    the person receiving it and yours, and the photograph is the only
+                                    record of either. Take one if there is any way to.
                                 </div>
                             )}
 
-                            {/* The same three branches the server checks: a
-                                photographed form, or a reason for not having
-                                one. Plus the ID where the pharmacy stamped
-                                it, and the courier's own mark on a controlled
-                                handover, which has no escape. `detail` names
-                                whichever is missing, which the grey sentence
-                                under the old button never did here. */}
+                            {/* ONE THING LEFT TO WITHHOLD THE BUTTON FOR, and
+                                it is not a photograph. Scope 1.2.8 wants the
+                                name of the receiving personnel and no
+                                photograph reliably yields one, so the typed
+                                name is the only field on this form that
+                                cannot be reconstructed afterwards. A
+                                photograph can: /evidence appends one to a
+                                finished stop and the proof of delivery takes
+                                the newest of each kind.
+
+                                The photographs stay named in `detail` while
+                                they are missing. A driver standing at a door
+                                should be told the form is unphotographed --
+                                they may be able to fix it in five seconds --
+                                without being stopped from recording what
+                                they just did. Telling and blocking are
+                                different jobs and this button now only does
+                                the first. */}
                             <CardButton
                                 submit
                                 title="Record the delivery"
                                 tone="primary"
                                 busy={busy}
-                                disabled={signedName.trim() === ''
-                                    || formPhoto === null
-                                    || (order.idRequired === true && idPhoto === null)}
-                                detail={[
-                                    signedName.trim() === '' ? 'Add the printed name.' : '',
-                                    formPhoto === null ? 'Photograph the signed form.' : '',
-                                    order.idRequired === true && idPhoto === null ? 'Photograph the identification.' : '',
-                                ].filter(Boolean).join(' ') || `Handed to ${signedName.trim()}`}
+                                disabled={signedName.trim() === ''}
+                                detail={signedName.trim() === ''
+                                    ? 'Add the printed name.'
+                                    : [
+                                        formPhoto === null ? 'No photo of the form.' : '',
+                                        order.idRequired === true && idPhoto === null ? 'No photo of the identification.' : '',
+                                    ].filter(Boolean).join(' ') || `Handed to ${signedName.trim()}`}
                             />
                             <CardButton title="Back" tone="quiet" compact disabled={busy} onClick={() => setChoice(null)} />
                         </form>

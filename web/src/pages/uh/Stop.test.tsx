@@ -95,10 +95,16 @@ function renderStop(r: Record<string, unknown> = routes()) {
    Kept as a helper rather than inlined, because the courier's own
    countersignature on a controlled handover IS still drawn and uses the
    same pointer dance. */
-/* THERE IS ONLY ONE BRANCH NOW. This used to type a reason instead of
-   attaching a photograph, because the server took either. It takes only the
-   photograph, on every delivery, so proving a handover means attaching one
-   and every test that proves one pays the cost of the file service. */
+/* THERE IS ONLY ONE BRANCH, AND SINCE 15 DECEMBER IT IS NOT REQUIRED.
+   This used to type a reason instead of attaching a photograph, because the
+   server took either; then the reason branch went and the photograph was the
+   only proof. Now neither is demanded -- the delivery records on the typed
+   name alone.
+
+   The helper stays, and most tests still call it, because a delivery WITH
+   its photograph is still the ordinary case and still the one whose plumbing
+   can break. Tests that specifically exercise the bare delivery say so by
+   not calling it. */
 function proveHandover() {
     attachForm();
 }
@@ -325,10 +331,14 @@ describe('Stop', () => {
         fireEvent.change(field, { target: { files: [docket] } });
 
         expect(await screen.findByText(/not a photo this app can store/i)).toBeInTheDocument();
-        /* And it is not held on to: the record button stays shut, and says
-           the photograph is what is missing. */
-        expect(screen.getByRole('button', { name: /Record the delivery/ })).toBeDisabled();
-        expect(screen.getByText('Photograph the signed form.')).toBeInTheDocument();
+        /* AND IT IS NOT HELD ON TO, which is the thing this test is for: a
+           PDF must not be sent as the proof of delivery. What changed on 15
+           December is the consequence. The button no longer shuts -- the
+           courier can still record the handover that happened -- and the
+           line beneath it reports the picture as missing, which it is,
+           because the refused one was discarded rather than kept. */
+        expect(screen.getByRole('button', { name: /Record the delivery/ })).toBeEnabled();
+        expect(screen.getByText('No photo of the form.')).toBeInTheDocument();
     });
 
     it('always offers the signed form, because the signature moved onto paper', async () => {
@@ -338,19 +348,83 @@ describe('Stop', () => {
         expect(screen.getByLabelText(/Photo of the signed form/)).toBeInTheDocument();
     });
 
-    it('will not record a delivery without both a name and some proof', async () => {
+    it('will not record a delivery without a name, and needs nothing else', async () => {
+        /* The middle assertion flipped on 15 December 2026. It read
+           `expect(submit).toBeDisabled()` after the name went in and before
+           the photograph did, which was the gate.
+
+           THE NAME IS STILL WITHHELD FOR, and it is the only thing. Scope
+           1.2.8 wants the name of the receiving personnel; no photograph
+           reliably yields one, and unlike a photograph it cannot be
+           appended afterwards -- /evidence takes pictures, not people. So
+           the one irreplaceable field is the one that still holds the
+           button. */
         renderStop();
         await screen.findByRole('heading', { name: 'Stop' });
         fireEvent.click(screen.getByRole('button', { name: 'Handed over' }));
 
         const submit = screen.getByRole('button', { name: 'Record the delivery' });
         expect(submit).toBeDisabled();
+        expect(screen.getByText('Add the printed name.')).toBeInTheDocument();
 
         fireEvent.change(screen.getByLabelText(/Printed name/), { target: { value: 'Ines Vargas' } });
-        expect(submit).toBeDisabled();
+        expect(submit).toBeEnabled();
 
         proveHandover();
         expect(screen.getByRole('button', { name: 'Record the delivery' })).toBeEnabled();
+    });
+
+    it('sends the bare delivery when there is no photograph to send', async () => {
+        /* THE WHOLE CHANGE, from the courier's side. No file routes are
+           provided to this render on purpose: if the screen tried to put
+           anything in a bucket the request would go unmatched and the test
+           would fail rather than quietly pass. */
+        const { fn } = renderStop(routes({
+            [`POST ${ORDER}/deliver`]: { status: 201, body: { status: 'delivered' } },
+        }));
+        await screen.findByRole('heading', { name: 'Stop' });
+        fireEvent.click(screen.getByRole('button', { name: 'Handed over' }));
+        fireEvent.change(screen.getByLabelText(/Printed name/), { target: { value: 'Ines Vargas' } });
+        fireEvent.click(screen.getByRole('button', { name: 'Record the delivery' }));
+
+        await waitFor(() => {
+            const sent = fn.mock.calls.find(([url, init]) =>
+                String(url).endsWith('/deliver') && init?.method === 'POST');
+            expect(sent).toBeTruthy();
+            const body = JSON.parse(String(sent![1]!.body));
+            expect(body.signedName).toBe('Ines Vargas');
+            /* Absent, not null and not zero. The server skips the file
+               checks on `undefined`, and a nulled key would claim a
+               photograph slot that nothing fills. */
+            expect(body.courierFormFileId).toBeUndefined();
+        });
+    });
+
+    it('records an ID Required delivery with no identification photograph', async () => {
+        /* The costliest half of the 15 December change, asserted from the
+           screen as well as the route. The warning stays on the page -- the
+           pharmacy's instruction did not change -- and the button no longer
+           waits for it to be satisfied. */
+        const { fn } = renderStop(routes({
+            [`GET ${ORDER}`]: order({ idRequired: true }),
+            [`POST ${ORDER}/deliver`]: { status: 201, body: { status: 'delivered' } },
+        }));
+        await screen.findByRole('heading', { name: 'Stop' });
+        fireEvent.click(screen.getByRole('button', { name: 'Handed over' }));
+        fireEvent.change(screen.getByLabelText(/Printed name/), { target: { value: 'Ines Vargas' } });
+
+        expect(screen.getByText(/ID Required/)).toBeInTheDocument();
+        expect(screen.getByRole('button', { name: 'Record the delivery' })).toBeEnabled();
+        /* Both sentences land in one node -- `detail` joins them -- so this
+           matches within it rather than demanding it stand alone. */
+        expect(screen.getByText(/No photo of the form\. No photo of the identification\./))
+            .toBeInTheDocument();
+
+        fireEvent.click(screen.getByRole('button', { name: 'Record the delivery' }));
+        await waitFor(() => {
+            expect(fn.mock.calls.some(([url, init]) =>
+                String(url).endsWith('/deliver') && init?.method === 'POST')).toBe(true);
+        });
     });
 
     it('sends the photographed form as the proof, and nothing else', async () => {

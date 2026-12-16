@@ -78,10 +78,15 @@ async function failedAtTheDoor(reason = 'no_access') {
  *
  * WRITTEN STRAIGHT INTO `files` RATHER THAN UPLOADED, because the bucket is
  * not what this file is about -- the upload path has its own suite. What
- * matters here is that the delivery still DEMANDS one on the second trip:
- * reopening a failed stop reopens nothing about what proves a delivery, and
- * the first version of this test proved it by failing with
+ * matters here is that the second trip files its photograph against the
+ * right delivery, which is why one is made at all.
+ *
+ * It used to be here because the delivery DEMANDED one, and the first
+ * version of this test proved that by failing with
  * `deliver.formPhotographRequired` when it tried to skip the photograph.
+ * That refusal was removed on 15 December 2026; the photograph stays in
+ * this fixture because a duplicate-detection test wants a realistic
+ * delivery, not because the route would refuse one without it.
  */
 async function proofFor(orderId) {
     const projectId = (await srv.core.client.execute({

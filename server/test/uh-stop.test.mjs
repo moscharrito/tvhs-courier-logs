@@ -204,30 +204,42 @@ describe('the paperwork on a controlled delivery', () => {
         expect((await detail(order.id)).body.status).toBe('delivered');
     });
 
-    it('still refuses a controlled delivery with no signed form', async () => {
-        /* Optional means the RECEIPT is optional. The form is what proves a
-           delivery happened and nothing here loosens that. */
+    it('records a controlled delivery with the receipt and no signed form', async () => {
+        /* This refused until 15 December 2026, and §6 of the offer letter is
+           why it did: a controlled handover carries two signatures, both of
+           them on the paper, so the photograph of that paper is the only
+           evidence either was given. A Schedule II row recorded here now
+           has a stamped receipt and nothing showing the transfer.
+
+           It is asserted rather than left untested because this is the
+           sharpest edge of the change and somebody reading the suite should
+           find it stated, not discover it at a door. */
         const ada = await courierAgent('ada.courier');
         const order = await pickedUpOrder({ controlled: true });
         const res = await ada.post(`${ORDERS}/${order.id}/deliver`).send({
             signedName: 'Ines Vargas',
             stampedReceiptFileId: await storedFileOf('stamped_receipt'),
         });
-        expect(res.status).toBe(400);
-        expect(res.body.need).toContain('courierFormFileId');
+        expect(res.status, JSON.stringify(res.body)).toBe(201);
+        expect((await detail(order.id)).body.status).toBe('delivered');
     });
 
-    it('keeps ID compulsory where the form is stamped ID Required', async () => {
-        /* A controlled order whose list ALSO said ID Required. The new
-           optional slots must not have relaxed the contract's own rule. */
+    it('takes a delivery on an ID Required order with or without the ID', async () => {
+        /* A controlled order whose list ALSO said ID Required: the strictest
+           combination the import can produce, and since 15 December neither
+           flag withholds the status. Both arms are asserted so the pair
+           cannot drift apart -- the photograph must still be accepted and
+           bound when it is there, which is the half that keeps the proof of
+           delivery working for every courier who does take one. */
         const ada = await courierAgent('ada.courier');
         const order = await pickedUpOrder({ controlled: true, idRequired: true });
         const without = await ada.post(`${ORDERS}/${order.id}/deliver`).send({
             signedName: 'Ines Vargas', courierFormFileId: await storedForm(),
         });
-        expect(without.status, 'ID Required still blocks').toBe(400);
+        expect(without.status, JSON.stringify(without.body)).toBe(201);
 
-        const withId = await ada.post(`${ORDERS}/${order.id}/deliver`).send({
+        const second = await pickedUpOrder({ controlled: true, idRequired: true });
+        const withId = await ada.post(`${ORDERS}/${second.id}/deliver`).send({
             signedName: 'Ines Vargas',
             courierFormFileId: await storedForm(),
             patientIdFileId: await storedFileOf('patient_id'),
@@ -321,21 +333,23 @@ describe('delivering', () => {
 
         const res = await ada.post(`${ORDERS}/${order.id}/deliver`)
             .send({ signedName: 'Ines Vargas' });
-        expect(res.status).toBe(400);
-        expect(res.body.code).toBe('deliver.formPhotographRequired');
-        expect(res.body.need).toContain('courierFormFileId');
+        expect(res.status, JSON.stringify(res.body)).toBe(201);
         /* Arriving stamps arrived_at without moving the status off
-           picked_up, so the property here is that it did NOT become
-           delivered rather than what it did become. */
-        expect((await detail(order.id)).body.status).not.toBe('delivered');
+           picked_up; the delivery is what moves it, and now it moves with
+           nothing attached. */
+        expect((await detail(order.id)).body.status).toBe('delivered');
     });
 
-    it('is not satisfied by a typed reason any more', async () => {
-        /* "Hands full; asked me to leave it on the table" used to be enough.
-           It is an explanation for an absent signature, and there is no
-           signature to explain -- what is missing now is the photograph of
-           the paper both parties signed, and no sentence substitutes for it.
-           A courier who cannot photograph it records a failed attempt. */
+    it('does not need the typed reason, and keeps it when it comes', async () => {
+        /* "Hands full; asked me to leave it on the table" explained an absent
+           SIGNATURE, back when a signature proved the handover. There has
+           been no signature to explain since 29 September, and since 15
+           December there is no photograph to excuse either -- the delivery
+           records regardless.
+
+           What the sentence still does is reach the pharmacy when they ask
+           who signed, so this asserts it survives the journey rather than
+           being quietly dropped now that nothing depends on it. */
         const order = await pickedUpOrder();
         const ada = await courierAgent('ada.courier');
         await ada.post(`${ORDERS}/${order.id}/arrive`).send({});
@@ -343,8 +357,8 @@ describe('delivering', () => {
             signedName: 'Ines Vargas',
             noSignatureReason: 'Hands full with a child; asked me to leave it on the table.',
         });
-        expect(res.status).toBe(400);
-        expect(res.body.code).toBe('deliver.formPhotographRequired');
+        expect(res.status, JSON.stringify(res.body)).toBe(201);
+        expect((await detail(order.id)).body.status).toBe('delivered');
     });
 
     it('takes the delivery once the form is photographed', async () => {
@@ -402,12 +416,37 @@ describe('delivering', () => {
         expect(d.body.custody.find((e) => e.type === 'arrived').reason).toMatch(/Recorded automatically/);
     });
 
-    it('refuses a name with no signature, and a signature with no name', async () => {
-        const order = await pickedUpOrder();
+    it('refuses a photograph with no name, and takes a name with no photograph', async () => {
+        /* HALF OF THIS FLIPPED ON 15 DECEMBER 2026 and the halves are worth
+           seeing beside each other, because what is left is the whole of the
+           remaining contract: the printed name is compulsory and nothing
+           else is.
+
+           A PHOTOGRAPH WITH NO NAME IS STILL REFUSED. Scope 1.2.8 wants the
+           name of the receiving personnel, and a picture of a form does not
+           reliably yield one -- the strokes on it are a signature, not a
+           legible name, which is why the field was never dropped when the
+           signature moved onto paper. It is also the one thing here that
+           cannot be supplied afterwards: /evidence appends photographs to a
+           finished stop, and there is no equivalent for the person.
+
+           A NAME WITH NO PHOTOGRAPH IS NOW TAKEN. It was refused with
+           `deliver.formPhotographRequired` until the status stopped waiting
+           on the evidence.
+
+           Two orders, because the second call would otherwise be refused for
+           being a second delivery rather than for the reason under test. */
+        const bare = await pickedUpOrder();
+        const nameless = await pickedUpOrder();
         const ada = await courierAgent('ada.courier');
-        expect((await ada.post(`${ORDERS}/${order.id}/deliver`).send({ signedName: 'Ines Vargas' })).status).toBe(400);
-        expect((await ada.post(`${ORDERS}/${order.id}/deliver`).send({ courierFormFileId: await storedForm() })).status).toBe(400);
-        expect((await detail(order.id)).body.status).toBe('picked_up');
+
+        expect((await ada.post(`${ORDERS}/${nameless.id}/deliver`)
+            .send({ courierFormFileId: await storedForm() })).status).toBe(400);
+        expect((await detail(nameless.id)).body.status).toBe('picked_up');
+
+        expect((await ada.post(`${ORDERS}/${bare.id}/deliver`)
+            .send({ signedName: 'Ines Vargas' })).status).toBe(201);
+        expect((await detail(bare.id)).body.status).toBe('delivered');
     });
 
     it('binds the photographed form to the order it proves', async () => {

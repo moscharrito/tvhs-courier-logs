@@ -769,47 +769,44 @@ export function createStopRouter({ client, storage }: { client: Client; storage:
 
         const projectId = req.project!.id;
 
-        /* ── The paper form, which is now the proof ──────────────────────
+        /* ── THE PHOTOGRAPH NO LONGER HOLDS THE STATUS ───────────────
          *
-         * THE PHOTOGRAPH, ON EVERY DELIVERY. Not only controlled ones.
+         * Asked for on 15 December 2026, for every delivery, controlled and
+         * ID Required included, and the breadth was the explicit choice: a
+         * courier who has handed the packages over must be able to say so.
          *
-         * This rule used to accept a photograph OR strokes OR a stated
-         * reason for neither, and almost every ordinary delivery took the
-         * middle branch -- not because anybody signed a screen, but because
-         * the app generated a mark from the typed name and sent that. A
-         * synthesised signature on a proof of delivery is worse than an
-         * empty space: it looks like evidence and it is not.
+         * TWO REFUSALS STOOD HERE AND BOTH ARE GONE.
          *
-         * So the marks are gone from every client and the photograph is the
-         * proof, which is also what the process actually is: the paper is
-         * signed at the counter and again at the door, and the app
-         * photographs it. A courier who cannot photograph it has not failed
-         * to fill in a field, they have failed to complete the handover --
-         * and "Could not deliver" is the honest record of that, with a
-         * reason, rather than a delivery with a gap in it. */
-        if (body.courierFormFileId === undefined) {
-            res.status(400).json({
-                error: 'Photograph the signed courier form before recording this delivery. '
-                    + 'If you cannot, record it as a failed attempt and say why.',
-                code: 'deliver.formPhotographRequired',
-                need: ['courierFormFileId'],
-            });
-            return;
-        }
+         * `deliver.formPhotographRequired` refused any delivery without a
+         * photograph of the signed courier form. `deliver.idRequired`
+         * refused one on an ID Required order without a photograph of the
+         * identification. Both answered 400, and a 400 at a door is a
+         * handover that happened and a record that says it did not.
+         *
+         * WHAT THIS COSTS, written down because it is not small and it was
+         * accepted knowingly. The form photograph is what proves the
+         * handover -- the signature moved onto the pharmacy's paper on 29
+         * September and the photograph became the only record of it. §6 of
+         * the courier offer letter promises a documented two-signature
+         * handoff on controlled items, and both of those signatures are on
+         * that paper: a Schedule II delivery recorded here with no
+         * photograph is the record a DEA question would be answered from,
+         * and it evidences neither signature. The identification photograph
+         * was the pharmacy's own instruction -- they stamp the form because
+         * the medication may only go to somebody who proved who they are --
+         * so a delivery recorded without it asserts a check nobody made.
+         *
+         * WHAT STILL HOLDS. The photographs are still offered on the screen,
+         * still travel with the delivery through the outbox, and are still
+         * the proof of delivery when they arrive; /evidence still appends a
+         * better one afterwards. Nothing about the filing changed. What
+         * changed is that their absence no longer blocks the outcome.
+         *
+         * AND WHAT IS DELIBERATELY NOT TOUCHED: the Medicare check below. It
+         * is not a photograph gate. It refuses a patient-only handover to an
+         * unnamed person with nothing said about it, and what it asks for is
+         * a sentence, which a courier at a door can always give. */
 
-        /* ── ID Required ────────────────────────────────────────────────
-         *
-         * Refused rather than recorded-and-flagged. The pharmacy stamped the
-         * form because this medication may only go to a person who proved
-         * who they are, and a delivery recorded without that photograph is a
-         * record asserting something nobody checked. */
-        if (order.id_required && body.patientIdFileId === undefined) {
-            res.status(400).json({
-                error: 'This delivery is marked ID Required. Photograph the recipient\'s identification before recording it.',
-                code: 'deliver.idRequired',
-            });
-            return;
-        }
 
         /* ── Medicare: the patient, and nobody else ─────────────────────
          *
@@ -867,13 +864,16 @@ export function createStopRouter({ client, storage }: { client: Client; storage:
          * with no evidence of either signature. The escape exists for an
          * ordinary handover because a counter may genuinely have no form; a
          * controlled item does not move without one. */
-        /* NOTHING LEFT TO CHECK HERE. This refused a controlled delivery
-           without the photograph, which the universal check above now
-           refuses for every delivery. Kept as a note rather than deleted
-           silently, because §6 of the offer letter is the reason the
-           stricter rule exists and that reasoning should not vanish with
-           the branch: a controlled handover carries two signatures, both on
-           the paper, and the photograph is the only record of either. */
+        /* NOTHING LEFT TO CHECK HERE, AND SINCE 15 DECEMBER NOTHING ABOVE
+           EITHER. This refused a controlled delivery without the
+           photograph; the universal check that replaced it was removed in
+           turn when the status stopped waiting on the photograph at all.
+           The paragraphs above are kept rather than deleted with the
+           branches, because §6 of the offer letter is why the stricter rule
+           existed and it is now the measure of what was given up: a
+           controlled handover carries two signatures, both on the paper,
+           and the photograph is the only record of either. Read them as
+           the cost of the current rule, not as a description of it. */
 
         if (handling.signatureRequired
             && handling.signatureRule === 'patient_only'

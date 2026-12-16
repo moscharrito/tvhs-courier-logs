@@ -4,10 +4,21 @@
  * paper form, and a photograph of identification where the form is stamped
  * ID Required.
  *
- * The property most of these are really testing is that the system REFUSES
+ * The property most of these were really testing is that the system REFUSES
  * rather than records-and-flags. A delivery written down without the thing
  * the pharmacy asked for is a record asserting something nobody checked, and
- * it is worse than no delivery at all because it looks complete. */
+ * it is worse than no delivery at all because it looks complete.
+ *
+ * THAT THESIS WAS OVERRULED ON 15 DECEMBER 2026, for every delivery. The
+ * status now follows the courier's tap and the photographs no longer hold it
+ * -- so the refusals below became records, and the assertions flipped with
+ * them. The reasoning above is kept because it is still the right objection;
+ * it was heard and decided against, and the delivery screen was judged to be
+ * the wrong place to enforce it.
+ *
+ * The answer to "it looks complete" is now the proof of delivery, which says
+ * in words when no photograph was recorded. The last test in this file is
+ * what holds that sentence in place. */
 
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
 import { startServer } from './helpers/server.mjs';
@@ -85,27 +96,54 @@ describe('the signed paper form', () => {
         expect(Number(file.order_id)).toBe(order.id);
     });
 
-    it('refuses a handover with no photograph of the form', async () => {
+    it('records a handover with no photograph of the form', async () => {
+        /* INVERTED ON 15 DECEMBER 2026, and this assertion is where the
+           change lives. It demanded 400 and `deliver.formPhotographRequired`
+           from 29 September, when the signature moved onto the pharmacy's
+           paper and the photograph became the only proof of a handover.
+
+           The instruction was that the status must follow the courier's
+           tap, on every delivery. What the old assertion protected -- that a
+           delivery claiming a signed form has one behind it -- is now
+           protected only by the courier taking the picture, and the file
+           checks further down still refuse a photograph that is merely
+           CLAIMED. The absence of one is what stopped being refused. */
         const { order, ada } = await atTheDoor();
         const res = await ada.post(`${ORDERS}/${order.id}/deliver`).send({ signedName: 'Ines Vargas' });
-        expect(res.status).toBe(400);
-        expect(res.body.code).toBe('deliver.formPhotographRequired');
-        expect((await orderRow(order.id)).status).not.toBe('delivered');
+        expect(res.status, JSON.stringify(res.body)).toBe(201);
+        expect((await orderRow(order.id)).status).toBe('delivered');
     });
 
-    it('no longer accepts a stated reason in place of the photograph', async () => {
-        /* THIS TEST USED TO ASSERT THE OPPOSITE, AND THE CHANGE IS THE POINT.
-           "Recipient was behind a screen door" was a reason for an absent
-           SIGNATURE, from when a signature was what proved a handover. The
-           signature is on paper now and the photograph is the proof, and no
-           sentence stands in for a photograph -- a courier who cannot take
-           one has not completed the handover, and the record for that is a
-           failed attempt. */
+    it('leaves nothing bound to the delivery when there was no photograph', async () => {
+        /* The other half of it: recording without a picture must not invent
+           one. A proof of delivery that renders an empty frame is worse than
+           one that plainly has no form behind it. */
+        const { order, ada } = await atTheDoor();
+        await ada.post(`${ORDERS}/${order.id}/deliver`).send({ signedName: 'Ines Vargas' });
+        const files = await client.execute({
+            sql: `SELECT id FROM files WHERE order_id = ? AND kind = 'courier_form'`,
+            args: [order.id],
+        });
+        expect(files.rows.length).toBe(0);
+    });
+
+    it('does not need a stated reason in place of the photograph either', async () => {
+        /* THIS TEST HAS NOW ASSERTED ALL THREE POSITIONS, which is worth
+           seeing in one place. First it proved a typed reason could stand in
+           for an absent SIGNATURE. Then, when the signature moved onto paper
+           and the photograph became the proof, it proved the same sentence
+           no longer bought anything and the delivery was refused. Now it
+           proves the delivery is taken whether or not the sentence is sent,
+           because nothing is being excused: the record simply follows the
+           courier.
+
+           The field is still accepted, still stored, and still read by the
+           pharmacy when they ask who signed. It is no longer load-bearing. */
         const { order, ada } = await atTheDoor();
         const res = await ada.post(`${ORDERS}/${order.id}/deliver`)
             .send({ signedName: 'Ines Vargas', noSignatureReason: 'Recipient was behind a screen door and would not open it.' });
-        expect(res.status).toBe(400);
-        expect(res.body.code).toBe('deliver.formPhotographRequired');
+        expect(res.status, JSON.stringify(res.body)).toBe(201);
+        expect((await orderRow(order.id)).status).toBe('delivered');
     });
 
     it('refuses a photograph that never finished uploading', async () => {
@@ -137,18 +175,67 @@ describe('the signed paper form', () => {
 /* -------------------------------------------------------- ID Required */
 
 describe('ID Required', () => {
-    it('refuses the delivery without a photograph of identification', async () => {
-        /* Refused, not recorded-and-flagged. The pharmacy stamped the form
-           because this may only go to somebody who proved who they are. */
+    it('records the delivery without a photograph of identification', async () => {
+        /* INVERTED ON 15 DECEMBER 2026, and this is the inversion that costs
+           the most. `deliver.idRequired` refused this from the start, and it
+           was not our rule: the pharmacy stamps the form because the
+           medication may only go to somebody who proved who they are, so a
+           delivery recorded without the photograph asserts a check nobody
+           can show was made.
+
+           It was removed with the breadth explicitly chosen -- every
+           delivery, no exceptions -- because a courier stopped at a door has
+           already handed the packages over. The flag itself is untouched and
+           still on the order, still shown on the screen, still asked for.
+           Only the refusal is gone. */
         const { order, ada } = await atTheDoor({ idRequired: true });
         const form = await storedFile('courier_form');
 
         const res = await ada.post(`${ORDERS}/${order.id}/deliver`)
             .send({ signedName: 'Ines Vargas', courierFormFileId: form });
 
-        expect(res.status).toBe(400);
-        expect(res.body.code).toBe('deliver.idRequired');
-        expect((await orderRow(order.id)).status).not.toBe('delivered');
+        expect(res.status, JSON.stringify(res.body)).toBe(201);
+        expect((await orderRow(order.id)).status).toBe('delivered');
+    });
+
+    it('says on the proof of delivery that no photograph was recorded', async () => {
+        /* THE SENTENCE THAT REPLACED THE REFUSAL, asserted end to end rather
+           than as a unit on the string, because its whole purpose is to
+           reach a reader holding the document.
+
+           Before 15 December this note was the empty string whenever there
+           was no photograph, and that silence was safe only because
+           /deliver would not record a handover without one. With the
+           refusal gone, the silence would have been a proof of delivery
+           asserting a handover with nothing said about the evidence for it,
+           and a pharmacy could not tell a picture never taken from one
+           taken and lost. */
+        const { order, ada } = await atTheDoor();
+        await ada.post(`${ORDERS}/${order.id}/deliver`).send({ signedName: 'Ines Vargas' });
+
+        const pdf = await admin.get(`${ORDERS}/${order.id}/pod.pdf`).buffer(true).parse((res, cb) => {
+            const chunks = [];
+            res.on('data', (c) => chunks.push(c));
+            res.on('end', () => cb(null, Buffer.concat(chunks)));
+        });
+        expect(pdf.status, 'the document still builds without a photograph').toBe(200);
+
+        const text = [...pdf.body.toString('latin1').matchAll(/\(((?:\\.|[^\\()])*)\)\s*Tj/g)]
+            .map((m) => m[1].replace(/\\([()\\])/g, '$1'))
+            .join('\n');
+        expect(text).toContain('No photograph of the signed form has been recorded for this delivery yet.');
+    });
+
+    it('still says ID Required on the order afterwards', async () => {
+        /* The refusal went; the fact did not. Whoever reads this delivery
+           back has to be able to see that identification was asked for and
+           find no photograph of it, rather than see an ordinary stop. */
+        const { order, ada } = await atTheDoor({ idRequired: true });
+        await ada.post(`${ORDERS}/${order.id}/deliver`)
+            .send({ signedName: 'Ines Vargas', courierFormFileId: await storedFile('courier_form') });
+        const row = await orderRow(order.id);
+        expect(row.status).toBe('delivered');
+        expect(Number(row.id_required)).toBe(1);
     });
 
     it('accepts it with one', async () => {

@@ -869,13 +869,39 @@ const hasPhoto = opts.hasPhoto ?? events.rows.some(
                the photograph exists and where to look, which is the portal
                beside the download button, rather than leaving a reader to
                wonder whether one was ever taken. */
+            /* ── AND SAY WHEN THERE IS NONE ──────────────────────────
+             *
+             * This was the empty string until 15 December 2026, and the
+             * silence was safe only because it could not happen on a
+             * handover: /deliver refused a delivery with no photograph of
+             * the signed form, so every delivered order had one. That
+             * refusal was removed the same day, and without this line a
+             * proof of delivery would assert the handover and say nothing
+             * whatever about the evidence for it -- leaving a reader unable
+             * to tell a photograph that was never taken from one that was
+             * taken and lost. The same failure the sort bench had: hiding
+             * something and never having it look identical.
+             *
+             * "YET", because the absence is not necessarily final. /evidence
+             * appends a photograph to a finished stop and the proof takes
+             * the newest of each kind, so a form photographed late still
+             * lands on this document -- and a pharmacy reading this sentence
+             * is being told what to ask for, not told the record is closed.
+             *
+             * ONLY ON A HANDOVER. An attempt keeps the empty string: there
+             * is often nothing to photograph at a door nobody answered, the
+             * attempt sheet has its own status elsewhere in this file, and a
+             * missing-photograph line on a dry run would read as a failing
+             * on the courier's part rather than a fact about the address. */
             note: hasPhoto
                 ? opts.photoAvailable
                     ? handedOver
                         ? 'A photograph taken at the delivery is included with this document.'
                         : 'A photograph taken at the attempt is included with this document.'
                     : 'A photograph was taken at the door. File storage is not configured, so it cannot be shown.'
-                : '',
+                : handedOver
+                    ? 'No photograph of the signed form has been recorded for this delivery yet.'
+                    : '',
         },
     };
 }
