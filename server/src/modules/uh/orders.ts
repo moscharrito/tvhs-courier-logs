@@ -269,6 +269,7 @@ interface OrderRow {
     pickup_at: string | null; arrived_at: string | null; delivered_at: string | null;
     assigned_to_username: string | null; assigned_at: string | null;
     picked_up_by: string; received_by: string; failure_reason: string; returned_at: string | null;
+    no_signature_reason: string;
     returned_to_site_id: number | null; returned_by: string;
     dedupe_key: string; status: string; created_at: string | null; updated_at: string | null;
     /** The first attempt, when this row is the second one. Written only by
@@ -405,6 +406,16 @@ const present = (o: OrderRow) => ({
     assignedAt: o.assigned_at,
     pickedUpBy: o.picked_up_by,
     receivedBy: o.received_by,
+    /* WHY NOBODY SIGNED, and the only thing that tells a doorstep drop from
+       a handover with nobody's name on it (16 December 2026).
+     *
+     * Both leave `received_by` empty, and until the delivery screen started
+     * chasing a missing name that difference cost nothing. Now it decides
+     * what the stop is chased FOR: a doorstep delivery has nobody to name
+     * by definition and wants its photograph, a handover wants the person.
+     * Getting it wrong means nagging a driver for a name that cannot
+     * exist, which is how a warning becomes wallpaper. */
+    noSignatureReason: o.no_signature_reason,
     failureReason: o.failure_reason,
     sla: evaluateSla({
         status: o.status as OrderStatus,

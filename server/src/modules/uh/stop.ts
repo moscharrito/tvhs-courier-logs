@@ -297,6 +297,27 @@ const Deliver = z.object({
 
 const Doorstep = z.object({
     ...Where,
+    /* ── BOTH STILL COMPULSORY, AND THAT IS NOT AN OVERSIGHT.
+     *
+     * `deliver` and `attempt` stopped waiting for their paperwork on 15 and
+     * 16 December: the outcome is recorded on the tap and the name, the
+     * reason and the photographs follow through /:id/proof. This route was
+     * deliberately left out of that, and the reason is worth stating so the
+     * next person does not read the inconsistency as a gap.
+     *
+     * On a handover there is a person, a name and a signature on paper, so
+     * the photograph is corroboration and the stop is still evidenced
+     * without it. Here there is nobody. The picture of the porch IS the
+     * delivery -- it is the only thing between the record and an
+     * unsupported claim that medication was left somewhere -- and the
+     * reason is the only account of why it was left at all. A doorstep drop
+     * recorded bare evidences nothing whatever.
+     *
+     * AND IT COSTS NOTHING TO KEEP, which is what settles it: Addendum 2
+     * clause 4 forbids leaving a package unattended, the route is refused
+     * outright for University Health, and the button is not shown there.
+     * There is no driver standing at a door being held up by this rule.
+     */
     /** The photo, uploaded through the file service first. */
     fileId: z.number().int().positive(),
     /** Why nobody signed. Not optional: a blank here is an unexplained gap
@@ -402,6 +423,10 @@ const Proof = z.object({
     patientIdFileId: z.number().int().positive().optional(),
     stampedReceiptFileId: z.number().int().positive().optional(),
     exceptionFileId: z.number().int().positive().optional(),
+    /* NO `noSignatureReason` HERE, and no doorstep photograph either. A
+       stop left at the door still records its picture and its reason with
+       the outcome, because that pair is the entire evidence for it -- see
+       the Doorstep schema above. Nothing can arrive here needing them. */
     /** The driver's own words, kept on the custody chain. */
     note: z.string().trim().max(300).default(''),
 }).refine(

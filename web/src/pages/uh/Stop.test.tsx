@@ -64,6 +64,7 @@ const routes = (over: Record<string, unknown> = {}) => ({
      * Tests that care what was sent override them. */
     [`POST ${ORDER}/deliver`]: { status: 201, body: { status: 'delivered' } },
     [`POST ${ORDER}/attempt`]: { status: 201, body: { status: 'failed' } },
+    [`POST ${ORDER}/doorstep`]: { status: 201, body: { status: 'delivered' } },
     [`POST ${ORDER}/proof`]: { status: 201, body: { status: 'delivered', filled: [] } },
     ...over,
 });
@@ -85,6 +86,11 @@ async function openHandover() {
 async function openCouldNotDeliver() {
     fireEvent.click(screen.getByRole('button', { name: 'Could not deliver' }));
     await screen.findByRole('heading', { name: 'Could not deliver' });
+}
+
+async function openLeftAtTheDoor() {
+    fireEvent.click(await screen.findByRole('button', { name: 'Left at the door' }));
+    await screen.findByLabelText(/Photo of where you left it/);
 }
 
 /* Where the router thinks we are. The screen navigates on its own now --
@@ -480,14 +486,54 @@ describe('Stop', () => {
         expect(screen.getByRole('button', { name: 'Give the reason' })).toBeInTheDocument();
     });
 
-    it('says what walking away from the form costs', async () => {
+    it('offers no way out of the form, because there is nothing to come out of', async () => {
+        /* IT HAD ONE UNTIL 16 DECEMBER: "Leave it for now", with a line
+         * saying the delivery stayed recorded with nobody's name on it.
+         * Removed on instruction, and the reasoning is worth keeping
+         * because the button read as the careful choice.
+         *
+         * It escaped nothing. The outcome was recorded by the tap before
+         * this form opened, so the button was a second and softer way to
+         * finish, sitting directly under the one the driver came here to
+         * press. A driver with nothing to add leaves by the tab bar, and
+         * the stop chases itself the next time it is opened.
+         *
+         * "Back" IS ASSERTED ABSENT TOO, and that is the half worth a test:
+         * it is still rendered when this form is deciding the outcome, so a
+         * condition flipped the wrong way would put a control here that
+         * reads as "undo" on a delivery that cannot be undone. */
         renderStop();
         await screen.findByRole('heading', { name: 'Stop' });
         await openHandover();
-        /* NOT "Back". Back implies the tap can be taken back, and it cannot:
-           the delivery is recorded. The button says what it leaves behind. */
-        expect(screen.getByRole('button', { name: /Leave it for now/ })).toBeInTheDocument();
-        expect(screen.getByText(/stays recorded with no name against it/)).toBeInTheDocument();
+        expect(screen.queryByRole('button', { name: /Leave it for now/ })).toBeNull();
+        expect(screen.queryByRole('button', { name: 'Back' })).toBeNull();
+        expect(screen.queryByText(/stays recorded with no name against it/)).toBeNull();
+    });
+
+    it('does not nag a doorstep delivery for a name nobody ever gave', async () => {
+        /* A LIVE DEFECT FOR THE FEW HOURS BETWEEN TWO CHANGES, and the
+         * reason this test exists at all.
+         *
+         * /doorstep writes `received_by = ''` on purpose: nobody took it.
+         * The chase added with the handover read that as "nobody is
+         * recorded as having taken this" and nagged every doorstep delivery
+         * ever recorded for the name of a person who, by definition, does
+         * not exist -- which is how a warning becomes wallpaper and the
+         * real ones stop being read.
+         *
+         * The reason is what tells them apart, and every doorstep row
+         * written before 16 December has one, because it was compulsory
+         * until then. */
+        renderStop(routes({
+            [`GET ${ORDER}`]: order({
+                status: 'delivered',
+                receivedBy: '',
+                noSignatureReason: 'Nobody answered, left inside the screen door',
+                arrivedAt: '2026-09-12T17:40:00.000Z',
+            }),
+        }));
+        await screen.findByRole('heading', { name: 'Delivered' });
+        expect(screen.queryByText(/Nobody is recorded as having taken this/)).toBeNull();
     });
 
     it('sends the bare delivery when there is no photograph to send', async () => {
@@ -645,7 +691,7 @@ describe('Stop', () => {
             [`POST ${ORDER}/doorstep`]: { status: 201, body: { status: 'delivered', photoFileId: 9 } },
         });
         await screen.findByRole('heading', { name: 'Stop' });
-        fireEvent.click(await screen.findByRole('button', { name: 'Left at the door' }));
+        await openLeftAtTheDoor();
 
         const photo = new File(['pretend jpeg bytes'], 'door.jpg', { type: 'image/jpeg' });
         fireEvent.change(screen.getByLabelText(/Photo of where you left it/), { target: { files: [photo] } });
@@ -654,7 +700,12 @@ describe('Stop', () => {
 
         /* A doorstep delivery always goes through the offline queue: the photo
            has to be in the bucket before the delivery is claimed, and that is
-           the queue's job whether or not there is signal right now. */
+           the queue's job whether or not there is signal right now.
+
+           AND IT STILL DECIDES ITS OWN OUTCOME, where the handover and the
+           dry run stopped doing so on 15 and 16 December. The picture and
+           the reason are the only evidence this outcome has, so they travel
+           with it. See the Doorstep schema in stop.ts. */
         await waitFor(() => expect(screen.getByText('Order status sent to dispatch.')).toBeInTheDocument());
         const expected = ['POST /api/projects/uh/uh/files', 'PUT https://bucket.example/put?sig=x', 'POST /api/projects/uh/uh/files/9/stored', `POST ${ORDER}/doorstep`];
         await waitFor(() => expect(calls.filter((c) => expected.includes(c))).toEqual(expected));
@@ -689,7 +740,7 @@ describe('Stop', () => {
             'GET /api/projects/uh/uh/files/status/check': { available: false, reason: 'S3 is not configured' },
         });
         await screen.findByRole('heading', { name: 'Stop' });
-        fireEvent.click(await screen.findByRole('button', { name: 'Left at the door' }));
+        await openLeftAtTheDoor();
 
         expect(await screen.findByText(/photo storage is not switched on yet/)).toBeInTheDocument();
         expect(screen.getByRole('button', { name: 'Record the delivery' })).toBeDisabled();
@@ -974,6 +1025,15 @@ describe('Stop', () => {
            looking at the delivery they came back to, not at a row that did
            not exist a moment ago. */
         expect(screen.getByTestId('location')).toHaveTextContent('/projects/uh/orders/21/stop');
+        /* ── AND THE DELIVERY IS RECORDED BY THIS TAP TOO (16 December).
+         *
+         * The driver tapped "Handed over" on a stop they had written off,
+         * which is the same statement as tapping it on a live one. It used
+         * to open the form and leave the stop failed until they typed a
+         * name; `redeliver` moves no status, so without this the one route
+         * back to a door was the one that still made them earn it. */
+        await waitFor(() => expect(bodyOf(fn, `POST ${ORDER}/deliver`)).toBeDefined());
+        expect(bodyOf(fn, `POST ${ORDER}/deliver`).signedName).toBeUndefined();
     });
 
     it('still follows a server that creates one, so a deploy does not strand a driver', async () => {

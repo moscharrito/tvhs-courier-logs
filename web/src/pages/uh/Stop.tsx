@@ -55,6 +55,11 @@ interface OrderDetail {
      * anything is missing. */
     receivedBy?: string;
     failureReason?: string;
+    /* WHY NOBODY SIGNED, and the only thing that tells a doorstep drop from
+       a handover nobody has named: both leave `receivedBy` empty. Without
+       it the chase below nags for the name of a person who, on a stop left
+       at the door, does not exist. */
+    noSignatureReason?: string;
     packages: Package[];
 }
 
@@ -372,7 +377,15 @@ export function Stop() {
      * filled in -- and on a dry run it says why it matters, because a dry
      * run with no reason is a billed line that appears under no heading in
      * University Health's own failure report. */
-    const missing = order.status === 'delivered' && (order.receivedBy ?? '') === ''
+    /* A DOORSTEP DROP IS NOT AN UNNAMED HANDOVER, and conflating them was a
+       live defect for the few hours between the two changes: /doorstep
+       writes `received_by = ''` deliberately -- nobody took it -- so the
+       first version of this chase nagged every doorstep delivery ever
+       recorded for the name of a person who does not exist. The reason is
+       what tells them apart, and every doorstep row written before today
+       has one, because it was compulsory until today. */
+    const explained = (order.noSignatureReason ?? '') !== '';
+    const missing = order.status === 'delivered' && (order.receivedBy ?? '') === '' && !explained
         ? 'Nobody is recorded as having taken this. Add the name.'
         : order.status === 'failed' && (order.failureReason ?? '') === ''
             ? 'No reason is recorded for this dry run. It is billed either way, so add one.'
@@ -493,6 +506,13 @@ export function Stop() {
      * and that is all of them until somebody says otherwise. The blank is
      * stored as a blank. See the reasonCode schema in stop.ts, and the
      * price of leaving it blank on `attempted` in lifecycle.ts. */
+    /* ── NOT "LEFT AT THE DOOR", and that is deliberate rather than
+     * unfinished. Its photograph and its reason are the entire evidence
+     * that outcome has -- there is no person, no name and no signature --
+     * so they still travel with it. Addendum 2 clause 4 forbids leaving a
+     * package unattended anyway, the server refuses the route outright on
+     * this contract and the button is not shown, so no driver is held up
+     * by the difference. See the Doorstep schema in stop.ts. */
     const recordThenCollect = async (what: 'deliver' | 'attempt') => {
         const body = what === 'deliver'
             ? {}
@@ -711,7 +731,12 @@ export function Stop() {
                    handed back. No navigation -- they are already on it --
                    so the form simply appears under their thumb. */
                 setReopened(true);
-                setChoice('deliver');
+                /* AND THE DELIVERY GOES DOWN ON THIS TAP TOO (16 December).
+                   The driver tapped "Handed over" on a stop they wrote off;
+                   that is the same statement as tapping it on a live one and
+                   it records the same way. `redeliver` moves no status, so
+                   this is what turns the trip back into a delivery. */
+                await recordThenCollect('deliver');
             } else {
                 /* A server still on the old build, which answers with an
                    order it created. Kept so a deploy in progress does not
@@ -1458,22 +1483,34 @@ export function Stop() {
                                         order.idRequired === true && idPhoto === null ? 'No photo of the identification.' : '',
                                     ].filter(Boolean).join(' ') || `Handed to ${signedName.trim()}`}
                             />
-                            {/* SAYS WHAT LEAVING COSTS. The delivery is recorded
-                                either way -- that is the point of the tap -- but
-                                walking away here leaves a handover with nobody's
-                                name on it, and the driver is the only person who
-                                can still fix that. */}
-                            <CardButton
-                                title={collecting === 'deliver' ? 'Leave it for now' : 'Back'}
-                                tone="quiet"
-                                compact
-                                disabled={busy}
-                                detail={collecting === 'deliver' ? 'The delivery stays recorded with no name against it.' : undefined}
-                                onClick={() => {
-                                    if (collecting === 'deliver') { setCollecting(null); setFinished(true); return; }
-                                    setChoice(null);
-                                }}
-                            />
+                            {/* ── NO WAY OUT OF THE FORM, AND NONE IS NEEDED.
+                                It carried "Leave it for now" with a line saying
+                                the delivery stayed recorded with nobody's name
+                                on it. Removed 16 December on instruction: the
+                                outcome is already down, so the button was not
+                                an escape from anything -- it was a second,
+                                softer way to finish that sat under the one the
+                                driver came here to press. The tab bar is the
+                                way off this screen if they have nothing to add,
+                                and the stop then chases itself the next time it
+                                is opened. See `missing` above.
+
+                                STILL SHOWN WHEN THIS FORM IS DECIDING THE
+                                OUTCOME, which is the one path that still does:
+                                ?handover=1 against a server old enough to have
+                                created a second order. There "Back" means the
+                                delivery has not happened yet, and taking it
+                                away would be a screen with no way out of
+                                itself. */}
+                            {collecting !== 'deliver' && (
+                                <CardButton
+                                    title="Back"
+                                    tone="quiet"
+                                    compact
+                                    disabled={busy}
+                                    onClick={() => setChoice(null)}
+                                />
+                            )}
                         </form>
                     )}
 
@@ -1695,19 +1732,19 @@ export function Stop() {
                                 disabled={!attemptReady}
                                 detail={attemptReady ? undefined : 'Choose a reason for every item first'}
                             />
-                            <CardButton
-                                title={collecting === 'attempt' ? 'Leave it for now' : 'Back'}
-                                tone="quiet"
-                                compact
-                                disabled={busy}
-                                detail={collecting === 'attempt'
-                                    ? 'It is billed as a dry run either way, with no reason against it.'
-                                    : undefined}
-                                onClick={() => {
-                                    if (collecting === 'attempt') { setCollecting(null); setFinished(true); return; }
-                                    setChoice(null);
-                                }}
-                            />
+                            {/* Gone for the same reason as the handover's, above.
+                                Nothing reaches this form without the dry run
+                                already being recorded, so the condition is
+                                belt and braces rather than a live path. */}
+                            {collecting !== 'attempt' && (
+                                <CardButton
+                                    title="Back"
+                                    tone="quiet"
+                                    compact
+                                    disabled={busy}
+                                    onClick={() => setChoice(null)}
+                                />
+                            )}
                         </form>
                     )}
                 </>
