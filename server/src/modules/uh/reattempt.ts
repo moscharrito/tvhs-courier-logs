@@ -4,11 +4,13 @@
  *   POST /api/projects/:pid/uh/orders/:id/redeliver   the driver is there
  *
  * ─────────────────────────────────────────────────────────────────────────
- * TWO DOORS INTO ONE THING, BECAUSE TWO DIFFERENT PEOPLE NEED IT.
+ * TWO DOORS INTO ONE THING, BECAUSE TWO DIFFERENT PEOPLE NEED IT -- AND
+ * SINCE 19 NOVEMBER THEY COME OUT IN TWO DIFFERENT PLACES.
  *
  * `reattempt` is a dispatch decision taken at a desk: this failed, send
  * somebody tomorrow. It may change the service type and the date, so it
- * asks for them.
+ * asks for them. It CREATES A SECOND ORDER, and everything under the next
+ * heading is about this route and no other.
  *
  * `redeliver` is a driver who is standing at the door NOW. They recorded a
  * dry run an hour ago, the patient rang the pharmacy back, and they have
@@ -18,18 +20,33 @@
  * the admin role. So the delivery that actually happened went unrecorded,
  * or worse, got recorded as a fiction on another stop.
  *
- * It creates the second attempt, puts it on their own run and assigns it
- * to them, and then gets out of the way: the driver records the handover
- * through the ordinary delivery screen, with the ordinary signature, photo
- * and identification rules. Nothing about what proves a delivery is
- * softened. What is softened is getting to the point of proving one.
+ * It CREATES NOTHING. It writes a note, finds the run the stop is already
+ * on, and answers 200 with the SAME order id -- a stop the driver is now
+ * allowed to deliver, because `delivered` has been reachable from `failed`
+ * since 19 November. The comment above that 200, at the foot of this file,
+ * is where the shape of the answer is argued; this is only the signpost.
  *
- * BOTH GO THROUGH createSecondAttempt BELOW. The whole argument of this
- * file -- a reattempt is a new delivery, never a reopened one -- is worth
- * nothing if there are two copies of it and somebody fixes one.
+ * THIS HEADER SAID THE OPPOSITE UNTIL 15 DECEMBER. It claimed `redeliver`
+ * "creates the second attempt, puts it on their own run and assigns it to
+ * them", and that both routes went through createSecondAttempt below. That
+ * stopped being true on 19 November and nobody came back up here. It is
+ * recorded rather than quietly deleted because the cost is on the record:
+ * it sent a reader of this file hunting for a second order id that does
+ * not exist, and the hunt was wasted work.
+ *
+ * ONLY THE DISPATCH ROUTE REACHES createSecondAttempt NOW. The warning the
+ * old text carried is still worth having, so: if `redeliver` ever needs to
+ * create an order again, it calls that function rather than growing its own
+ * copy. One argument, implemented once, or somebody fixes half of it.
+ *
+ * WHAT PROVES A DELIVERY IS NOT DECIDED HERE. Either way the driver records
+ * the handover through the ordinary delivery screen, under whatever that
+ * screen enforces on the day. This file softens none of it and promises
+ * nothing about it: the photograph stopped being compulsory on 15 December,
+ * and stop.ts is the only account of where those rules actually stand.
  *
  * ─────────────────────────────────────────────────────────────────────────
- * A REATTEMPT IS A NEW DELIVERY, NOT A REOPENED ONE.
+ * A DISPATCH REATTEMPT IS A NEW DELIVERY, NOT A REOPENED ONE.
  *
  * The obvious implementation is to set the failed order back to 'ready' and
  * send somebody out again. It is wrong for the reason returns.ts already
@@ -44,6 +61,21 @@
  * line, carrying reattempt_of_order_id back to the first. Both attempts are
  * true forever, and "how many deliveries needed two trips" becomes a question
  * with an answer instead of an argument.
+ *
+ * AND YET `redeliver` REOPENS, which is not a contradiction but a different
+ * set of facts. What divides them is whether the medication ever left the
+ * driver's custody. Dispatch reattempts tomorrow: the packages came back,
+ * went out again, travelled twice -- two deliveries, and the paragraphs
+ * above hold entirely. A driver who turns round at 3:30pm never gave them
+ * up; the same package reached the same door on the second knock. That is
+ * one delivery that took two trips, and billing it as a dry run plus a
+ * delivery would charge University Health twice for one journey.
+ *
+ * The divide is enforced and not merely described: `redeliver` refuses a
+ * stop whose `returned_at` is set, and refuses one that dispatch has
+ * already sent out as its own order. Both guards are below, with their
+ * reasoning. The moment the packages cross a counter, the only way back is
+ * the dispatch route and a new row.
  *
  * THE CLOCK RESTARTS, and that is the honest choice rather than the flattering
  * one. Inheriting the original deadline would mean a delivery that failed at
