@@ -60,6 +60,9 @@ import { createPatientTextsRouter } from './modules/uh/patient-texts';
 import { createOrdersRouter } from './modules/uh/orders';
 import { createReattemptRouter } from './modules/uh/reattempt';
 import { createStopRouter } from './modules/uh/stop';
+import { createPodEmailRouter, podEmailErrors } from './modules/uh/pod-email';
+import { createPodEmailDeps } from './core/podEmail/deps';
+import { createGmailSender, gmailSenderFromEnv } from './core/podEmail/gmailSender';
 import { createRunsRouter } from './modules/uh/runs';
 import { createOptimizer, unavailableOptimizer } from './core/routing/google-route-optimization';
 import { createSortRouter } from './modules/uh/sort';
@@ -527,6 +530,54 @@ export function bootLegacy(config: Config, database: Database, logger: Logger = 
        otherwise answer /:id/reattempt with a 404 from its own 404 handler. */
     legacy.app.use('/api/projects/:pid/uh/orders', requireProject, idempotent, createReattemptRouter({ client: database.client }));
     legacy.app.use('/api/projects/:pid/uh/orders', requireProject, createOrdersRouter({ client: database.client, storage: fileStorage }));
+
+    /* ── MAILING A DAY'S PROOFS OF DELIVERY TO UNIVERSITY HEALTH.
+     *
+     * Not under /orders: it is not addressed to one, and sitting beside the
+     * stop router's /:id would mean "pod-email" had to be matched before an
+     * order id for the rest of time.
+     *
+     * THE GMAIL CREDENTIALS ARE READ HERE AND NOT IN config.ts, which is the
+     * one departure from how every other service in this application is
+     * configured, so it is worth the sentence. GMAIL_SA_PRIVATE_KEY is a
+     * private key. The Config object is passed around, held by /health and
+     * is the obvious thing to dump when something is wrong, and a key that
+     * is never in it cannot be dumped out of it. gmailSenderFromEnv takes
+     * its environment as an argument, so this stays testable without one.
+     *
+     * A SERVER WITH NO GMAIL STILL BOOTS. The sender is null, the route
+     * answers 503 with a sentence naming the three variables, and the board
+     * and every other feature are untouched -- the same bargain core/files
+     * makes when there is no bucket. */
+    const gmail = gmailSenderFromEnv();
+    legacy.app.use(
+        '/api/projects/:pid/uh/pod-email',
+        requireProject,
+        createPodEmailRouter({
+            sender: gmail?.sender ?? null,
+            deps: createPodEmailDeps({
+                client: database.client,
+                storage: fileStorage,
+                sendMail: gmail
+                    ? createGmailSender(gmail)
+                    : async () => { throw new Error('Gmail is not configured'); },
+            }),
+            /* Every pharmacy with something to show that day. The button on
+               the date header sends all of them, and a site with no finished
+               delivery is not a site with an empty report -- it is a site
+               that is not in the run. */
+            listSiteIds: async (projectId, serviceDate) => {
+                const rs = await database.client.execute({
+                    sql: `SELECT DISTINCT site_id FROM orders
+                           WHERE project_id = ? AND service_date = ? AND status IN ('delivered', 'failed')
+                           ORDER BY site_id`,
+                    args: [projectId, serviceDate],
+                });
+                return rs.rows.map((r) => Number(r['site_id']));
+            },
+        }),
+        podEmailErrors(),
+    );
     /* NO PICKUP ROUTER. Drivers stopped recording collections on 3 November:
        the server writes the custody event itself when a courier first acts on
        a delivery (modules/uh/order-events.ts), so the screen that recorded a

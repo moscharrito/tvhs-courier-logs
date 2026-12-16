@@ -1159,3 +1159,85 @@ export const listDrops = sqliteTable(
 );
 
 export type ListDrop = typeof listDrops.$inferSelect;
+
+/* ── EMAILING THE DAY'S PROOFS OF DELIVERY TO UNIVERSITY HEALTH.
+ *
+ * Dispatch picks a pharmacy and a date on the board and the server zips that
+ * day's PODs and mails them. These two tables are who it goes to and what
+ * went, and both depart from the design they arrived as (a Postgres sketch
+ * dated 16 December) for reasons worth recording, because the differences
+ * look like sloppiness otherwise.
+ *
+ * THE RECIPIENT LIST SHIPS EMPTY, and that is the important one. The sketch
+ * seeded six named University Health addresses straight into the migration.
+ * This repository is public and its history is not being rewritten, so a
+ * seeded address is a published address, permanently, and six of them name
+ * individual members of staff. The list is read from POD_EMAIL_RECIPIENTS at
+ * send time, falling back to this table for anyone who would rather keep it
+ * in the database; nothing populates it from a tracked file. See
+ * core/podEmail/deps.ts.
+ *
+ * `projectId` IS THE INTEGER, not the code 'uh'. Every other table in this
+ * file references projects.id, and a module that invented its own convention
+ * would be the one place a join needs explaining.
+ *
+ * `recipients` IS JSON, because SQLite has no array type and a comma-joined
+ * string cannot be read back without guessing about commas in addresses.
+ *
+ * `sentAt` IS WRITTEN BY THE APPLICATION as an ISO 8601 instant, not
+ * CURRENT_TIMESTAMP, whose 'YYYY-MM-DD HH:MM:SS' does not sort or compare
+ * against the ISO strings the rest of this schema stores. The ten-minute
+ * duplicate window is a string comparison against that column, so the two
+ * formats have to be the same one. */
+export const podEmailRecipients = sqliteTable(
+    'pod_email_recipients',
+    {
+        id: integer('id').primaryKey({ autoIncrement: true }),
+        projectId: integer('project_id').notNull().references(() => projects.id),
+        email: text('email').notNull(),
+        /** Cleared rather than deleted, so a removed address stays explicable. */
+        active: integer('active', { mode: 'boolean' }).notNull().default(true),
+        note: text('note').notNull().default(''),
+        createdAt: text('created_at').default(sql`CURRENT_TIMESTAMP`),
+    },
+    (t) => [
+        unique('pod_email_recipients_project_email_unique').on(t.projectId, t.email),
+        index('pod_email_recipients_project_idx').on(t.projectId, t.active),
+    ],
+);
+
+export type PodEmailRecipient = typeof podEmailRecipients.$inferSelect;
+
+/** One row per attachment sent, not per click: a day too big for one message
+ *  is several, each with its own id from Gmail, and a dispute about one part
+ *  is answered by the row for that part. A row is written whether the send
+ *  succeeded or threw, and `error` is which. */
+export const podEmailLog = sqliteTable(
+    'pod_email_log',
+    {
+        id: integer('id').primaryKey({ autoIncrement: true }),
+        projectId: integer('project_id').notNull().references(() => projects.id),
+        siteId: integer('site_id').notNull().references(() => sites.id),
+        serviceDate: text('service_date').notNull(),
+        part: integer('part').notNull().default(1),
+        parts: integer('parts').notNull().default(1),
+        /** The username of whoever pressed it, or the script that did. */
+        sentBy: text('sent_by').notNull(),
+        sentAt: text('sent_at').notNull(),
+        /** JSON array of addresses, as sent. Kept per row rather than read
+         *  back from the recipient table, which changes. */
+        recipients: text('recipients').notNull().default('[]'),
+        messageId: text('message_id'),
+        orderCount: integer('order_count').notNull().default(0),
+        fileCount: integer('file_count').notNull().default(0),
+        bytes: integer('bytes').notNull().default(0),
+        /** Delivered orders in this part with no proof on file. */
+        missingPod: integer('missing_pod').notNull().default(0),
+        error: text('error'),
+    },
+    (t) => [
+        index('pod_email_log_site_date_idx').on(t.projectId, t.siteId, t.serviceDate, t.sentAt),
+    ],
+);
+
+export type PodEmailLog = typeof podEmailLog.$inferSelect;

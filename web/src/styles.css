@@ -2211,3 +2211,9 @@ body {
     border-left-color: var(--izy-green, #166534);
     font-size: 1rem;
 }
+
+/* The action row of the "Email PODs to UH" dialog. izy-row-actions already
+   wraps and spaces them; this only pushes the pair to the right and keeps a
+   gap above, which is what every other confirm dialog here looks like.
+   On a narrow board the wrap does the work and they stack. */
+.izy-pod-email-actions { justify-content: flex-end; margin-top: 16px; }
