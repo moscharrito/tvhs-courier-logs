@@ -12,6 +12,7 @@
 import { Fragment, useCallback, useEffect, useState } from 'react';
 import { Link, useParams, useSearchParams } from 'react-router-dom';
 import { api } from '../../lib/api';
+import { EmailPodsButton } from '../../components/EmailPodsButton';
 import { clockFor, todayRange } from '../../lib/when';
 import { Loading } from '../../app/Loading';
 import { Pager, usePaged } from '../../app/Pager';
@@ -244,6 +245,7 @@ export function Orders() {
     /* Narrowed by the dates above it, so a counter that had nothing in the
        range is not offered as a way to find nothing. See PharmacyFilter. */
     const sites = usePharmacies(code, { from, to });
+
     /* The same filters the bundle route understands, under the names it
        reads them by. It shares none of this screen's vocabulary beyond the
        four below, so anything else -- the courier, the one search box, the
@@ -352,6 +354,18 @@ export function Orders() {
         setParams(next, { replace: true });
     };
     const get = (key: string) => params.get(key) ?? '';
+    /* ── WHAT "EMAIL PODS TO UH" IS LOOKING AT.
+     *
+     * One service date, which on this screen means the two date boxes
+     * holding the same value -- see the note beside them. A pharmacy if one
+     * is chosen, every pharmacy if not.
+     *
+     * The count is delivered plus failed from the server's own summary, not
+     * from the rows on screen: this list pages at 200 and the counts have to
+     * be of the whole filtered set or the button lies about a busy day. */
+    const oneDay = from !== '' && from === to ? from : '';
+    const podSiteId = get('siteId') !== '' ? Number(get('siteId')) : null;
+    const podCount = (summary?.byStatus['delivered'] ?? 0) + (summary?.byStatus['failed'] ?? 0);
 
     /* ── ONE DROPDOWN, TWO PARAMETERS ─────────────────────────────────────
      *
@@ -632,6 +646,45 @@ export function Orders() {
                         </>
                     ) : (
                         <span className="izy-muted">Export is off while searching by name</span>
+                    )}
+
+                    {/* ── SENDING THE DAY TO THE CLIENT, from the screen that
+                        already has the day on it.
+
+                        BOTH BUTTONS WANT ONE DATE, which is why they appear
+                        only when the two boxes hold the same one. The zip
+                        and the manifest are "this pharmacy, this service
+                        date"; a range would produce an attachment whose
+                        name is a lie and a manifest nobody can reconcile
+                        against an invoice line.
+
+                        The count is the server's own, over the same filters
+                        this screen is showing -- delivered plus failed, the
+                        two statuses that are billed and the two the server
+                        collects. Zero disables the button, because finding
+                        out there was nothing to send from a 404 is worse
+                        than being told before pressing it. */}
+                    {oneDay !== '' && summary !== null && (
+                        <>
+                            {podSiteId !== null && (
+                                <EmailPodsButton
+                                    code={code}
+                                    siteId={podSiteId}
+                                    pharmacy={sites.find((s) => s.id === podSiteId)?.name}
+                                    serviceDate={oneDay}
+                                    orderCount={podCount}
+                                />
+                            )}
+                            {/* Every counter that worked that day. Shown with
+                                no pharmacy chosen, because that is when it is
+                                the thing being asked for; beside a single
+                                pharmacy it reads as a wider version of the
+                                button next to it and gets pressed by
+                                mistake. */}
+                            {podSiteId === null && (
+                                <EmailPodsButton code={code} serviceDate={oneDay} orderCount={podCount} />
+                            )}
+                        </>
                     )}
                     <button className="izy-btn secondary" type="button" onClick={() => { void load(); }}>Refresh</button>
                 </div>

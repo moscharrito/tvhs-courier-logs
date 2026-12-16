@@ -114,6 +114,8 @@ laptop.
 
 Copy `server/.env.example` to `server/.env` (gitignored) and fill in the values. The entry point loads `.env` outside production, then validates the environment (`server/src/config.ts`) and refuses to start with a message naming every missing or invalid variable. With no `TURSO_DATABASE_URL` the server uses a local SQLite file at `server/courier_logs.db`.
 
+Four variables are read outside that validation: `GMAIL_SA_CLIENT_EMAIL`, `GMAIL_SA_PRIVATE_KEY`, `GMAIL_SENDER` and `POD_EMAIL_RECIPIENTS`, which emailing proofs of delivery uses. They are deliberately not part of the `Config` object, because one of them is a private key and the config is the obvious thing to dump when something is wrong. All four unset is a supported state: the server boots and the route answers 503 naming them.
+
 ## Tests
 
 `server/test` holds characterization tests for the TVHS API. Each test file boots the real server in-process against a throwaway SQLite file on a random port. Vitest runs files in separate processes, so in-memory state (such as the PIN throttle) does not leak between files.
@@ -450,6 +452,40 @@ Two things came out of running it:
 **Not cached.** The ticket asks for the document to be cached in S3. A copy takes about ten milliseconds to build, and a cached one is a second copy of PHI with its own lifetime and its own deletion problem. The generation time is asserted in a test so that if it ever stops being true, the decision gets revisited rather than quietly remaining wrong.
 
 Text that a base-14 font cannot draw is transliterated and the rest dropped, so an accented name prints plainly rather than breaking the file. The separators the application writes are mapped rather than dropped, which was found by rendering a page and reading it: "stat - Delivered" had been printing as "stat Delivered".
+
+### Emailing a day's proofs to University Health
+
+`POST .../uh/pod-email` with `{ siteId, serviceDate }`, or `{ serviceDate, allSites: true }` for every pharmacy that has a finished delivery that day. Dispatch presses it from the board header. The server collects every delivered and failed order for that pharmacy and date, pulls their photographs out of S3, renders each order's POD document, zips the lot with a `manifest.csv` and mails it from `contracts@izyglobalservices.com`. Admin and lead only; a courier gets a 403.
+
+**One row per attachment in `pod_email_log`,** whether the send succeeded or threw. A day too large for one message goes as several parts and each gets its own row and its own Gmail message id, so a dispute about one attachment is answered by the row for that attachment.
+
+**It refuses twice and both refusals can be overridden by someone who has read them.** A repeat inside ten minutes is a 409 — the common case is a double tap, not a decision. A day where more than a fifth of the delivered orders have no proof on file is a 422, because mailing that to the client as though it were complete is worse than mailing nothing; the screen shows the count and offers to send anyway.
+
+**The manifest carries order number, status, delivery time in Central, driver, failure reason and a file count — and nothing else.** No patient name, no address, no phone number, no MRN. Attachments are named `<order>_<kind>.<ext>` for the same reason: the zip travels by email, and a filename is the part a person reads before opening anything.
+
+**`core/podEmail/zipBuilder.ts` is the one place bytes pass through this server.** Everywhere else a photograph goes browser-to-S3 and comes back on a five-minute signed URL. An email attachment cannot be a URL that expires, so the pictures are fetched, held in memory for the length of the send and dropped — never to disk, never to a log.
+
+**Parts are capped at 18 MB, not 22.** Gmail's limit is 25 MB on the finished message and MIME attachments are base64, which is four bytes on the wire for every three in the file. 22 MB of zip encodes to about 29.3 MB and would be refused at send time, after everything had been fetched and zipped.
+
+**`npm run pod:backlog -- --from 2026-11-01 --to 2026-11-30 --dry-run`** prints what each date and pharmacy would send — orders, files, estimated bytes, parts — without sending. Without `--dry-run` it calls the service directly rather than over HTTP, sleeps five seconds between pharmacies and skips weekends unless `--include-weekends`.
+
+#### Setting up the Google delegation
+
+A Google Workspace service account with domain-wide delegation, scoped to `https://www.googleapis.com/auth/gmail.send` and nothing else, impersonating `contracts@izyglobalservices.com` and no other mailbox. There is no `googleapis` package: a signed JWT and two `fetch` calls are the whole client.
+
+1. In the Google Cloud console, create a project (or use an existing one) and **enable the Gmail API**.
+2. Create a **service account** in that project. No roles are needed — it is not accessing Google Cloud resources, only acting as a delegated Workspace identity.
+3. On the service account, **create a JSON key** and note its `client_email` and `private_key`.
+4. On the service account's details page, copy its **numeric Client ID** (the OAuth 2 client id, not the email).
+5. In the **Google Workspace Admin console**, go to *Security → Access and data control → API controls → Domain-wide delegation* and choose **Add new**.
+6. Paste the numeric Client ID, and for OAuth scopes enter exactly `https://www.googleapis.com/auth/gmail.send` — one scope, nothing broader. `gmail.compose` or `mail.google.com` would let the key read the mailbox.
+7. Authorise, then set `GMAIL_SA_CLIENT_EMAIL`, `GMAIL_SA_PRIVATE_KEY` (the PEM on one line, newlines escaped as `\n`) and `GMAIL_SENDER=contracts@izyglobalservices.com` in Render's environment.
+
+Delegation can take a few minutes to propagate; until it does the token exchange answers `unauthorized_client`, which the route surfaces verbatim.
+
+**Never commit the key.** It belongs in Render's environment and nowhere else — this repository is public, and a key that is pushed is compromised whatever is done afterwards. It is deliberately kept out of the `Config` object too, so it cannot be dumped out of one.
+
+**Recipients come from `POD_EMAIL_RECIPIENTS`,** comma separated, falling back to the `pod_email_recipients` table. The table ships empty and stays that way: the addresses are named members of University Health staff, and a list seeded into a migration in a public repository is a published list, permanently.
 
 ### The access matrix, and the holes it found
 

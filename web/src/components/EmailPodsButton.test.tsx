@@ -1,0 +1,162 @@
+/* "Email PODs to UH".
+ *
+ * The button is one POST, so most of what is worth testing is what happens
+ * around it: the two refusals the server can answer with, both of which are
+ * recoverable and neither of which is a failure, and the all-sites result
+ * list where one pharmacy can fail without the others doing so.
+ */
+
+import { afterEach, describe, it, expect, vi } from 'vitest';
+import { render, screen, fireEvent, waitFor } from '@testing-library/react';
+import { EmailPodsButton } from './EmailPodsButton';
+import { mockFetch } from '../test/setup';
+
+const POD = '/api/projects/uh/uh/pod-email';
+const STATUS = `${POD}/status?siteId=3&serviceDate=2026-12-14`;
+
+const ok = {
+    siteId: 3, pharmacy: 'Southeast', recipients: ['billing@example.org'], orders: 12,
+    missingPod: [], oversizeOrders: [],
+    results: [{ part: 1, parts: 1, messageId: 'g1', bytes: 3_000_000, orders: 12, files: 18, oversize: false, error: null }],
+};
+
+const one = (over = {}) => ({
+    code: 'uh', siteId: 3, pharmacy: 'Southeast', serviceDate: '2026-12-14', orderCount: 12, ...over,
+});
+
+afterEach(() => { vi.unstubAllGlobals(); });
+
+describe('EmailPodsButton', () => {
+    it('will not offer to send a day with nothing on it', () => {
+        mockFetch({ [`GET ${STATUS}`]: { sends: [] } });
+        render(<EmailPodsButton {...one({ orderCount: 0 })} />);
+        /* A 404 is a worse way to learn this than a disabled button that
+           says why. */
+        expect(screen.getByRole('button', { name: 'Email PODs to UH' })).toBeDisabled();
+    });
+
+    it('says what will go, and to whom, before it goes', async () => {
+        mockFetch({ [`GET ${STATUS}`]: { sends: [] }, [`POST ${POD}`]: ok });
+        render(<EmailPodsButton {...one()} />);
+        fireEvent.click(await screen.findByRole('button', { name: 'Email PODs to UH' }));
+        expect(screen.getByText(/12 delivered or undelivered orders/)).toBeInTheDocument();
+        expect(screen.getByText(/contracts@izyglobalservices.com/)).toBeInTheDocument();
+        expect(screen.getByText(/Southeast · 2026-12-14/)).toBeInTheDocument();
+    });
+
+    it('sends one pharmacy and one date, and reports what went', async () => {
+        const { bodies } = mockFetch({ [`GET ${STATUS}`]: { sends: [] }, [`POST ${POD}`]: ok });
+        render(<EmailPodsButton {...one()} />);
+        fireEvent.click(await screen.findByRole('button', { name: 'Email PODs to UH' }));
+        fireEvent.click(screen.getByRole('button', { name: 'Send' }));
+
+        await waitFor(() => expect(screen.getByText(/1 of 1 email sent/)).toBeInTheDocument());
+        expect(bodies[`POST ${POD}`]).toEqual({ siteId: 3, serviceDate: '2026-12-14', force: false });
+        expect(screen.getByText(/2.9 MB/)).toBeInTheDocument();
+    });
+
+    it('offers to send anyway when the server says the day is short of proofs', async () => {
+        /* THE 422 IS A QUESTION, NOT AN ERROR. Making somebody press the
+           same button twice and hope is how a guard turns into a shrug. */
+        let attempt = 0;
+        mockFetch({
+            [`GET ${STATUS}`]: { sends: [] },
+            [`POST ${POD}`]: () => (attempt++ === 0
+                ? { status: 422, body: { error: '4 of 12 delivered orders have no proof on file. Send anyway to proceed.' } }
+                : ok),
+        });
+        render(<EmailPodsButton {...one()} />);
+        fireEvent.click(await screen.findByRole('button', { name: 'Email PODs to UH' }));
+        fireEvent.click(screen.getByRole('button', { name: 'Send' }));
+
+        await waitFor(() => expect(screen.getByText(/4 of 12 delivered orders have no proof/)).toBeInTheDocument());
+        const again = await screen.findByRole('button', { name: 'Send anyway' });
+        fireEvent.click(again);
+        await waitFor(() => expect(screen.getByText(/1 of 1 email sent/)).toBeInTheDocument());
+    });
+
+    it('treats a repeat inside ten minutes the same way, because it is usually a second tap', async () => {
+        let attempt = 0;
+        const { bodies } = mockFetch({
+            [`GET ${STATUS}`]: { sends: [] },
+            [`POST ${POD}`]: () => (attempt++ === 0
+                ? { status: 409, body: { error: 'PODs for this pharmacy and date were sent in the last 10 minutes' } }
+                : ok),
+        });
+        render(<EmailPodsButton {...one()} />);
+        fireEvent.click(await screen.findByRole('button', { name: 'Email PODs to UH' }));
+        fireEvent.click(screen.getByRole('button', { name: 'Send' }));
+        await waitFor(() => expect(screen.getByText(/last 10 minutes/)).toBeInTheDocument());
+        fireEvent.click(screen.getByRole('button', { name: 'Send anyway' }));
+        await waitFor(() => expect(bodies[`POST ${POD}`]).toMatchObject({ force: true }));
+    });
+
+    it('shows a real failure as a failure, with no second button', async () => {
+        mockFetch({
+            [`GET ${STATUS}`]: { sends: [] },
+            [`POST ${POD}`]: { status: 503, body: { error: 'Emailing proofs is not configured on this server.' } },
+        });
+        render(<EmailPodsButton {...one()} />);
+        fireEvent.click(await screen.findByRole('button', { name: 'Email PODs to UH' }));
+        fireEvent.click(screen.getByRole('button', { name: 'Send' }));
+        await waitFor(() => expect(screen.getByText(/not configured on this server/)).toBeInTheDocument());
+        expect(screen.queryByRole('button', { name: 'Send anyway' })).toBeNull();
+    });
+
+    it('says when it last went, and offers a resend rather than a send', async () => {
+        mockFetch({
+            [`GET ${STATUS}`]: { sends: [{ sent_at: '2026-12-14T18:00:00.000Z', sent_by: 'a.lead', part: 1, parts: 1, message_id: 'g1', error: null }] },
+            [`POST ${POD}`]: ok,
+        });
+        render(<EmailPodsButton {...one()} />);
+        const btn = await screen.findByRole('button', { name: 'Resend PODs to UH' });
+        expect(screen.getAllByText(/Last sent .* by a\.lead/).length).toBeGreaterThan(0);
+        fireEvent.click(btn);
+        /* Said again inside the dialog, where the decision is made. */
+        expect(screen.getByText(/Sending again delivers a duplicate/)).toBeInTheDocument();
+    });
+
+    it('does not call a failed send the last send', async () => {
+        mockFetch({
+            [`GET ${STATUS}`]: { sends: [{ sent_at: '2026-12-14T18:00:00.000Z', sent_by: 'a.lead', part: 1, parts: 1, message_id: null, error: 'Gmail send error 403' }] },
+        });
+        render(<EmailPodsButton {...one()} />);
+        /* The row exists, so a naive "is there a row" would say it went. */
+        expect(await screen.findByRole('button', { name: 'Email PODs to UH' })).toBeInTheDocument();
+        expect(screen.queryByText(/Last sent/)).toBeNull();
+    });
+
+    it('lists every pharmacy, including the one that failed', async () => {
+        const { bodies } = mockFetch({
+            [`POST ${POD}`]: {
+                serviceDate: '2026-12-14',
+                sites: [
+                    { ...ok, siteId: 3, pharmacy: 'Southeast' },
+                    { siteId: 4, error: 'no delivered or failed orders for this pharmacy and date', status: 404 },
+                    { ...ok, siteId: 5, pharmacy: 'Pavilion', missingPod: [91, 92], oversizeOrders: [93] },
+                ],
+            },
+        });
+        render(<EmailPodsButton code="uh" serviceDate="2026-12-14" orderCount={40} />);
+        fireEvent.click(screen.getByRole('button', { name: 'Email every pharmacy to UH' }));
+        fireEvent.click(screen.getByRole('button', { name: 'Send' }));
+
+        await waitFor(() => expect(screen.getByText('Southeast')).toBeInTheDocument());
+        /* ONE COUNTER'S FAILURE IS NOT THE DAY'S, and the screen has to show
+           both halves of that or dispatch cannot tell which went. */
+        expect(screen.getByText(/Site 4:/)).toBeInTheDocument();
+        expect(screen.getByText(/no delivered or failed orders/)).toBeInTheDocument();
+        expect(screen.getByText('Pavilion')).toBeInTheDocument();
+        expect(screen.getByText(/2 with no proof on file/)).toBeInTheDocument();
+        expect(screen.getByText(/1 too large for one email/)).toBeInTheDocument();
+        expect(bodies[`POST ${POD}`]).toEqual({ serviceDate: '2026-12-14', allSites: true, force: false });
+    });
+
+    it('asks nothing about a last send when it is the whole day', () => {
+        const { calls } = mockFetch({ [`POST ${POD}`]: ok });
+        render(<EmailPodsButton code="uh" serviceDate="2026-12-14" orderCount={40} />);
+        /* There is no one site to ask about, and a status call with
+           siteId=undefined would 400 on every render of the board. */
+        expect(calls.filter((c) => c.includes('/status'))).toEqual([]);
+    });
+});

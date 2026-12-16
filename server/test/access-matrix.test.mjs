@@ -552,6 +552,14 @@ const MATRIX = [
        this block gives: the driver who tapped is the only person who knows
        any of it. It fills blanks and moves no status. */
     ['POST', `${UH}/orders/999999/proof`, UH_OPERATES, ''],
+    /* MAILING A DAY'S PROOFS TO THE CLIENT. Dispatch, not operates: a
+       courier has no business sending a pharmacy's billing records to
+       University Health, and this is the only UH route that puts anything
+       in front of them without one of our own people choosing to. There is
+       no `dispatcher` role in this application; the design this came from
+       guarded on one. */
+    ['POST', `${UH}/pod-email`, UH_DISPATCH, 'sends the day to the client'],
+    ['GET', `${UH}/pod-email/status?siteId=1&serviceDate=2026-12-14`, UH_DISPATCH, 'and says when it last went'],
     /* A better photograph of a delivery already recorded. Operates rather
        than dispatch for the same reason every other line here does: the
        person who took the bad photograph is the person standing where a
