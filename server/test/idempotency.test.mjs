@@ -119,11 +119,20 @@ describe('a retry carrying the id the phone chose', () => {
         const ada = await courierAgent();
         const k = key();
 
-        /* Malformed on purpose. It used to be a collection missing its
-           countedPackages; that endpoint went on 3 November, so it is now a
-           delivery missing the name of whoever received it. The property is
-           about the idempotency key, not about which path refused. */
-        const bad = await ada.post(`${ORDERS}/1/deliver`).send({ clientEventId: k });
+        /* Malformed on purpose, and it has had to move twice. It was a
+           collection missing its countedPackages; that endpoint went on 3
+           November, so it became a delivery missing the name of whoever
+           received it; and on 16 December an absent name became legal --
+           the handover is recorded on the tap and the name follows.
+
+           An EXPLICIT EMPTY STRING is still refused, and deliberately so:
+           the schema keeps `.min(1)` inside the `.optional()` precisely to
+           tell "not given yet" from a client sending rubbish. This test now
+           leans on that distinction, which is a better malformed body than
+           either of the last two -- it cannot quietly become valid the next
+           time a rule relaxes. The property under test is about the
+           idempotency key, not about which path refused. */
+        const bad = await ada.post(`${ORDERS}/1/deliver`).send({ clientEventId: k, signedName: '' });
         expect(bad.status).toBe(400);
 
         /* Nothing is left holding the id. */

@@ -46,6 +46,15 @@ interface OrderDetail {
     /** The pharmacy stamped this one: no identification, no delivery. The
      *  server refuses it outright, so the screen has to offer the camera. */
     idRequired?: boolean;
+    /* ── WHAT THE OUTCOME NO LONGER WAITED FOR (16 December 2026).
+     *
+     * Both are '' on a stop whose outcome was recorded by a tap and whose
+     * paperwork has not been filled in yet. They are the whole basis of the
+     * chase below: without reading them back, a driver who left the form
+     * and came back would see a finished stop with nothing to say that
+     * anything is missing. */
+    receivedBy?: string;
+    failureReason?: string;
     packages: Package[];
 }
 
@@ -166,6 +175,20 @@ export function Stop() {
     const [reopened, setReopened] = useState(false);
     const [params, setParams] = useSearchParams();
     const [choice, setChoice] = useState<Choice>(null);
+    /* ── THE OUTCOME IS RECORDED AND THE FORM IS STILL UP (16 Dec 2026).
+     *
+     * "Handed over" and "Could not deliver" record the stop on the tap,
+     * because that is the moment the driver knows what happened and the
+     * moment they wanted it written down. The name, the reason and the
+     * photographs follow on the same screen, through /proof.
+     *
+     * A SEPARATE FLAG FROM `choice`, and not a fourth Choice, because the
+     * two answer different questions: `choice` is which form is open, this
+     * is whether that form is still deciding the outcome or merely filling
+     * it in. `closed` and both submit handlers read it, and folding it into
+     * `choice` would have each of them testing a string for a meaning it
+     * does not carry. */
+    const [collecting, setCollecting] = useState<null | 'deliver' | 'attempt'>(null);
     const [signedName, setSignedName] = useState('');
     /* The courier's own mark, on a controlled drug (7.13). This form is the
        one dispatch uses when a phone has died, so whoever is signed in here
@@ -336,8 +359,24 @@ export function Stop() {
        driver is standing at the door with the form in front of them. It
        closes again by itself the moment the delivery lands, because then
        the status is `delivered` and this is false on its own. */
+    /* `collecting` joins `reopened` here for the same reason: the status
+       says the stop is finished and the driver is still working on it. */
     const closed = ['delivered', 'failed', 'cancelled'].includes(order.status)
-        && !(reopened && order.status === 'failed');
+        && !(reopened && order.status === 'failed')
+        && collecting === null;
+    /* ── WHAT IS STILL MISSING, AND THE WHOLE OF THE CHASE.
+     *
+     * The gates that used to hold the status back were removed on 15 and 16
+     * December; this is what replaced them. A stop recorded by a tap and
+     * left bare says so, every time the driver opens it, until it is
+     * filled in -- and on a dry run it says why it matters, because a dry
+     * run with no reason is a billed line that appears under no heading in
+     * University Health's own failure report. */
+    const missing = order.status === 'delivered' && (order.receivedBy ?? '') === ''
+        ? 'Nobody is recorded as having taken this. Add the name.'
+        : order.status === 'failed' && (order.failureReason ?? '') === ''
+            ? 'No reason is recorded for this dry run. It is billed either way, so add one.'
+            : '';
     /* Cancelled is not amendable: it was called off before anybody had the
        package, so there is no photograph of a handover to improve and no
        door to have gone back to. The server refuses both routes for it. */
@@ -351,7 +390,18 @@ export function Stop() {
      * signal and try again" would mean doing it again later from memory, or
      * not at all.
      */
-    async function post(path: string, body: Record<string, unknown>, ok: string, photo?: File, photos?: QueuedPhoto[]) {
+    /* Returns whether it went. The tap-then-collect handlers below need to
+       know: opening the form after a refused delivery would put a driver in
+       front of a name field for a handover that was never recorded. */
+    async function post(
+        path: string, body: Record<string, unknown>, ok: string,
+        photo?: File, photos?: QueuedPhoto[],
+        /* `stay` keeps the form on screen and, more importantly, keeps
+           `finished` off: `finished` starts the 1.5-second timer that
+           navigates back to the run, which on a tap-recorded outcome would
+           take the driver away from the form before they could fill it. */
+        opts?: { stay?: boolean },
+    ): Promise<boolean> {
         setBusy(true);
         setMsg(null);
         const position = await currentPosition();
@@ -397,13 +447,20 @@ export function Stop() {
                 });
             }
             if (path === 'arrive') setArrivalQueued(true);
-            if (OUTCOMES.includes(path)) { setOutcomeQueued(true); setFinished(true); }
-            setChoice(null);
-            setSignedName('');
-            setPhoto(null);
-            setAttemptPhoto(null);
-            setNoSignatureReason('');
+            const stay = opts?.stay === true;
+            if (OUTCOMES.includes(path)) {
+                setOutcomeQueued(true);
+                if (!stay) setFinished(true);
+            }
+            if (!stay) {
+                setChoice(null);
+                setSignedName('');
+                setPhoto(null);
+                setAttemptPhoto(null);
+                setNoSignatureReason('');
+            }
             await load();
+            return true;
         } catch (err) {
             /* ANY error with something to say, not only an ApiError. The file
                service's refusals are plain Errors carrying the server's own
@@ -417,10 +474,51 @@ export function Stop() {
             setMsg(err instanceof ApiError
                 ? { kind: 'error', text: err.message, details: err.details }
                 : { kind: 'error', text: said === '' ? 'That did not save. Try again.' : said });
+            return false;
         } finally {
             setBusy(false);
         }
     }
+
+    /* ── THE TAP IS THE RECORD.
+     *
+     * Asked for on 16 December, after a driver tapped "Handed over", filled
+     * nothing in, and found the stop still saying it had not been
+     * delivered. The outcome goes down first and bare -- no name, no
+     * reason, no photograph -- and the form that used to decide it now
+     * fills it in.
+     *
+     * THE DRY RUN SENDS EVERY PACKAGE WITH A BLANK CODE rather than an
+     * empty list: the server needs to know which items the door failed for,
+     * and that is all of them until somebody says otherwise. The blank is
+     * stored as a blank. See the reasonCode schema in stop.ts, and the
+     * price of leaving it blank on `attempted` in lifecycle.ts. */
+    const recordThenCollect = async (what: 'deliver' | 'attempt') => {
+        const body = what === 'deliver'
+            ? {}
+            : { packages: order!.packages.map((pkg) => ({ packageId: pkg.id, reasonCode: '', note: '' })) };
+        const ok = what === 'deliver'
+            ? 'Recorded as delivered. Now say who took it.'
+            : 'Recorded as not delivered. Now say why.';
+        if (await post(what, body, ok, undefined, undefined, { stay: true })) {
+            setChoice(what);
+            setCollecting(what);
+        }
+    };
+
+    /* The second half of the same tap: what the form collects afterwards.
+       Sets `finished` itself, which /proof cannot do on its own -- it is
+       not an outcome and OUTCOMES is what starts that timer. */
+    const sendProof = async (body: Record<string, unknown>, photos: QueuedPhoto[]) => {
+        /* THE SAME CLOSING SENTENCE THE OUTCOME USED TO GIVE. The driver's
+           question at this point is "can I walk away", and it has had the
+           same answer on this screen since November. A new wording for the
+           same moment is a thing to read twice. */
+        if (await post('proof', body, 'Successful. Proceed to your next stop.', undefined, photos)) {
+            setCollecting(null);
+            setFinished(true);
+        }
+    };
 
     const deliver = (e: FormEvent) => {
         e.preventDefault();
@@ -459,6 +557,21 @@ export function Stop() {
         /* WHAT TO DO NEXT, not what just happened. "Delivered and
            recorded" describes our filing; the driver is standing at a
            door wanting to know whether they can walk away. */
+        /* ── THE OUTCOME IS ALREADY DOWN, so this sends what followed it.
+         *
+         * The same fields, the same photographs, the same trip through the
+         * outbox -- a different endpoint, because recording the handover a
+         * second time would put two deliveries on the custody chain for one
+         * doorstep. /proof fills blanks and moves no status. */
+        if (collecting === 'deliver') {
+            const name = signedName.trim();
+            if (name === '' && photos.length === 0) {
+                setMsg({ kind: 'warn', text: 'Type who took it, or add the photo, before saving.' });
+                return;
+            }
+            void sendProof(name === '' ? {} : { signedName: name }, photos);
+            return;
+        }
         void post('deliver', { signedName: signedName.trim() }, 'Successful. Proceed to your next stop.', undefined, photos);
     };
 
@@ -493,6 +606,17 @@ export function Stop() {
                 kind: 'exception',
                 bodyKey: 'exceptionFileId',
             });
+        }
+        /* Same as the handover above. `packages` is already filtered to the
+           items a reason was chosen for, which is exactly what /proof wants:
+           it fills blanks and refuses to overwrite a code already given. */
+        if (collecting === 'attempt') {
+            if (packages.length === 0 && photos.length === 0) {
+                setMsg({ kind: 'warn', text: 'Choose a reason, or add the photo, before saving.' });
+                return;
+            }
+            void sendProof(packages.length === 0 ? {} : { packages }, photos);
+            return;
         }
         void post('attempt', { packages }, 'Successful. Proceed to your next stop.', undefined, photos);
     };
@@ -798,6 +922,28 @@ export function Stop() {
                         {order.status === 'delivered' ? 'Delivered'
                             : order.status === 'failed' ? 'Not delivered' : 'Cancelled'}
                     </h2>
+                    {/* ── AND WHAT IT IS STILL SHORT OF.
+                        A warning rather than an error: nothing is wrong with
+                        the stop, something is missing from it, and those read
+                        differently to somebody glancing at a phone. It sits
+                        above the amendment controls because it is the reason
+                        most drivers will be back on this screen at all. */}
+                    {missing !== '' && (
+                        <>
+                            <div className="izy-alert warn" role="status">{missing}</div>
+                            <CardButton
+                                title={order.status === 'delivered' ? 'Add the name' : 'Give the reason'}
+                                tone="primary"
+                                compact
+                                disabled={busy}
+                                onClick={() => {
+                                    const what = order.status === 'delivered' ? 'deliver' : 'attempt';
+                                    setChoice(what);
+                                    setCollecting(what);
+                                }}
+                            />
+                        </>
+                    )}
 
                     {amendable && amend === null && (
                         <>
@@ -1014,8 +1160,8 @@ export function Stop() {
                                 title="Handed over"
                                 compact
                                 tone="secondary"
-                                disabled={busy}
-                                onClick={() => setChoice('deliver')}
+                                busy={busy}
+                                onClick={() => { void recordThenCollect('deliver'); }}
                             />
                             {/* Only when the medication allows it (Scope 1.2.3) AND the
                                 contract does (Addendum 2 clause 4, which supersedes it
@@ -1033,8 +1179,8 @@ export function Stop() {
                                 title="Could not deliver"
                                 compact
                                 tone="calmDanger"
-                                disabled={busy}
-                                onClick={() => setChoice('attempt')}
+                                busy={busy}
+                                onClick={() => { void recordThenCollect('attempt'); }}
                             />
                             {/* ONE LINE, NOT TWO SENTENCES. It explains an
                                 absent button, which is worth saying -- a
@@ -1062,7 +1208,7 @@ export function Stop() {
                                 acceptable is a generated mark standing in
                                 for either. See the Deliver schema in
                                 stop.ts. */}
-                            <label className="izy-field">Photo of the signed form (if you can)
+                            <label className="izy-field">Photo of the signed form
                                 <input
                                     type="file"
                                     accept={PHOTO_ACCEPT}
@@ -1082,11 +1228,19 @@ export function Stop() {
                                         setFormPhoto(picked);
                                     }}
                                 />
-                                <span className="izy-muted izy-field-note">
-                                    {formPhoto === null
-                                        ? 'The pharmacy form the recipient signed. Take one now, or choose one you already have. The delivery records either way.'
-                                        : `Ready to send: ${formPhoto.name}`}
-                                </span>
+                                {/* NO STANDING NOTE UNDER THIS FIELD.
+                                    It carried a sentence explaining what the
+                                    form is and that the delivery records
+                                    either way. Removed 16 December at the
+                                    user's instruction: a driver at a door
+                                    knows what the pharmacy form is, and the
+                                    sentence was three lines of grey under a
+                                    field on a phone. What is left speaks only
+                                    when it has something to say -- the name of
+                                    the file that is about to go. */}
+                                {formPhoto !== null && (
+                                    <span className="izy-muted izy-field-note">{`Ready to send: ${formPhoto.name}`}</span>
+                                )}
                             </label>
 
                             {/* ── THE CONTROLLED PAPERWORK ─────────────────────
@@ -1283,12 +1437,20 @@ export function Stop() {
                                 they just did. Telling and blocking are
                                 different jobs and this button now only does
                                 the first. */}
+                            {/* TWO JOBS, ONE FORM. Before the tap recorded the
+                                outcome this button WAS the delivery and could
+                                not be pressed without a name. It is now the
+                                paperwork following a delivery that is already
+                                down, so it asks for anything at all and says
+                                what is still missing rather than refusing. */}
                             <CardButton
                                 submit
-                                title="Record the delivery"
+                                title={collecting === 'deliver' ? 'Save this' : 'Record the delivery'}
                                 tone="primary"
                                 busy={busy}
-                                disabled={signedName.trim() === ''}
+                                disabled={collecting === 'deliver'
+                                    ? signedName.trim() === '' && formPhoto === null && idPhoto === null && receiptPhoto === null
+                                    : signedName.trim() === ''}
                                 detail={signedName.trim() === ''
                                     ? 'Add the printed name.'
                                     : [
@@ -1296,7 +1458,22 @@ export function Stop() {
                                         order.idRequired === true && idPhoto === null ? 'No photo of the identification.' : '',
                                     ].filter(Boolean).join(' ') || `Handed to ${signedName.trim()}`}
                             />
-                            <CardButton title="Back" tone="quiet" compact disabled={busy} onClick={() => setChoice(null)} />
+                            {/* SAYS WHAT LEAVING COSTS. The delivery is recorded
+                                either way -- that is the point of the tap -- but
+                                walking away here leaves a handover with nobody's
+                                name on it, and the driver is the only person who
+                                can still fix that. */}
+                            <CardButton
+                                title={collecting === 'deliver' ? 'Leave it for now' : 'Back'}
+                                tone="quiet"
+                                compact
+                                disabled={busy}
+                                detail={collecting === 'deliver' ? 'The delivery stays recorded with no name against it.' : undefined}
+                                onClick={() => {
+                                    if (collecting === 'deliver') { setCollecting(null); setFinished(true); return; }
+                                    setChoice(null);
+                                }}
+                            />
                         </form>
                     )}
 
@@ -1503,15 +1680,34 @@ export function Stop() {
                                     )}
                                 </label>
                             )}
+                            {/* STILL WANTS A REASON FOR EVERY ITEM, and that is
+                                the chase rather than a leftover gate: the dry
+                                run is already recorded, so this refuses nothing
+                                -- it only declines to call the paperwork done
+                                while half of it is blank. The way past it is
+                                the button below, which says what skipping
+                                costs. */}
                             <CardButton
                                 submit
-                                title="Record the attempt"
+                                title={collecting === 'attempt' ? 'Save the reason' : 'Record the attempt'}
                                 tone="calmDanger"
                                 busy={busy}
                                 disabled={!attemptReady}
                                 detail={attemptReady ? undefined : 'Choose a reason for every item first'}
                             />
-                            <CardButton title="Back" tone="quiet" compact disabled={busy} onClick={() => setChoice(null)} />
+                            <CardButton
+                                title={collecting === 'attempt' ? 'Leave it for now' : 'Back'}
+                                tone="quiet"
+                                compact
+                                disabled={busy}
+                                detail={collecting === 'attempt'
+                                    ? 'It is billed as a dry run either way, with no reason against it.'
+                                    : undefined}
+                                onClick={() => {
+                                    if (collecting === 'attempt') { setCollecting(null); setFinished(true); return; }
+                                    setChoice(null);
+                                }}
+                            />
                         </form>
                     )}
                 </>

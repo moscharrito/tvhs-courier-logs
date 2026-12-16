@@ -371,16 +371,104 @@ describe('delivering', () => {
         expect((await detail(order.id)).body.status).toBe('delivered');
     });
 
-    it('still requires a name even when nobody signs', async () => {
-        /* A delivery with nobody's name against it is an anonymous handover
-           of a prescription. That does not relax. */
+    it('records the delivery with no name at all, and says nobody is named', async () => {
+        /* IT READ "still requires a name even when nobody signs" UNTIL 16
+         * DECEMBER, and the sentence under it was: a delivery with nobody's
+         * name against it is an anonymous handover of a prescription, and
+         * that does not relax.
+         *
+         * It relaxed. The sentence is still true -- it is the cost, kept
+         * here rather than deleted with the assertion -- and it stopped
+         * being a reason to refuse the record, because refusing produced no
+         * name and no delivery. The name is chased through /proof, which is
+         * tested below.
+         *
+         * `received_by` IS ASSERTED EMPTY, not merely "status delivered".
+         * A handler that quietly invented a name -- the courier's, the
+         * patient's off the order -- would satisfy the status and would be
+         * the synthesised-signature problem wearing a new hat. */
         const order = await pickedUpOrder();
         const ada = await courierAgent('ada.courier');
         await ada.post(`${ORDERS}/${order.id}/arrive`).send({});
         const res = await ada.post(`${ORDERS}/${order.id}/deliver`)
             .send({ noSignatureReason: 'Nobody would sign.' });
-        expect(res.status).toBe(400);
-        expect((await detail(order.id)).body.status).not.toBe('delivered');
+        expect(res.status, res.text).toBe(201);
+        expect((await detail(order.id)).body.status).toBe('delivered');
+        expect((await detail(order.id)).body.receivedBy).toBe('');
+    });
+
+    it('takes the name afterwards, and will not quietly replace one', async () => {
+        /* THE OTHER HALF OF THE BARGAIN ABOVE. Recording the handover bare
+           is only defensible because the name can still be given, and
+           because giving it is an addition rather than an edit: a form
+           submitted twice must not look like somebody correcting the
+           record. */
+        const order = await pickedUpOrder();
+        const ada = await courierAgent('ada.courier');
+        await ada.post(`${ORDERS}/${order.id}/arrive`).send({});
+        expect((await ada.post(`${ORDERS}/${order.id}/deliver`).send({})).status).toBe(201);
+
+        const first = await ada.post(`${ORDERS}/${order.id}/proof`).send({ signedName: 'Ines Vargas' });
+        expect(first.status, first.text).toBe(201);
+        expect((await detail(order.id)).body.receivedBy).toBe('Ines Vargas');
+
+        const again = await ada.post(`${ORDERS}/${order.id}/proof`).send({ signedName: 'Somebody Else' });
+        expect(again.status).toBe(409);
+        expect(again.body.code).toBe('proof.alreadyNamed');
+        expect((await detail(order.id)).body.receivedBy).toBe('Ines Vargas');
+    });
+
+    it('refuses a reason on a stop that was delivered, and a name on one that failed', async () => {
+        /* THE TWO BRANCHES ARE NOT INTERCHANGEABLE, and nothing else in the
+           route says so: /proof takes both in one body, so without this a
+           client could file a dry-run reason against a completed delivery
+           and the only thing standing in the way would be a status check
+           nobody tested. */
+        const delivered = await pickedUpOrder();
+        const ada = await courierAgent('ada.courier');
+        await ada.post(`${ORDERS}/${delivered.id}/arrive`).send({});
+        await ada.post(`${ORDERS}/${delivered.id}/deliver`).send({});
+        const wrongReason = await ada.post(`${ORDERS}/${delivered.id}/proof`)
+            .send({ packages: [{ packageId: (await detail(delivered.id)).body.packages[0].id, reasonCode: 'no_access' }] });
+        expect(wrongReason.status).toBe(409);
+        expect(wrongReason.body.code).toBe('proof.notFailed');
+
+        const failed = await pickedUpOrder();
+        await ada.post(`${ORDERS}/${failed.id}/arrive`).send({});
+        await ada.post(`${ORDERS}/${failed.id}/attempt`)
+            .send({ packages: [{ packageId: (await detail(failed.id)).body.packages[0].id, reasonCode: '' }] });
+        const wrongName = await ada.post(`${ORDERS}/${failed.id}/proof`).send({ signedName: 'Ines Vargas' });
+        expect(wrongName.status).toBe(409);
+        expect(wrongName.body.code).toBe('proof.notDelivered');
+    });
+
+    it('records the dry run with no reason, and takes the reason afterwards', async () => {
+        /* THE MIRROR OF THE HANDOVER ABOVE, and the one with a price on it:
+           a dry run is billed, and reports.ts counts failure reasons with
+           `AND p.failure_reason_code <> ''`, so a blank left blank is an
+           invoice line under no heading. Recorded first, chased second. */
+        const order = await pickedUpOrder();
+        const ada = await courierAgent('ada.courier');
+        await ada.post(`${ORDERS}/${order.id}/arrive`).send({});
+        const packageId = (await detail(order.id)).body.packages[0].id;
+        const bare = await ada.post(`${ORDERS}/${order.id}/attempt`)
+            .send({ packages: [{ packageId, reasonCode: '' }] });
+        expect(bare.status, bare.text).toBe(201);
+        expect((await detail(order.id)).body.status).toBe('failed');
+        expect((await detail(order.id)).body.failureReason).toBe('');
+
+        const given = await ada.post(`${ORDERS}/${order.id}/proof`)
+            .send({ packages: [{ packageId, reasonCode: 'no_access' }] });
+        expect(given.status, given.text).toBe(201);
+        expect((await detail(order.id)).body.failureReason).toBe('no_access');
+
+        /* AND NOT A SECOND TIME. Same argument as the name: filling a blank
+           is an addition, replacing an answer is an edit. */
+        const again = await ada.post(`${ORDERS}/${order.id}/proof`)
+            .send({ packages: [{ packageId, reasonCode: 'refused' }] });
+        expect(again.status).toBe(409);
+        expect(again.body.code).toBe('proof.alreadyGiven');
+        expect((await detail(order.id)).body.failureReason).toBe('no_access');
     });
 
     it('takes the receiver name and signature, and closes the order', async () => {
@@ -416,23 +504,24 @@ describe('delivering', () => {
         expect(d.body.custody.find((e) => e.type === 'arrived').reason).toMatch(/Recorded automatically/);
     });
 
-    it('refuses a photograph with no name, and takes a name with no photograph', async () => {
-        /* HALF OF THIS FLIPPED ON 15 DECEMBER 2026 and the halves are worth
-           seeing beside each other, because what is left is the whole of the
-           remaining contract: the printed name is compulsory and nothing
-           else is.
+    it('takes a photograph with no name, and a name with no photograph', async () => {
+        /* BOTH HALVES HAVE NOW FLIPPED, a day apart, and they are kept
+           beside each other because together they are the whole of what the
+           delivery screen stopped demanding.
 
-           A PHOTOGRAPH WITH NO NAME IS STILL REFUSED. Scope 1.2.8 wants the
-           name of the receiving personnel, and a picture of a form does not
-           reliably yield one -- the strokes on it are a signature, not a
-           legible name, which is why the field was never dropped when the
-           signature moved onto paper. It is also the one thing here that
-           cannot be supplied afterwards: /evidence appends photographs to a
-           finished stop, and there is no equivalent for the person.
+           A NAME WITH NO PHOTOGRAPH went first, on 15 December: it was
+           refused with `deliver.formPhotographRequired` until the status
+           stopped waiting on the evidence.
 
-           A NAME WITH NO PHOTOGRAPH IS NOW TAKEN. It was refused with
-           `deliver.formPhotographRequired` until the status stopped waiting
-           on the evidence.
+           A PHOTOGRAPH WITH NO NAME went on 16 December. The argument for
+           keeping that one was real and is recorded here because it is the
+           cost: Scope 1.2.8 wants the name of the receiving personnel, and
+           a picture of a form does not reliably yield one -- the strokes on
+           it are a signature, not a legible name, which is why the field
+           was never dropped when the signature moved onto paper. The
+           sentence that no longer holds is the last one: it WAS the only
+           thing here that could not be supplied afterwards, and POST
+           /:id/proof is what changed that.
 
            Two orders, because the second call would otherwise be refused for
            being a second delivery rather than for the reason under test. */
@@ -440,9 +529,14 @@ describe('delivering', () => {
         const nameless = await pickedUpOrder();
         const ada = await courierAgent('ada.courier');
 
+        /* AND SINCE 16 DECEMBER IT IS TAKEN TOO. See the two tests above
+           for the argument and for where the name goes instead; what is
+           asserted here is that the photograph still binds and the stop
+           still completes with nobody named. */
         expect((await ada.post(`${ORDERS}/${nameless.id}/deliver`)
-            .send({ courierFormFileId: await storedForm() })).status).toBe(400);
-        expect((await detail(nameless.id)).body.status).toBe('picked_up');
+            .send({ courierFormFileId: await storedForm() })).status).toBe(201);
+        expect((await detail(nameless.id)).body.status).toBe('delivered');
+        expect((await detail(nameless.id)).body.receivedBy).toBe('');
 
         expect((await ada.post(`${ORDERS}/${bare.id}/deliver`)
             .send({ signedName: 'Ines Vargas' })).status).toBe(201);

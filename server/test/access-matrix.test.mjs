@@ -546,6 +546,12 @@ const MATRIX = [
     ['POST', `${UH}/orders/999999/deliver`, UH_OPERATES, ''],
     ['POST', `${UH}/orders/999999/doorstep`, UH_OPERATES, ''],
     ['POST', `${UH}/orders/999999/attempt`, UH_OPERATES, ''],
+    /* WHAT THE OUTCOME DID NOT WAIT FOR (16 December 2026). The name of
+       whoever took it, the reason a door produced nothing, the photographs.
+       Operates, and for the plainest version of the reason every line in
+       this block gives: the driver who tapped is the only person who knows
+       any of it. It fills blanks and moves no status. */
+    ['POST', `${UH}/orders/999999/proof`, UH_OPERATES, ''],
     /* A better photograph of a delivery already recorded. Operates rather
        than dispatch for the same reason every other line here does: the
        person who took the bad photograph is the person standing where a

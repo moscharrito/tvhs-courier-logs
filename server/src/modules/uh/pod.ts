@@ -302,9 +302,27 @@ export function renderPod(data: PodData, now: Date = new Date()): Buffer {
     /* `top` so a second row can be drawn beneath the first on a controlled
        handover. It defaults to the one row this page used to have, which is
        what every ordinary delivery still gets. */
+    /* `printedName` IS NOT `fallback`, and the difference is the whole
+       reason it is a separate argument (16 December 2026).
+     *
+     * `fallback` is printed INSIDE the empty signature box, so it has to
+     * read as the absence of a mark -- "No signature captured". A name put
+     * there would sit where a signature goes and look like one.
+     *
+     * `printedName` is for the line BELOW the box, which is the printed
+     * name Scope 1.2.8 asks for. Since the name stopped being required to
+     * record a handover, it can arrive after the signature row was written
+     * blank, and it lands on the order rather than on that row. Without
+     * this the proof of delivery printed "No signature captured" where the
+     * receiving personnel's name was known and sitting in the database. */
     const drawSignature = (
         title: string, signature: PodSignature | null, fallback: string, x: number,
+        /* LAST, AND THAT IS NOT TIDINESS. The countersignature pair below
+           passes `y` positionally as the fifth argument; slotting this in
+           ahead of `top` compiled into two signature boxes drawn at the top
+           of the page, over the pair above them. */
         top: number = signatureBoxTop,
+        printedName = '',
     ) => {
         page.text(title.toUpperCase(), x, top, { size: 7, grey: 0.45 });
         const boxY = top - 12 - boxHeight;
@@ -320,7 +338,9 @@ export function renderPod(data: PodData, now: Date = new Date()): Buffer {
             page.text(message, x + (boxWidth - textWidth(message, 'Helvetica', 9)) / 2, boxY + boxHeight / 2 - 3, { size: 9, grey: 0.5 });
         }
         let cursor = boxY - 14;
-        page.text(signature?.signedName || fallback || '-', x, cursor, { font: 'Helvetica-Bold', size: 10 });
+        /* The signature's own name first -- it was captured with the mark
+           and is the strongest -- then the order's, then the gap. */
+        page.text(signature?.signedName || printedName || fallback || '-', x, cursor, { font: 'Helvetica-Bold', size: 10 });
         cursor -= 11;
         page.text(
             signature ? stamp(signature.capturedAt, data.timezone) : '',
@@ -340,6 +360,8 @@ export function renderPod(data: PodData, now: Date = new Date()): Buffer {
         data.deliverySignature,
         data.noSignatureReason || (data.status === 'failed' ? 'Not delivered' : 'No signature captured'),
         MARGIN + CONTENT_WIDTH / 2 + 12,
+        undefined,
+        data.receivedBy,
     );
     y = Math.min(senderBottom, receiverBottom);
 

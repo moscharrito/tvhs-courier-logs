@@ -224,26 +224,48 @@ describe('the transition table', () => {
         }
     });
 
-    it('insists on the fields an event is meaningless without', () => {
-        /* Scope 1.2.8 wants the printed name of the sending AND the
-           receiving personnel. The receiving half is still enforced here.
-
-           THE SENDING HALF IS NOT, SINCE 3 NOVEMBER, and that is a contract
-           change rather than a gap. Drivers stopped recording collections:
-           the server writes the pickup itself when a courier first acts on
-           a delivery, and there is nobody at a counter to sign it. A human
-           collection through modules/uh/pickup.ts still carries a name --
-           that route keeps its own signedName: z.string().trim().min(1) --
-           so what this table stopped doing is forbidding the automatic
-           one, not permitting a blank human one. */
+    it('no longer insists on the fields the outcome used to wait for', () => {
+        /* THIS TEST WAS THE OPPOSITE OF ITSELF UNTIL 16 DECEMBER, and the
+         * argument it carried is worth keeping as the measure of what was
+         * given up rather than deleting with the assertions.
+         *
+         * It read: Scope 1.2.8 wants the printed name of the sending AND
+         * the receiving personnel, and the receiving half is still enforced
+         * here. The sending half stopped being enforced on 3 November, when
+         * drivers stopped recording collections and the server began
+         * writing the pickup itself -- there is nobody at a counter to sign
+         * that one. A human collection through modules/uh/pickup.ts still
+         * carries a name, because that route keeps its own
+         * `signedName: z.string().trim().min(1)`.
+         *
+         * THE RECEIVING HALF WENT THE SAME WAY, for a different reason: not
+         * that nobody is there to name, but that making the record wait for
+         * the name lost deliveries. A driver taps "Handed over" and the
+         * medication is over the threshold whatever anybody types. The name
+         * arrives afterwards through POST /:id/proof, and the screen will
+         * not stop asking for it; what is gone is the refusal.
+         *
+         * `attempted` lost its reason to the mirror of that, and that one
+         * is billed -- see the rule in lifecycle.ts for what a blank costs
+         * in University Health's own failure report.
+         *
+         * WHAT THIS NOW HOLDS is that both are genuinely reachable, so
+         * nobody puts the gate back in this table by accident and finds out
+         * from a driver at a door. */
         expect(() => applyEvent(state('assigned'), { type: 'picked_up', at: new Date() }, DEFAULT_PROJECT_SETTINGS))
             .not.toThrow();
         expect(() => applyEvent(state('picked_up'), { type: 'delivered', at: new Date() }, DEFAULT_PROJECT_SETTINGS))
-            .toThrow(/needs signedName/);
+            .not.toThrow();
         expect(() => applyEvent(state('picked_up'), { type: 'attempted', at: new Date() }, DEFAULT_PROJECT_SETTINGS))
-            .toThrow(/needs reason/);
+            .not.toThrow();
         expect(() => applyEvent(state('picked_up'), { type: 'delivered', at: new Date(), signedName: '   ' }, DEFAULT_PROJECT_SETTINGS))
-            .toThrow(/needs signedName/);
+            .not.toThrow();
+        /* AND THE ONES THAT STILL DO INSIST, because "requires" is not an
+           empty idea now: a cancellation and an unassignment still have to
+           say why, and that is the half of this table nobody has argued
+           with. */
+        expect(() => applyEvent(state('ready'), { type: 'cancelled', at: new Date() }, DEFAULT_PROJECT_SETTINGS))
+            .toThrow(/needs reason/);
     });
 
     it('offers a courier only the events their role can record', () => {

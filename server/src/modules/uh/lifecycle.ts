@@ -205,7 +205,30 @@ export const EVENT_RULES: Record<CustodyEventType, EventRule> = {
          * offering to write down something that did not happen. Enforced in
          * applyEvent rather than here, because `returned` does not move the
          * status and so cannot be expressed as a `from`. */
-        from: ['picked_up', 'failed'], to: 'delivered', roles: COURIER_AND_STAFF, requires: ['signedName'],
+        /* NO LONGER REQUIRES A NAME, 16 December 2026, and like `picked_up`
+         * above this is a contract change and not a loosened validation.
+         *
+         * Scope 1.2.8 wants the printed name of the receiving personnel on
+         * the proof of delivery, and this rule is where that was enforced.
+         * It is given up for the same reason the photograph was on 15
+         * December: the medication is over the threshold the moment the
+         * driver says it is, and a record that refuses to say so is not
+         * protecting the name, it is losing the delivery. A stop whose
+         * status waits on typing is a stop that gets recorded later from
+         * memory, or not at all.
+         *
+         * WHAT REPLACES IT IS A CHASE, NOT A GATE. The handover is recorded
+         * on the tap with `signed_name` empty, and the screen then asks for
+         * the name and will not stop asking while it is missing. See
+         * POST /:id/proof in stop.ts, which is where the name arrives and
+         * where the Medicare signer check now runs -- that check reads
+         * signedName, so moving the name later moves the check with it.
+         *
+         * AN EMPTY NAME IS VISIBLE, not silent. uh/pod.ts prints what it
+         * has, so a proof of delivery with nobody's name on it says so.
+         * That is the cost, stated: it is a document that looks like proof
+         * and carries less than it did. */
+        from: ['picked_up', 'failed'], to: 'delivered', roles: COURIER_AND_STAFF, requires: [],
         describes: 'Handed over and signed for.',
     },
     attempted: {
@@ -235,7 +258,23 @@ export const EVENT_RULES: Record<CustodyEventType, EventRule> = {
          *
          * A DUPLICATE TAP IS STILL REFUSED. See the `settled` guard: this
          * opens on a reopen, not on the status. */
-        from: ['picked_up', 'failed'], to: 'failed', roles: COURIER_AND_STAFF, requires: ['reason'],
+        /* AND NO LONGER REQUIRES A REASON, for the mirror of the argument
+         * on `delivered` above. The dry run is recorded on the tap and the
+         * reason follows through POST /:id/proof.
+         *
+         * THIS ONE HAS A PRICE THE OTHER DOES NOT, and it is written here
+         * so nobody has to rediscover it: a dry run is BILLED, and
+         * reports.ts builds University Health's failure-reason breakdown
+         * with `AND p.failure_reason_code <> ''`. A stop recorded on the
+         * tap whose reason is never filled in still counts as failed and
+         * still bills, and is absent from every row of that table. It is
+         * an invoice line with no category behind it.
+         *
+         * Accepted on 16 December on the understanding that the screen
+         * chases it. If those stops start accumulating, the fix is the
+         * chase, not putting this gate back: the gate never produced a
+         * reason, it produced an unrecorded stop. */
+        from: ['picked_up', 'failed'], to: 'failed', roles: COURIER_AND_STAFF, requires: [],
         describes: 'Attempted but not completed. Bills as a dry run, per item.',
     },
     returned: {
@@ -606,11 +645,19 @@ export function applyEvent(order: OrderState, event: EventInput, settings: Proje
             break;
         case 'delivered':
             set['delivered_at'] = at;
-            set['received_by'] = event.signedName!.trim();
+            /* `?? ''` AND NOT `!`, since 16 December. The rule above stopped
+               requiring the name, so the assertion that it is there became
+               a lie the compiler believed. Empty is a real state now: the
+               handover was recorded on the tap and POST /:id/proof writes
+               the name into this same column when it arrives. */
+            set['received_by'] = (event.signedName ?? '').trim();
             packageOutcome = 'delivered';
             break;
         case 'attempted':
-            set['failure_reason'] = event.reason!.trim().slice(0, 300);
+            /* Same as `delivered` above: the rule no longer requires it, so
+               the non-null assertion had to go with it. '' is a dry run
+               whose reason has not been given yet. */
+            set['failure_reason'] = (event.reason ?? '').trim().slice(0, 300);
             packageOutcome = 'failed';
             break;
         case 'returned':

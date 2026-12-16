@@ -197,8 +197,23 @@ const Evidence = z.object({
 
 const Deliver = z.object({
     ...Where,
-    /** Printed name of the receiving personnel (Scope 1.2.8). */
-    signedName: z.string().trim().min(1).max(160),
+    /* OPTIONAL SINCE 16 DECEMBER. Printed name of the receiving personnel
+     * (Scope 1.2.8), and it is still wanted -- it is no longer waited for.
+     *
+     * The driver taps "Handed over" and the stop is delivered; the name
+     * arrives afterwards through POST /:id/proof, which is also where the
+     * Medicare signer check below now runs for it. The comment under
+     * `strokes` said "note what is NOT relaxed: signedName is still
+     * required", and that sentence outlived its rule by a day. What it was
+     * defending is unchanged and undefended: a delivery with nobody's name
+     * against it is an anonymous handover of a prescription, and the screen
+     * chases the name rather than the record refusing to exist without it.
+     *
+     * `.min(1)` is kept INSIDE the optional, deliberately: absent is a
+     * delivery whose name has not been given yet, and an explicit empty
+     * string is a client with a bug. They are different and only one of
+     * them is allowed. */
+    signedName: z.string().trim().min(1).max(160).optional(),
     /* THE SAME THREE CHOICES AS A COLLECTION, for the same reasons.
      *
      * Pickup gained these first, because a courier at a pharmacy counter
@@ -322,11 +337,83 @@ const Attempt = z.object({
     /** One entry per package that could not be delivered. */
     packages: z.array(z.object({
         packageId: z.number().int().positive(),
-        reasonCode: z.enum(DRY_RUN_REASONS),
+        /* '' SINCE 16 DECEMBER: the dry run is recorded when the driver taps
+           "Could not deliver", and the reason follows through /:id/proof.
+           An empty code is the absence of an answer and is stored as one --
+           never mapped onto a real code, which would put a reason University
+           Health can read against a door nobody described. The cost of the
+           blank is spelt out on `attempted` in lifecycle.ts. */
+        reasonCode: z.enum(DRY_RUN_REASONS).or(z.literal('')),
         note: z.string().trim().max(300).default(''),
     })).min(1).max(500),
 }).refine(
     (a) => a.packages.every((p) => p.reasonCode !== 'other' || p.note.trim() !== ''),
+    { message: 'a reason of "other" needs a note saying what happened', path: ['packages'] },
+);
+
+/* ───────── WHAT THE OUTCOME DID NOT WAIT FOR (16 December 2026)
+ *
+ * The driver taps "Handed over" or "Could not deliver" and the stop takes
+ * its outcome there and then. The name of the person who took it, and the
+ * reason a door produced nothing, arrive afterwards -- through here.
+ *
+ * ONE ROUTE FOR BOTH, because it is one idea: the details that follow the
+ * outcome. Two routes would be two copies of the same "is this blank" rule
+ * and the same audit line, and the pair would drift.
+ *
+ * IT FILLS BLANKS AND NEVER OVERWRITES. Correcting a name that was given,
+ * or a reason that was chosen, is an amendment -- a different act, with a
+ * different audit question behind it ("who changed this, and why?"). This
+ * route refuses rather than quietly rewriting, so a double-submitted form
+ * cannot turn into a silent correction nobody asked for.
+ */
+const Proof = z.object({
+    ...Where,
+    /** Who took it. Only on a delivered stop that has nobody recorded. */
+    signedName: z.string().trim().min(1).max(160).optional(),
+    /* Why it could not be delivered. Only on a failed stop, and only for
+       packages whose code is still ''. No empty code here: this route
+       exists to answer the question, so sending a blank answer to it is a
+       client with a bug rather than a driver with nothing to say. */
+    packages: z.array(z.object({
+        packageId: z.number().int().positive(),
+        reasonCode: z.enum(DRY_RUN_REASONS),
+        note: z.string().trim().max(300).default(''),
+    })).max(500).optional(),
+    /* ── AND THE PHOTOGRAPHS, THROUGH THE SAME DOOR.
+     *
+     * /evidence takes one picture per call and exists for replacing a bad
+     * one. This takes the set, because it is the other half of a form the
+     * driver filled in once: name, identification, receipt, all of it
+     * arriving together the way it would have done had the outcome waited
+     * for it.
+     *
+     * One call also means one queue entry. The outbox uploads each picture,
+     * drops its id in by `bodyKey` and sends the body once -- so a driver
+     * with no signal gets the name and the pictures stored together and
+     * sent together, instead of four entries that can half-succeed.
+     *
+     * THE REPLACEMENT RULE IS NOT COPIED. collapseAfterBind below is the
+     * same function /deliver and /evidence call, reading the kind back from
+     * the files table. Two definitions of "which photograph is this
+     * delivery's" is how the documents and the file list came apart in the
+     * first place; see the purge route at the foot of this file. */
+    courierFormFileId: z.number().int().positive().optional(),
+    patientIdFileId: z.number().int().positive().optional(),
+    stampedReceiptFileId: z.number().int().positive().optional(),
+    exceptionFileId: z.number().int().positive().optional(),
+    /** The driver's own words, kept on the custody chain. */
+    note: z.string().trim().max(300).default(''),
+}).refine(
+    (a) => a.signedName !== undefined
+        || (a.packages?.length ?? 0) > 0
+        || a.courierFormFileId !== undefined
+        || a.patientIdFileId !== undefined
+        || a.stampedReceiptFileId !== undefined
+        || a.exceptionFileId !== undefined,
+    { message: 'send a signedName, a package reason, or a photograph' },
+).refine(
+    (a) => (a.packages ?? []).every((p) => p.reasonCode !== 'other' || p.note.trim() !== ''),
     { message: 'a reason of "other" needs a note saying what happened', path: ['packages'] },
 );
 
@@ -356,6 +443,11 @@ interface OrderRow extends OrderStateRow {
     refrigerated: number;
     controlled: number;
     recipient_name: string;
+    /** Who took the medication, '' until somebody is named. Empty is
+     *  reachable on a DELIVERED stop since 16 December: the handover is
+     *  recorded on the tap and the name follows through /:id/proof, which
+     *  reads this to tell a blank from a name already given. */
+    received_by: string;
     /** When undelivered packages went back over a counter. A custody fact
      *  and never an outcome, so it is independent of `status`: see
      *  modules/uh/returns.ts. Read here only to refuse a return form on a
@@ -875,7 +967,19 @@ export function createStopRouter({ client, storage }: { client: Client; storage:
            and the photograph is the only record of either. Read them as
            the cost of the current rule, not as a description of it. */
 
-        if (handling.signatureRequired
+        /* SKIPPED WHEN THERE IS NO NAME YET, AND NOT SKIPPED FOR GOOD.
+         *
+         * This compares who signed against who the medication is for, and
+         * with no name there is nothing to compare: refusing here would
+         * refuse every tap-recorded handover on a Medicare stop, and
+         * passing a blank through the matcher would quietly approve one.
+         *
+         * So it runs where the name actually arrives -- POST /:id/proof,
+         * in the same words and with the same code. If this check is ever
+         * changed, change it there too, or a name the pharmacy would
+         * refuse gets in by the later door. */
+        if (body.signedName !== undefined
+            && handling.signatureRequired
             && handling.signatureRule === 'patient_only'
             && body.signerNotPatientReason === ''
             && !matchesName(body.signedName, order.recipient_name)
@@ -921,7 +1025,12 @@ export function createStopRouter({ client, storage }: { client: Client; storage:
             const sig = await client.execute({
                 sql: `INSERT INTO signatures (project_id, kind, signed_name, strokes, capture_method, captured_by, captured_at, lat, lng)
                       VALUES (?, 'delivery', ?, ?, ?, ?, ?, ?, ?) RETURNING id`,
-                args: [projectId, body.signedName, JSON.stringify(body.strokes), body.captureMethod, actorOf(req), at.toISOString(), body.lat ?? null, body.lng ?? null],
+                /* '' when the name has not been given yet. The row is still
+                   written: it carries the strokes, the capture method and
+                   the time, and /proof fills the name into this same row
+                   rather than inserting a second signature for one
+                   handover. */
+                args: [projectId, body.signedName ?? '', JSON.stringify(body.strokes), body.captureMethod, actorOf(req), at.toISOString(), body.lat ?? null, body.lng ?? null],
             });
 
             /* The courier's own mark, stored the same way and at the same
@@ -950,7 +1059,11 @@ export function createStopRouter({ client, storage }: { client: Client; storage:
                     timezone: req.project!.timezone,
                 event: {
                     type: 'delivered', at,
-                    signedName: body.signedName,
+                    /* '' is now reachable: see the rule in lifecycle.ts. The
+                       chain is append-only, so a name arriving later cannot
+                       be written into this row -- /proof records it as its
+                       own note, and the order carries the name itself. */
+                    signedName: body.signedName ?? '',
                     signatureKey: `local:signature:${Number(sig.rows[0]!['id'])}`,
                     ...(countersignatureKey === '' ? {} : { countersignedName, countersignatureKey }),
                     ...(body.lat !== undefined ? { lat: body.lat } : {}),
@@ -1526,9 +1639,13 @@ export function createStopRouter({ client, storage }: { client: Client; storage:
                        it -- and the chain of custody is what a dispute is
                        read out of. */
                     ...(body.exceptionFileId !== undefined ? { fileId: body.exceptionFileId } : {}),
-                    // The order-level reason is a summary; the per-package
-                    // codes below are what an invoice line is defended with.
-                    reason: body.packages.map((p) => p.reasonCode).join(', '),
+                    /* The order-level reason is a summary; the per-package
+                       codes below are what an invoice line is defended with.
+                       BLANKS ARE DROPPED rather than joined: all of them
+                       blank gives '', which is a dry run recorded on the tap
+                       with its reason still to come, and ', , ' would be a
+                       summary that reads like corrupt data. */
+                    reason: body.packages.map((p) => p.reasonCode).filter((c) => c !== '').join(', '),
                     /* And what was tried before it, which is the other half
                        of defending that line under Addendum 2 clause 5. */
                     contactEfforts: body.contactEfforts,
@@ -1594,6 +1711,295 @@ export function createStopRouter({ client, storage }: { client: Client; storage:
             /* The billing consequence, said plainly: Addendum 1 charges the
                flat fee for each item, so this is what the stop costs. */
             dryRunItems: failed.reduce((n, p) => n + p.quantity, 0),
+        });
+    }));
+
+    /* --------------------------------------- the details that follow it */
+
+    /**
+     * POST /api/projects/:pid/uh/orders/:id/proof
+     *
+     * ─────────────────────────────────────────────────────────────────────
+     * THE OUTCOME NO LONGER WAITS FOR THE PAPERWORK, SO THE PAPERWORK NEEDS
+     * A DOOR OF ITS OWN.
+     *
+     * Until 16 December a delivery could not be recorded without the name
+     * of whoever took it, and a dry run could not be recorded without a
+     * reason code. Both gates were removed on the same day and for the same
+     * reason the photograph went the day before: the medication crossed the
+     * threshold, or it did not, at the moment the driver says so, and a
+     * record that refuses to exist until a form is filled in is a record
+     * that gets written later from memory or never.
+     *
+     * WHAT THAT COSTS IS REAL AND IS WRITTEN DOWN on the two rules in
+     * lifecycle.ts. The short version: an unnamed handover is an anonymous
+     * one, and a reasonless dry run is a billed line that appears under no
+     * category in University Health's own failure report. This route is the
+     * other half of the bargain -- the half that makes the blanks fillable
+     * from the screen the driver is already looking at, a tap after the
+     * outcome instead of a gate before it.
+     *
+     * BLANKS ONLY. See the schema. Refusing to overwrite is what keeps this
+     * from becoming an unaudited edit route for finished deliveries.
+     *
+     * NOT AN OUTCOME. Both branches write a `note` on the custody chain and
+     * neither moves the status: the delivery or the dry run was recorded
+     * when the driver tapped, and a second `delivered` or `attempted` event
+     * here would be the same work appearing twice in the one place that is
+     * read out in a dispute.
+     */
+    router.post('/:id/proof', operate, wrap(async (req, res) => {
+        const order = await orderOr404(req, res);
+        if (!order) return;
+        const body = parse(Proof, req.body, res);
+        if (!body) return;
+        const at = whenOr400(body, res, order);
+        if (!at) return;
+
+        const projectId = req.project!.id;
+        const actor = actorOf(req);
+        const filled: string[] = [];
+
+        if (body.signedName !== undefined) {
+            if (order.status !== 'delivered') {
+                res.status(409).json({
+                    error: 'This stop is not recorded as delivered, so there is nobody to name. '
+                        + 'Record the handover first.',
+                    code: 'proof.notDelivered',
+                    status: order.status,
+                });
+                return;
+            }
+            /* ALREADY NAMED IS REFUSED, NOT MERGED. A form submitted twice
+               must not look like somebody correcting the record. */
+            if (String(order.received_by ?? '').trim() !== '') {
+                res.status(409).json({
+                    error: `This delivery is already recorded as received by ${order.received_by}.`,
+                    code: 'proof.alreadyNamed',
+                    signedName: String(order.received_by),
+                });
+                return;
+            }
+
+            /* ── THE MEDICARE CHECK, MOVED RATHER THAN DROPPED.
+             *
+             * Word for word and code for code the one in /deliver above,
+             * which now skips when no name was sent. This is where the name
+             * arrives, so this is where it has to be asked. Keeping the two
+             * in step is a standing cost of recording the handover before
+             * the name; it is cheaper than the hole leaving it out would
+             * open, which is that every Medicare stop could be signed for
+             * by anybody simply by taking the later door. */
+            const handling = presentHandling(order);
+            if (handling.signatureRequired
+                && handling.signatureRule === 'patient_only'
+                && !matchesName(body.signedName, order.recipient_name)
+                && !isNamedSigner(handling, body.signedName)) {
+                res.status(400).json({
+                    error: `This delivery is Medicare: only ${order.recipient_name} may sign for it. `
+                        + `${body.signedName} is not the patient and is not named by the pharmacy. `
+                        + 'Say why on the delivery, or take it back.',
+                    code: 'deliver.notThePatient',
+                    patient: order.recipient_name,
+                    signedName: body.signedName,
+                });
+                return;
+            }
+
+            await client.execute({
+                sql: 'UPDATE orders SET received_by = ? WHERE project_id = ? AND id = ?',
+                args: [body.signedName, projectId, Number(order.id)],
+            });
+            /* ON THE CHAIN WITH ITS OWN TIME, which is the honest record:
+               the handover was at 09:58 and the name was given at 10:05.
+               custody_events is append-only, so the delivery row cannot be
+               reopened to carry it, and that is a feature here rather than
+               a limitation.
+
+               `signedName` is deliberately NOT set on this event: pod.ts
+               renders a chain entry carrying one as "signed <name>", and
+               this is a name being typed, not a signature being given. */
+            await recordOrderEvent(client, {
+                projectId,
+                order,
+                actor,
+                settings: resolveSettings(req.project!.settings),
+                timezone: req.project!.timezone,
+                event: {
+                    type: 'note', at,
+                    ...(body.lat !== undefined ? { lat: body.lat } : {}),
+                    ...(body.lng !== undefined ? { lng: body.lng } : {}),
+                    reason: body.note === ''
+                        ? `Received by ${body.signedName}, recorded after the handover.`
+                        : `Received by ${body.signedName}, recorded after the handover: ${body.note}`,
+                },
+            });
+            filled.push('signedName');
+        }
+
+        if (body.packages !== undefined && body.packages.length > 0) {
+            if (order.status !== 'failed') {
+                res.status(409).json({
+                    error: 'This stop is not recorded as a dry run, so there is no reason to give.',
+                    code: 'proof.notFailed',
+                    status: order.status,
+                });
+                return;
+            }
+
+            /* The same ownership check the dry run itself makes, in the same
+               words: without it any integer names a package. */
+            const existing = await client.execute({
+                sql: 'SELECT id, failure_reason_code FROM packages WHERE project_id = ? AND order_id = ?',
+                args: [projectId, Number(order.id)],
+            });
+            const codeOf = new Map(existing.rows.map(
+                (r) => [Number(r['id']), String(r['failure_reason_code'] ?? '')],
+            ));
+            const unknown = body.packages.filter((p) => !codeOf.has(p.packageId)).map((p) => p.packageId);
+            if (unknown.length > 0) {
+                res.status(400).json({
+                    error: 'Those packages are not on this order',
+                    details: unknown.map((id) => `packageId ${id}`),
+                });
+                return;
+            }
+            const taken = body.packages.filter((p) => codeOf.get(p.packageId) !== '');
+            if (taken.length > 0) {
+                res.status(409).json({
+                    error: 'A reason has already been recorded for '
+                        + (taken.length === 1 ? 'that item.' : 'those items.'),
+                    code: 'proof.alreadyGiven',
+                    details: taken.map((p) => `packageId ${p.packageId}: ${codeOf.get(p.packageId)}`),
+                });
+                return;
+            }
+
+            for (const p of body.packages) {
+                await client.execute({
+                    sql: 'UPDATE packages SET failure_reason_code = ?, failure_note = ? WHERE project_id = ? AND order_id = ? AND id = ?',
+                    args: [p.reasonCode, p.note, projectId, Number(order.id), p.packageId],
+                });
+            }
+            /* AND THE ORDER-LEVEL SUMMARY, rebuilt from every package rather
+               than from the ones in this request: the stop may have been
+               recorded with some reasons and not others, and a summary made
+               only of what arrived now would drop the rest. */
+            const after = await client.execute({
+                sql: `SELECT failure_reason_code FROM packages
+                       WHERE project_id = ? AND order_id = ? AND failure_reason_code <> '' ORDER BY id`,
+                args: [projectId, Number(order.id)],
+            });
+            const summary = after.rows.map((r) => String(r['failure_reason_code'])).join(', ').slice(0, 300);
+            await client.execute({
+                sql: 'UPDATE orders SET failure_reason = ? WHERE project_id = ? AND id = ?',
+                args: [summary, projectId, Number(order.id)],
+            });
+            await recordOrderEvent(client, {
+                projectId,
+                order,
+                actor,
+                settings: resolveSettings(req.project!.settings),
+                timezone: req.project!.timezone,
+                event: {
+                    type: 'note', at,
+                    ...(body.lat !== undefined ? { lat: body.lat } : {}),
+                    ...(body.lng !== undefined ? { lng: body.lng } : {}),
+                    packageIds: body.packages.map((p) => p.packageId),
+                    reason: body.note === ''
+                        ? `Reason for the dry run, recorded after it: ${body.packages.map((p) => p.reasonCode).join(', ')}`
+                        : `Reason for the dry run, recorded after it: ${body.packages.map((p) => p.reasonCode).join(', ')} — ${body.note}`,
+                },
+            });
+            filled.push('packages');
+        }
+
+        /* ── THE PICTURES, LAST.
+         *
+         * After the name and the reasons, so a request that is refused for
+         * either leaves no file bound to the stop: a photograph attached to
+         * a correction that did not happen is a file nobody can explain.
+         * The same ordering argument /evidence makes about binding after
+         * the event.
+         *
+         * Every id is checked the way /deliver checks its own -- exists,
+         * this project, this order or unbound, finished uploading -- because
+         * without it any integer makes the row claim a photograph that is
+         * not there. */
+        const bound: number[] = [];
+        for (const [field, fileId, kind] of [
+            ['courierFormFileId', body.courierFormFileId, 'courier_form'],
+            ['patientIdFileId', body.patientIdFileId, 'patient_id'],
+            ['stampedReceiptFileId', body.stampedReceiptFileId, 'stamped_receipt'],
+            ['exceptionFileId', body.exceptionFileId, 'exception'],
+        ] as const) {
+            if (fileId === undefined) continue;
+            const found = await client.execute({
+                sql: `SELECT id FROM files WHERE project_id = ? AND id = ? AND kind = ? AND status = 'stored'
+                        AND (order_id IS NULL OR order_id = ?)`,
+                args: [projectId, fileId, kind, Number(order.id)],
+            });
+            if (found.rows.length === 0) {
+                res.status(400).json({
+                    error: 'That photograph has not finished uploading.',
+                    code: 'proof.fileNotStored',
+                    details: [`${field}: ${fileId}`],
+                });
+                return;
+            }
+            bound.push(fileId);
+        }
+        let replaced = { removed: 0, leftInBucket: 0 };
+        if (bound.length > 0) {
+            for (const fileId of bound) {
+                await client.execute({
+                    sql: 'UPDATE files SET order_id = ? WHERE project_id = ? AND id = ?',
+                    args: [Number(order.id), projectId, fileId],
+                });
+            }
+            replaced = await collapseAfterBind(projectId, Number(order.id), bound);
+            /* A photograph arriving on its own still has to show on the
+               chain: the file table is not what a dispute is read out of.
+               Skipped when a branch above already wrote a note, so one form
+               does not produce three entries for one submission. */
+            if (filled.length === 0) {
+                await recordOrderEvent(client, {
+                    projectId,
+                    order,
+                    actor,
+                    settings: resolveSettings(req.project!.settings),
+                    timezone: req.project!.timezone,
+                    event: {
+                        type: 'note', at,
+                        fileId: bound[0]!,
+                        ...(body.lat !== undefined ? { lat: body.lat } : {}),
+                        ...(body.lng !== undefined ? { lng: body.lng } : {}),
+                        reason: body.note === ''
+                            ? `${bound.length === 1 ? 'A photograph was' : `${bound.length} photographs were`} added after the outcome was recorded.`
+                            : `Added after the outcome was recorded: ${body.note}`,
+                    },
+                });
+            }
+            filled.push('photos');
+        }
+
+        await req.audit('stop.proof', 'order', String(order.id), {
+            filled,
+            photos: bound.length,
+            replaced: replaced.removed,
+            leftInBucket: replaced.leftInBucket,
+            status: order.status,
+            packages: body.packages?.length ?? 0,
+            /* The fact that a name was recorded, never the name: this trail
+               is read by more people than the delivery is. */
+            namedReceiver: body.signedName !== undefined,
+        });
+
+        res.status(201).json({
+            ...(await reload(projectId, Number(order.id))),
+            filled,
+            replaced: replaced.removed,
+            ...(replaced.leftInBucket > 0 ? { leftInBucket: replaced.leftInBucket } : {}),
         });
     }));
 

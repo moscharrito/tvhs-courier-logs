@@ -56,8 +56,36 @@ const routes = (over: Record<string, unknown> = {}) => ({
        because the capability still exists for a contract that permits one. */
     'GET /api/projects/uh/settings': { settings: { delivery: { personalHandoverOnly: true } } },
     [`GET ${ORDER}`]: order(),
+    /* ── THE TAP RECORDS, SO EVERY RENDER NEEDS THESE (16 December 2026).
+     *
+     * "Handed over" and "Could not deliver" post the outcome before the
+     * form opens. Without a default here every test that opens a form would
+     * be exercising the failure path instead, and no form would appear.
+     * Tests that care what was sent override them. */
+    [`POST ${ORDER}/deliver`]: { status: 201, body: { status: 'delivered' } },
+    [`POST ${ORDER}/attempt`]: { status: 201, body: { status: 'failed' } },
+    [`POST ${ORDER}/proof`]: { status: 201, body: { status: 'delivered', filled: [] } },
     ...over,
 });
+
+/* ── OPENING A FORM IS ASYNCHRONOUS NOW, and absorbing that is the whole
+ * job of these two helpers.
+ *
+ * The tap sends the outcome and the form appears when the answer comes
+ * back, so a `fireEvent.click` followed immediately by `getByLabelText`
+ * reads the menu it has just left. Waiting on the heading is the honest
+ * signal: that heading is rendered by the branch under test and by nothing
+ * else on this screen.
+ */
+async function openHandover() {
+    fireEvent.click(screen.getByRole('button', { name: 'Handed over' }));
+    await screen.findByRole('heading', { name: 'Handed over' });
+}
+
+async function openCouldNotDeliver() {
+    fireEvent.click(screen.getByRole('button', { name: 'Could not deliver' }));
+    await screen.findByRole('heading', { name: 'Could not deliver' });
+}
 
 /* Where the router thinks we are. The screen navigates on its own now --
    a second attempt lands on the delivery it created -- and "did it go
@@ -251,7 +279,7 @@ describe('Stop', () => {
            browser because Apple enrolment was late. */
         renderStop(routes({ 'GET /api/projects/uh/uh/orders/21': order({ idRequired: true }) }));
         await screen.findByRole('heading', { name: 'Stop' });
-        fireEvent.click(screen.getByRole('button', { name: 'Handed over' }));
+        await openHandover();
 
         expect(screen.getByText(/ID Required/)).toBeInTheDocument();
         expect(screen.getByLabelText(/Photo of the identification/)).toBeInTheDocument();
@@ -261,7 +289,7 @@ describe('Stop', () => {
         /* A control demanded at every door is one nobody reads. */
         renderStop();
         await screen.findByRole('heading', { name: 'Stop' });
-        fireEvent.click(screen.getByRole('button', { name: 'Handed over' }));
+        await openHandover();
         expect(screen.queryByLabelText(/Photo of the identification/)).not.toBeInTheDocument();
     });
 
@@ -283,7 +311,7 @@ describe('Stop', () => {
            back without anybody noticing. */
         renderStop();
         await screen.findByRole('heading', { name: 'Stop' });
-        fireEvent.click(screen.getByRole('button', { name: 'Handed over' }));
+        await openHandover();
 
         const form = screen.getByLabelText(/Photo of the signed form/);
         expect(form).not.toHaveAttribute('capture');
@@ -303,7 +331,7 @@ describe('Stop', () => {
            identification, so it is the one worth pinning at zero. */
         renderStop(routes({ 'GET /api/projects/uh/uh/orders/21': order({ idRequired: true }) }));
         await screen.findByRole('heading', { name: 'Stop' });
-        fireEvent.click(screen.getByRole('button', { name: 'Handed over' }));
+        await openHandover();
 
         expect(screen.queryAllByRole('button', { name: 'Take a picture' })).toHaveLength(0);
         /* And both fields still take a photograph, which is the thing that
@@ -319,7 +347,7 @@ describe('Stop', () => {
            ordinary delivery goes down. */
         renderStop();
         await screen.findByRole('heading', { name: 'Stop' });
-        fireEvent.click(screen.getByRole('button', { name: 'Handed over' }));
+        await openHandover();
 
         /* The name goes in FIRST, deliberately. With it missing the record
            button is disabled for that reason alone, and an assertion about
@@ -337,14 +365,14 @@ describe('Stop', () => {
            courier can still record the handover that happened -- and the
            line beneath it reports the picture as missing, which it is,
            because the refused one was discarded rather than kept. */
-        expect(screen.getByRole('button', { name: /Record the delivery/ })).toBeEnabled();
+        expect(screen.getByRole('button', { name: /Save this/ })).toBeEnabled();
         expect(screen.getByText('No photo of the form.')).toBeInTheDocument();
     });
 
     it('always offers the signed form, because the signature moved onto paper', async () => {
         renderStop();
         await screen.findByRole('heading', { name: 'Stop' });
-        fireEvent.click(screen.getByRole('button', { name: 'Handed over' }));
+        await openHandover();
         expect(screen.getByLabelText(/Photo of the signed form/)).toBeInTheDocument();
     });
 
@@ -361,9 +389,9 @@ describe('Stop', () => {
            button. */
         renderStop();
         await screen.findByRole('heading', { name: 'Stop' });
-        fireEvent.click(screen.getByRole('button', { name: 'Handed over' }));
+        await openHandover();
 
-        const submit = screen.getByRole('button', { name: 'Record the delivery' });
+        const submit = screen.getByRole('button', { name: 'Save this' });
         expect(submit).toBeDisabled();
         expect(screen.getByText('Add the printed name.')).toBeInTheDocument();
 
@@ -371,7 +399,95 @@ describe('Stop', () => {
         expect(submit).toBeEnabled();
 
         proveHandover();
-        expect(screen.getByRole('button', { name: 'Record the delivery' })).toBeEnabled();
+        expect(screen.getByRole('button', { name: 'Save this' })).toBeEnabled();
+    });
+
+    /* ───────── THE TAP IS THE RECORD (16 December 2026)
+     *
+     * Reported from a real handset: a driver tapped "Handed over", looked at
+     * the form, and the stop still said it had not been delivered. It had
+     * not -- the status waited on a typed name, which is a gate that has
+     * never produced a name and has produced unrecorded deliveries.
+     *
+     * These four hold the bargain that replaced it. The first two are the
+     * promise: the outcome is down before anything is typed. The last two
+     * are the price: a stop left bare says so, every time it is opened.
+     */
+    it('records the delivery on the tap, before anything is typed', async () => {
+        const { fn } = renderStop();
+        await screen.findByRole('heading', { name: 'Stop' });
+        await openHandover();
+
+        const body = bodyOf(fn, `POST ${ORDER}/deliver`);
+        expect(body).toBeDefined();
+        /* NOTHING IN IT. Not an empty name, not a null -- the server tells
+           "not given yet" from "a client with a bug" by absence, and the
+           schema is written round that. */
+        expect(body.signedName).toBeUndefined();
+        /* And the driver is standing in front of the form, not back on the
+           menu wondering whether the tap did anything. */
+        expect(screen.getByLabelText(/Printed name/)).toBeInTheDocument();
+    });
+
+    it('records the dry run on the tap, with every package and no reason', async () => {
+        const { fn } = renderStop(routes({
+            [`GET ${ORDER}`]: order({
+                packages: [
+                    { id: 51, description: 'Oral solids', quantity: 1, signatureRequired: false, outcome: 'pending' },
+                    { id: 52, description: 'Refrigerated', quantity: 1, signatureRequired: false, outcome: 'pending' },
+                ],
+            }),
+        }));
+        await screen.findByRole('heading', { name: 'Stop' });
+        await openCouldNotDeliver();
+
+        /* EVERY package, not an empty list: the door failed for all of them
+           until somebody says otherwise, and the server needs to know which
+           items the dry run covers to bill it. */
+        expect(bodyOf(fn, `POST ${ORDER}/attempt`).packages).toEqual([
+            { packageId: 51, reasonCode: '', note: '' },
+            { packageId: 52, reasonCode: '', note: '' },
+        ]);
+    });
+
+    it('chases a delivery that nobody is recorded as having taken', async () => {
+        renderStop(routes({
+            [`GET ${ORDER}`]: order({
+                status: 'delivered', receivedBy: '', arrivedAt: '2026-09-12T17:40:00.000Z',
+            }),
+        }));
+        await screen.findByRole('heading', { name: 'Delivered' });
+        expect(screen.getByText(/Nobody is recorded as having taken this/)).toBeInTheDocument();
+
+        /* And the way to fix it is one tap from the warning, not buried
+           behind the photograph controls below it. */
+        fireEvent.click(screen.getByRole('button', { name: 'Add the name' }));
+        expect(await screen.findByLabelText(/Printed name/)).toBeInTheDocument();
+    });
+
+    it('chases a dry run with no reason, and says why it matters', async () => {
+        renderStop(routes({
+            [`GET ${ORDER}`]: order({
+                status: 'failed', failureReason: '', arrivedAt: '2026-09-12T17:40:00.000Z',
+            }),
+        }));
+        await screen.findByRole('heading', { name: 'Not delivered' });
+        /* THE BILLING SENTENCE IS THE POINT. "Add a reason" is a chore; "it
+           is billed either way" is why a driver at the end of a round does
+           it. A reason never given leaves an invoice line that appears
+           under no heading in University Health's own failure report. */
+        expect(screen.getByText(/billed either way/)).toBeInTheDocument();
+        expect(screen.getByRole('button', { name: 'Give the reason' })).toBeInTheDocument();
+    });
+
+    it('says what walking away from the form costs', async () => {
+        renderStop();
+        await screen.findByRole('heading', { name: 'Stop' });
+        await openHandover();
+        /* NOT "Back". Back implies the tap can be taken back, and it cannot:
+           the delivery is recorded. The button says what it leaves behind. */
+        expect(screen.getByRole('button', { name: /Leave it for now/ })).toBeInTheDocument();
+        expect(screen.getByText(/stays recorded with no name against it/)).toBeInTheDocument();
     });
 
     it('sends the bare delivery when there is no photograph to send', async () => {
@@ -383,21 +499,28 @@ describe('Stop', () => {
             [`POST ${ORDER}/deliver`]: { status: 201, body: { status: 'delivered' } },
         }));
         await screen.findByRole('heading', { name: 'Stop' });
-        fireEvent.click(screen.getByRole('button', { name: 'Handed over' }));
+        await openHandover();
         fireEvent.change(screen.getByLabelText(/Printed name/), { target: { value: 'Ines Vargas' } });
-        fireEvent.click(screen.getByRole('button', { name: 'Record the delivery' }));
+        fireEvent.click(screen.getByRole('button', { name: 'Save this' }));
 
-        await waitFor(() => {
-            const sent = fn.mock.calls.find(([url, init]) =>
-                String(url).endsWith('/deliver') && init?.method === 'POST');
-            expect(sent).toBeTruthy();
-            const body = JSON.parse(String(sent![1]!.body));
-            expect(body.signedName).toBe('Ines Vargas');
-            /* Absent, not null and not zero. The server skips the file
-               checks on `undefined`, and a nulled key would claim a
-               photograph slot that nothing fills. */
-            expect(body.courierFormFileId).toBeUndefined();
-        });
+        /* ── TWO REQUESTS NOW, AND WHICH CARRIES WHAT IS THE POINT.
+         *
+         * The tap recorded the handover with nothing in it; this is the
+         * name arriving afterwards. Asserting the DELIVERY is bare is the
+         * half that would otherwise rot silently: a client that quietly
+         * went back to sending the name with the outcome would still make
+         * every other assertion here pass. */
+        const tap = bodyOf(fn, `POST ${ORDER}/deliver`);
+        expect(tap.signedName).toBeUndefined();
+        /* Absent, not null and not zero. The server skips the file checks
+           on `undefined`, and a nulled key would claim a photograph slot
+           that nothing fills. */
+        expect(tap.courierFormFileId).toBeUndefined();
+
+        await waitFor(() => expect(bodyOf(fn, `POST ${ORDER}/proof`)).toBeDefined());
+        const proof = bodyOf(fn, `POST ${ORDER}/proof`);
+        expect(proof.signedName).toBe('Ines Vargas');
+        expect(proof.courierFormFileId).toBeUndefined();
     });
 
     it('records an ID Required delivery with no identification photograph', async () => {
@@ -410,17 +533,17 @@ describe('Stop', () => {
             [`POST ${ORDER}/deliver`]: { status: 201, body: { status: 'delivered' } },
         }));
         await screen.findByRole('heading', { name: 'Stop' });
-        fireEvent.click(screen.getByRole('button', { name: 'Handed over' }));
+        await openHandover();
         fireEvent.change(screen.getByLabelText(/Printed name/), { target: { value: 'Ines Vargas' } });
 
         expect(screen.getByText(/ID Required/)).toBeInTheDocument();
-        expect(screen.getByRole('button', { name: 'Record the delivery' })).toBeEnabled();
+        expect(screen.getByRole('button', { name: 'Save this' })).toBeEnabled();
         /* Both sentences land in one node -- `detail` joins them -- so this
            matches within it rather than demanding it stand alone. */
         expect(screen.getByText(/No photo of the form\. No photo of the identification\./))
             .toBeInTheDocument();
 
-        fireEvent.click(screen.getByRole('button', { name: 'Record the delivery' }));
+        fireEvent.click(screen.getByRole('button', { name: 'Save this' }));
         await waitFor(() => {
             expect(fn.mock.calls.some(([url, init]) =>
                 String(url).endsWith('/deliver') && init?.method === 'POST')).toBe(true);
@@ -430,10 +553,10 @@ describe('Stop', () => {
     it('sends the photographed form as the proof, and nothing else', async () => {
         const { fn } = renderStop({ ...routes(), ...fileRoutes, [`POST ${ORDER}/deliver`]: { status: 201, body: { status: 'delivered' } } });
         await screen.findByRole('heading', { name: 'Stop' });
-        fireEvent.click(screen.getByRole('button', { name: 'Handed over' }));
+        await openHandover();
         fireEvent.change(screen.getByLabelText(/Printed name/), { target: { value: 'Ines Vargas' } });
         attachForm();
-        fireEvent.click(screen.getByRole('button', { name: 'Record the delivery' }));
+        fireEvent.click(screen.getByRole('button', { name: 'Save this' }));
 
         /* THROUGH THE QUEUE, EVEN ON FULL SIGNAL. A photograph has to reach
            the bucket before the delivery that references it, so the entry is
@@ -442,8 +565,11 @@ describe('Stop', () => {
            the queue drains in well under a second and there is nothing the
            driver has to do about it. */
         await waitFor(() => expect(screen.getByText('Order status sent to dispatch.')).toBeInTheDocument());
-        await waitFor(() => expect(bodyOf(fn, `POST ${ORDER}/deliver`)).toBeDefined());
-        const body = bodyOf(fn, `POST ${ORDER}/deliver`);
+        /* ON /proof, NOT ON /deliver. The handover went down on the tap with
+           nothing attached; the photograph and the name travel together
+           afterwards, through the same queue and in the same entry. */
+        await waitFor(() => expect(bodyOf(fn, `POST ${ORDER}/proof`)).toBeDefined());
+        const body = bodyOf(fn, `POST ${ORDER}/proof`);
         expect(body.signedName).toBe('Ines Vargas');
         /* THE PHOTOGRAPH IS THE PROOF, AND THE ONLY THING SENT.
            `strokes: []` used to ride along so the column kept its shape.
@@ -471,9 +597,9 @@ describe('Stop', () => {
             }),
         });
         await screen.findByRole('heading', { name: 'Stop' });
-        fireEvent.click(screen.getByRole('button', { name: 'Could not deliver' }));
+        await openCouldNotDeliver();
 
-        const submit = screen.getByRole('button', { name: 'Record the attempt' });
+        const submit = screen.getByRole('button', { name: 'Save the reason' });
         expect(submit).toBeDisabled();
         fireEvent.change(screen.getByLabelText('Reason for package 51'), { target: { value: 'no_access' } });
         expect(submit).toBeDisabled();
@@ -484,15 +610,22 @@ describe('Stop', () => {
     it('makes "something else" say what happened', async () => {
         const { fn } = renderStop({ ...routes(), [`POST ${ORDER}/attempt`]: { status: 201, body: { status: 'failed' } } });
         await screen.findByRole('heading', { name: 'Stop' });
-        fireEvent.click(screen.getByRole('button', { name: 'Could not deliver' }));
+        await openCouldNotDeliver();
         fireEvent.change(screen.getByLabelText('Reason for package 51'), { target: { value: 'other' } });
 
-        expect(screen.getByRole('button', { name: 'Record the attempt' })).toBeDisabled();
+        expect(screen.getByRole('button', { name: 'Save the reason' })).toBeDisabled();
         fireEvent.change(screen.getByLabelText('Note for package 51'), { target: { value: 'Building was locked and the gate code failed' } });
-        fireEvent.click(screen.getByRole('button', { name: 'Record the attempt' }));
+        fireEvent.click(screen.getByRole('button', { name: 'Save the reason' }));
 
         await waitFor(() => expect(screen.getByText('Successful. Proceed to your next stop.')).toBeInTheDocument());
+        /* The tap sent every package with a blank code; this is the reason
+           arriving. Both are asserted, because a client that went back to
+           holding the dry run until a reason was chosen would still satisfy
+           the second one on its own. */
         expect(bodyOf(fn, `POST ${ORDER}/attempt`).packages).toEqual([
+            { packageId: 51, reasonCode: '', note: '' },
+        ]);
+        expect(bodyOf(fn, `POST ${ORDER}/proof`).packages).toEqual([
             { packageId: 51, reasonCode: 'other', note: 'Building was locked and the gate code failed' },
         ]);
     });
@@ -569,19 +702,29 @@ describe('Stop', () => {
             [`POST ${ORDER}/deliver`]: { status: 409, body: { error: 'A delivered order cannot be delivered again', code: 'transition.invalid' } },
         });
         await screen.findByRole('heading', { name: 'Stop' });
+        /* ── THE REFUSAL NOW ARRIVES ON THE TAP, which is where the record
+         * is made, so this no longer opens the form first: it IS the tap.
+         *
+         * The driver must not be walked into a name field for a handover
+         * that was refused -- they would type a name, save it, and be told
+         * no a second time with no idea which no was which. The menu stays,
+         * the server's own words are shown, and nothing was recorded. */
         fireEvent.click(screen.getByRole('button', { name: 'Handed over' }));
-        fireEvent.change(screen.getByLabelText(/Printed name/), { target: { value: 'Ines Vargas' } });
-        proveHandover();
-        fireEvent.click(screen.getByRole('button', { name: 'Record the delivery' }));
 
-        /* The refusal arrives through the queue now rather than inline,
-           because the delivery is queued behind its photograph. What must
-           not happen is the courier being told it saved: a 409 is a refusal
-           and the entry is rejected, not retried forever. */
+        /* IN THE SERVER'S OWN WORDS, which is what this test is named for.
+           A bare tap carries no photograph, so there is nothing that has to
+           reach a bucket first and the outbox sends it inline: the refusal
+           comes straight back and is shown, rather than becoming a rejected
+           queue entry nobody reads or the house sentence "That did not
+           save. Try again." */
         await waitFor(() => expect(bodyOf(fn, `POST ${ORDER}/deliver`)).toBeDefined());
-        await waitFor(async () => expect(await rejections()).toHaveLength(1));
-        const [rejected] = await rejections();
-        expect(rejected?.error).toMatch(/A delivered order cannot be delivered again/);
+        expect(await screen.findByText(/A delivered order cannot be delivered again/)).toBeInTheDocument();
+        /* AND NOTHING WAS RECORDED, so the driver is not walked into a name
+           field for a handover that was refused: they would fill it in, save
+           it, and be told no a second time with no way to tell which no was
+           which. */
+        expect(screen.queryByRole('heading', { name: 'Handed over' })).not.toBeInTheDocument();
+        expect(screen.getByRole('button', { name: 'Handed over' })).toBeInTheDocument();
     });
 
     it('accepts the delivery with no signal and says it is on the phone', async () => {
@@ -591,16 +734,21 @@ describe('Stop', () => {
         setOnline(false);
         renderStop();
         await screen.findByRole('heading', { name: 'Stop' });
-        fireEvent.click(screen.getByRole('button', { name: 'Handed over' }));
+        await openHandover();
         fireEvent.change(screen.getByLabelText(/Printed name/), { target: { value: 'Ines Vargas' } });
         proveHandover();
-        fireEvent.click(screen.getByRole('button', { name: 'Record the delivery' }));
+        fireEvent.click(screen.getByRole('button', { name: 'Save this' }));
 
         await waitFor(() => expect(screen.getByText(/Saved on this phone/)).toBeInTheDocument());
         const waiting = await queued();
-        expect(waiting).toHaveLength(1);
+        /* The handover first and bare, the name behind it. Same argument as
+           the dry run below: the delivery survives a phone that never finds
+           signal again, and only the paperwork is at risk. */
+        expect(waiting).toHaveLength(2);
         expect(waiting[0]).toMatchObject({ orderId: 21, label: expect.stringContaining('Delivery for Ines Vargas') });
-        expect(waiting[0]!.body).toMatchObject({ signedName: 'Ines Vargas' });
+        expect(waiting[0]!.body).not.toMatchObject({ signedName: 'Ines Vargas' });
+        expect(waiting[1]!.url).toContain('/proof');
+        expect(waiting[1]!.body).toMatchObject({ signedName: 'Ines Vargas' });
 
         // And the stop stops offering an outcome it has already been given.
         expect(screen.getByRole('heading', { name: 'Recorded' })).toBeInTheDocument();
@@ -886,7 +1034,7 @@ describe('Stop', () => {
 describe('the stop that could not be completed', () => {
     const openAttempt = async () => {
         await screen.findByRole('heading', { name: 'Stop' });
-        fireEvent.click(screen.getByRole('button', { name: 'Could not deliver' }));
+        await openCouldNotDeliver();
         fireEvent.change(screen.getByLabelText('Reason for package 51'), { target: { value: 'no_access' } });
     };
 
@@ -906,7 +1054,7 @@ describe('the stop that could not be completed', () => {
         });
         await openAttempt();
         fireEvent.change(screen.getByLabelText(/Upload signed sheet/), { target: { files: [picture()] } });
-        fireEvent.click(screen.getByRole('button', { name: 'Record the attempt' }));
+        fireEvent.click(screen.getByRole('button', { name: 'Save the reason' }));
 
         /* THROUGH THE QUEUE, picture first. A dry run happens at a door
            nobody answered, which is disproportionately a basement or a
@@ -917,10 +1065,10 @@ describe('the stop that could not be completed', () => {
             'POST /api/projects/uh/uh/files',
             'PUT https://bucket.test/put',
             'POST /api/projects/uh/uh/files/99/stored',
-            `POST ${ORDER}/attempt`,
+            `POST ${ORDER}/proof`,
         ];
         await waitFor(() => expect(calls.filter((c) => expected.includes(c))).toEqual(expected));
-        expect(bodyOf(fn, `POST ${ORDER}/attempt`)).toMatchObject({
+        expect(bodyOf(fn, `POST ${ORDER}/proof`)).toMatchObject({
             exceptionFileId: 99,
             packages: [{ packageId: 51, reasonCode: 'no_access', note: '' }],
         });
@@ -936,11 +1084,11 @@ describe('the stop that could not be completed', () => {
             [`POST ${ORDER}/attempt`]: { status: 201, body: { status: 'failed' } },
         });
         await openAttempt();
-        expect(screen.getByRole('button', { name: 'Record the attempt' })).toBeEnabled();
-        fireEvent.click(screen.getByRole('button', { name: 'Record the attempt' }));
+        expect(screen.getByRole('button', { name: 'Save the reason' })).toBeEnabled();
+        fireEvent.click(screen.getByRole('button', { name: 'Save the reason' }));
 
         await waitFor(() => expect(screen.getByText('Successful. Proceed to your next stop.')).toBeInTheDocument());
-        expect(bodyOf(fn, `POST ${ORDER}/attempt`).exceptionFileId).toBeUndefined();
+        expect(bodyOf(fn, `POST ${ORDER}/proof`).exceptionFileId).toBeUndefined();
     });
 
     it('refuses a file the bucket would refuse, before the driver waits on it', async () => {
@@ -973,7 +1121,7 @@ describe('the stop that could not be completed', () => {
            photograph is evidence for an invoice line, and the stop is the
            thing that has to be recorded either way. */
         await waitFor(() => expect(screen.queryByLabelText(/Upload signed sheet/)).not.toBeInTheDocument());
-        fireEvent.click(screen.getByRole('button', { name: 'Record the attempt' }));
+        fireEvent.click(screen.getByRole('button', { name: 'Save the reason' }));
         await waitFor(() => expect(bodyOf(fn, `POST ${ORDER}/attempt`)).toBeDefined());
     });
 
@@ -982,15 +1130,24 @@ describe('the stop that could not be completed', () => {
         renderStop({ ...routes(), ...fileRoutes });
         await openAttempt();
         fireEvent.change(screen.getByLabelText(/Upload signed sheet/), { target: { files: [picture()] } });
-        fireEvent.click(screen.getByRole('button', { name: 'Record the attempt' }));
+        fireEvent.click(screen.getByRole('button', { name: 'Save the reason' }));
 
         await waitFor(() => expect(screen.getByText(/as soon as you have signal/)).toBeInTheDocument());
         const waiting = await queued();
-        expect(waiting.length).toBe(1);
-        /* The photograph is in the entry, not uploaded and lost. */
+        /* ── TWO ENTRIES, AND THE ORDER OF THEM IS THE WHOLE POINT.
+         *
+         * The dry run goes in first, bare: a driver in a basement who never
+         * gets signal again still has the stop recorded on this phone. The
+         * reason and the picture follow in their own entry, so losing the
+         * second loses the paperwork and not the stop -- which is the
+         * bargain the whole change rests on. */
+        expect(waiting.length).toBe(2);
         expect(waiting[0]!.url).toContain('/attempt');
-        expect(waiting[0]!.photos?.length).toBe(1);
-        expect(waiting[0]!.photos?.[0]?.kind).toBe('exception');
+        expect(waiting[0]!.photos ?? []).toHaveLength(0);
+        /* The photograph is in the entry, not uploaded and lost. */
+        expect(waiting[1]!.url).toContain('/proof');
+        expect(waiting[1]!.photos?.length).toBe(1);
+        expect(waiting[1]!.photos?.[0]?.kind).toBe('exception');
     });
 
     /* ───────── AND AFTERWARDS, when the form has gone.
@@ -1208,10 +1365,10 @@ describe('when the outcome is recorded', () => {
 
     const recordDelivery = async () => {
         await screen.findByRole('heading', { name: 'Stop' });
-        fireEvent.click(screen.getByRole('button', { name: 'Handed over' }));
+        await openHandover();
         fireEvent.change(screen.getByLabelText(/Printed name/), { target: { value: 'Ines Vargas' } });
         attachForm();
-        fireEvent.click(screen.getByRole('button', { name: 'Record the delivery' }));
+        fireEvent.click(screen.getByRole('button', { name: 'Save this' }));
     };
 
     it('does not mention the phone when the phone has a signal', async () => {
