@@ -2,27 +2,77 @@
  *
  * Everything here runs on stubs: no bucket, no database, no Google account.
  * That is the reason the module takes its dependencies injected -- the parts
- * worth testing are the zip boundaries, the MIME and the refusals, and none
- * of those need a network.
+ * worth testing are the document, the MIME and the refusals, and none of
+ * those need a network.
+ *
+ * THE FIXTURES ARE REAL JPEGs, three bytes of picture and a header. They
+ * have to be: the writer reads a start-of-frame marker to learn a sheet's
+ * proportions and leaves out anything it cannot measure, so a fixture of
+ * zeroes would be excluded by the code under test and every assertion about
+ * what the document carries would quietly pass against an empty book.
  */
 
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
-import { buildPodZips, manifestCsv } from '../src/core/podEmail/zipBuilder.ts';
+import { buildPodBooks, manifestCsv, centralTime } from '../src/core/podEmail/bookBuilder.ts';
+import { buildSheetBook, longDate } from '../src/core/podEmail/sheetBook.ts';
 import { buildMime } from '../src/core/podEmail/gmailSender.ts';
 import { sendPodEmail, PodEmailError } from '../src/core/podEmail/service.ts';
 
 const log = { info: () => {}, warn: () => {} };
 
-/** Entry names out of a zip's central directory. Enough to assert what went
- *  in and under what name, without pulling in an unzip library for it. */
-function zipNames(buf) {
-    const names = [];
-    for (let i = 0; i < buf.length - 46; i++) {
-        if (buf.readUInt32LE(i) !== 0x02014b50) continue;
-        const nameLen = buf.readUInt16LE(i + 28);
-        names.push(buf.subarray(i + 46, i + 46 + nameLen).toString('utf8'));
-    }
-    return names;
+/** A JPEG the writer can measure, padded to `bytes` so a part limit in a
+ *  test is a size and not a guess about compression. */
+function jpeg(width = 200, height = 100, bytes = 1024) {
+    const head = Buffer.from([
+        0xff, 0xd8,
+        0xff, 0xc0, 0x00, 0x11, 0x08,
+        (height >> 8) & 0xff, height & 0xff,
+        (width >> 8) & 0xff, width & 0xff,
+        0x03, 0x01, 0x11, 0x00, 0x02, 0x11, 0x01, 0x03, 0x11, 0x01,
+    ]);
+    const tail = Buffer.from([0xff, 0xd9]);
+    const padding = Math.max(0, bytes - head.length - tail.length);
+    return Buffer.concat([head, Buffer.alloc(padding, 0x5a), tail]);
+}
+
+/** The bytes as an ArrayBuffer of exactly that length.
+ *
+ *  Buffer.concat allocates out of Node's 8 KB pool, so `buf.buffer` is the
+ *  POOL and a fetch stub handing it back delivers whatever else is in there.
+ *  A fixture that is not a readable JPEG is excluded by the code under test,
+ *  and then every assertion about the document passes against an empty one. */
+function ab(buf) {
+    return new Uint8Array(buf).buffer;
+}
+
+/** What the document SAYS, with the line breaks taken out.
+ *
+ *  The writer emits each line as its own `(...) Tj`, and wrap() decides
+ *  where the lines fall, so a phrase on the page is very often two
+ *  operators. Searching the raw bytes for it therefore fails on a document
+ *  that reads perfectly. This joins the text operators back into a string
+ *  and collapses the whitespace, which is what a reader sees. */
+function pdfText(buf) {
+    const raw = buf.toString('latin1');
+    const parts = [...raw.matchAll(/\(((?:[^()\\]|\\.)*)\)\s*Tj/g)].map((m) => m[1]);
+    return parts.join(' ').replace(/\\([()\\])/g, '$1').replace(/\s+/g, ' ');
+}
+
+/** The raw bytes, for assertions about PDF structure rather than wording. */
+function pdfBytes(buf) {
+    return buf.toString('latin1');
+}
+
+function sheetFile(id, kind = 'courier_form', over = {}) {
+    return {
+        orderId: id,
+        kind,
+        key: `uh/2026-12-14/order-${id}/${kind}/x.jpg`,
+        ext: 'jpg',
+        contentType: 'image/jpeg',
+        createdAt: '2026-12-14T19:35:00Z',
+        ...over,
+    };
 }
 
 function order(id, over = {}) {
@@ -30,129 +80,314 @@ function order(id, over = {}) {
         id,
         status: 'delivered',
         recipientName: 'A Patient',
+        deliveryAddress: '1 Invented Street, San Antonio 78200',
+        reference: `REF-${id}`,
         deliveredAt: new Date('2026-12-14T19:30:00Z'),
         driverName: 'A Driver',
         failureReason: '',
-        files: [{ orderId: id, kind: 'courier_form', key: `uh/2026-12-14/order-${id}/courier_form/x.jpg`, ext: 'jpg' }],
+        files: [sheetFile(id)],
         ...over,
     };
 }
 
-describe('pod email: the zip', () => {
+describe('pod email: the document', () => {
     let fetchMock;
     beforeEach(() => {
-        /* Every object is the same 1 KB, so a part limit in this test is a
-           count of files rather than a guess about compression. */
-        fetchMock = vi.fn(async () => ({ ok: true, arrayBuffer: async () => new ArrayBuffer(1024) }));
+        fetchMock = vi.fn(async () => ({ ok: true, arrayBuffer: async () => ab(jpeg()) }));
         vi.stubGlobal('fetch', fetchMock);
     });
     afterEach(() => { vi.unstubAllGlobals(); });
 
     const deps = { presignGet: async (key) => `https://bucket.example/${key}?sig=x`, log };
+    const meta = { pharmacy: 'Southeast', serviceDate: '2026-12-14' };
 
-    it('names every file by order and kind, and puts a manifest in each part', async () => {
-        const { parts } = await buildPodZips(deps, 1, [order(11), order(12), order(13)]);
+    it('binds a pharmacy\'s whole day into one document, not a file per delivery', async () => {
+        const { parts } = await buildPodBooks(deps, [order(11), order(12), order(13)], meta);
         expect(parts).toHaveLength(1);
-        /* NOT THE PATIENT. The filename is what a person at University
-           Health reads before opening anything, and the recipient's name is
-           on every one of these orders. */
-        expect(zipNames(parts[0].buffer).sort()).toEqual([
-            '11_courier_form.jpg', '12_courier_form.jpg', '13_courier_form.jpg', 'manifest.csv',
-        ]);
+        expect(parts[0].sheetCount).toBe(3);
+        /* An index page and three sheets. The thing University Health asked
+           for is that this is ONE attachment, so the count that matters is
+           parts, and the count that proves it is not a zip is pages. */
+        expect(parts[0].pageCount).toBe(4);
+        expect(pdfBytes(parts[0].buffer).slice(0, 5)).toBe('%PDF-');
     });
 
-    it('numbers a second photograph of the same kind rather than overwriting it', async () => {
-        const two = order(21, {
+    it('fetches the sheets and leaves the doorstep and the identification alone', async () => {
+        const mixed = order(21, {
             files: [
-                { orderId: 21, kind: 'doorstep', key: 'k/a.jpg', ext: 'jpg' },
-                { orderId: 21, kind: 'doorstep', key: 'k/b.jpg', ext: 'jpg' },
+                sheetFile(21, 'courier_form'),
+                sheetFile(21, 'patient_id'),
+                sheetFile(21, 'doorstep'),
+                sheetFile(21, 'return_form'),
             ],
         });
-        const { parts } = await buildPodZips(deps, 1, [two]);
-        expect(zipNames(parts[0].buffer).sort()).toEqual(['21_doorstep.jpg', '21_doorstep_2.jpg', 'manifest.csv']);
+        const { parts, sheetsPer } = await buildPodBooks(deps, [mixed], meta);
+        /* Two sheets, and two objects fetched. The identification is read as
+           a ROW so the index can say it exists; its bytes are never asked
+           for, which is the whole of the 16 December decision. */
+        expect(parts[0].sheetCount).toBe(2);
+        expect(sheetsPer.get(21)).toBe(2);
+        expect(fetchMock).toHaveBeenCalledTimes(2);
+        const asked = fetchMock.mock.calls.map(([url]) => url).join(' ');
+        expect(asked).not.toContain('patient_id');
+        expect(asked).not.toContain('doorstep');
     });
 
-    it('splits on an order boundary and never inside one', async () => {
-        /* Three orders of two files each. A limit of two files forces a
-           split, and the only question this test asks is where. */
-        const three = [11, 12, 13].map((id) => order(id, {
-            files: [
-                { orderId: id, kind: 'courier_form', key: `k/${id}a.jpg`, ext: 'jpg' },
-                { orderId: id, kind: 'patient_id', key: `k/${id}b.jpg`, ext: 'jpg' },
+    it('says on the front page that identification is held and not attached', async () => {
+        const withId = order(22, { files: [sheetFile(22, 'courier_form'), sheetFile(22, 'patient_id')] });
+        const { parts } = await buildPodBooks(deps, [withId], meta);
+        const text = pdfText(parts[0].buffer);
+        expect(text).toContain('ID Required');
+        expect(text).toContain('not included in this document');
+    });
+
+    it('keeps one delivery\'s sheets together and in the order a reader meets them', () => {
+        const book = buildSheetBook(
+            [
+                { ...base(31), kind: 'return_form' },
+                { ...base(31), kind: 'courier_form' },
+                { ...base(31), kind: 'exception' },
             ],
-        }));
-        const { parts } = await buildPodZips(deps, 1, three, 2600);
-
-        expect(parts.length).toBeGreaterThan(1);
-        for (const part of parts) {
-            const names = zipNames(part.buffer).filter((n) => n !== 'manifest.csv');
-            for (const id of part.orderIds) {
-                /* BOTH HALVES OF AN ORDER OR NEITHER. A proof of delivery
-                   split across two attachments is not the proof of anything:
-                   whoever opens one zip sees a delivery with a photograph
-                   missing and no way to know a second file exists. */
-                expect(names.filter((n) => n.startsWith(`${id}_`))).toHaveLength(2);
-            }
-        }
-        expect(parts.flatMap((p) => p.orderIds).sort()).toEqual([11, 12, 13]);
+            [bookOrder(31)],
+            meta,
+        );
+        expect(book.sheetCount).toBe(3);
+        const text = pdfText(book.bytes);
+        const signed = text.indexOf('Signed delivery sheet');
+        const attempt = text.indexOf('Signed sheet for the attempt');
+        const ret = text.indexOf('Signed sheet for the return');
+        expect(signed).toBeGreaterThan(-1);
+        expect(signed).toBeLessThan(attempt);
+        expect(attempt).toBeLessThan(ret);
     });
 
-    it('gives an order too big for any part its own, instead of ending the send', async () => {
-        /* Two 1 KB files against a 1200-byte part: this one order cannot
-           fit however the others are arranged. */
-        const huge = order(31, {
-            files: [
-                { orderId: 31, kind: 'courier_form', key: 'k/huge-a.jpg', ext: 'jpg' },
-                { orderId: 31, kind: 'patient_id', key: 'k/huge-b.jpg', ext: 'jpg' },
-            ],
-        });
-        const { parts, oversizeOrders } = await buildPodZips(deps, 1, [order(30), huge, order(32)], 1200);
-        /* The design this came from threw here, which meant one pathological
-           delivery stopped a whole pharmacy's day from going out. */
-        expect(oversizeOrders).toEqual([31]);
-        expect(parts.flatMap((p) => p.orderIds).sort()).toEqual([30, 31, 32]);
-        expect(parts.find((p) => p.orderIds.includes(31)).oversize).toBe(true);
+    it('reads in the order the stops were completed, not alphabetically by clock face', async () => {
+        /* THE BUG THIS EXISTS TO CATCH, found by rendering a day and
+           looking at it. The clock time is formatted for a reader --
+           "8:07 AM", "10:28 AM", "1:30 PM" -- and sorting those as strings
+           puts 10:28 before 8:07 and ignores AM and PM altogether. The
+           front page says the sheets are in the order the stops were
+           completed, so they have to be. */
+        const at = (iso) => new Date(iso);
+        const day = [
+            order(1, { deliveredAt: at('2026-12-14T19:30:00Z') }),  // 1:30 PM
+            order(2, { deliveredAt: at('2026-12-14T14:07:00Z') }),  // 8:07 AM
+            order(3, { deliveredAt: at('2026-12-14T16:28:00Z') }),  // 10:28 AM
+        ];
+        const { parts } = await buildPodBooks(deps, day, meta);
+        const text = pdfText(parts[0].buffer);
+        const seen = [1, 2, 3].map((id) => text.indexOf(`Delivery ${id} `));
+        for (const i of seen) expect(i).toBeGreaterThan(-1);
+        /* 8:07 first, then 10:28, then 1:30 PM -- orders 2, 3, 1. */
+        expect(seen[1]).toBeLessThan(seen[2]);
+        expect(seen[2]).toBeLessThan(seen[0]);
     });
 
-    it('counts an order with no proof without failing the send', async () => {
-        const { parts, missingPod } = await buildPodZips(deps, 1, [order(41), order(42, { files: [] })]);
-        expect(missingPod).toEqual([42]);
+    it('splits on a delivery boundary and never inside one', async () => {
+        const three = [order(41), order(42), order(43)];
+        /* Each order carries one 1 KB sheet plus a page of structure, so a
+           budget of two of those is a part of two deliveries. */
+        const { parts } = await buildPodBooks(deps, three, meta, 4500);
+        expect(parts).toHaveLength(2);
+        expect(parts[0].orderIds).toEqual([41, 42]);
+        expect(parts[1].orderIds).toEqual([43]);
+        /* Every part is a document in its own right, with its own index. */
+        for (const part of parts) expect(pdfBytes(part.buffer).slice(0, 5)).toBe('%PDF-');
+    });
+
+    it('gives a delivery too big for any part its own, instead of ending the send', async () => {
+        const huge = order(52, { files: [sheetFile(52), sheetFile(52, 'return_form')] });
+        const { parts, oversizeOrders } = await buildPodBooks(deps, [order(51), huge, order(53)], meta, 3200);
+        expect(oversizeOrders).toEqual([52]);
+        expect(parts.map((p) => p.orderIds)).toEqual([[51], [52], [53]]);
+        expect(parts[1].oversize).toBe(true);
+    });
+
+    it('counts a delivery with no sheet without failing the send', async () => {
+        const { parts, missingSheet } = await buildPodBooks(
+            deps, [order(61), order(62, { files: [] })], meta,
+        );
+        expect(missingSheet).toEqual([62]);
         expect(parts).toHaveLength(1);
+        expect(parts[0].sheetCount).toBe(1);
     });
 
-    it('treats an object the bucket will not serve as a missing photograph', async () => {
-        fetchMock.mockImplementation(async () => ({ ok: false, status: 404 }));
-        const { missingPod } = await buildPodZips(deps, 1, [order(51)]);
-        expect(missingPod).toEqual([51]);
+    it('names the deliveries with no sheet on the front page', async () => {
+        const { parts } = await buildPodBooks(deps, [order(63), order(64, { files: [] })], meta);
+        const text = pdfText(parts[0].buffer);
+        expect(text).toContain('No sheet was uploaded');
+        expect(text).toContain('64');
     });
 
-    it('carries the POD document when a renderer is supplied', async () => {
-        const withPdf = { ...deps, renderPodPdf: async (_p, id) => Buffer.from(`pdf-${id}`) };
-        const { parts } = await buildPodZips(withPdf, 1, [order(61)]);
-        expect(zipNames(parts[0].buffer)).toContain('61_pod.pdf');
+    it('treats an object the bucket will not serve as a missing sheet', async () => {
+        fetchMock.mockResolvedValue({ ok: false, status: 403 });
+        const { missingSheet } = await buildPodBooks(deps, [order(71)], meta);
+        expect(missingSheet).toEqual([71]);
+    });
+
+    it('reports a sheet it cannot draw rather than dropping it in silence', async () => {
+        /* A PDF sheet: accepted on upload, and nothing this writer can
+           embed. The one thing it must not do is vanish. */
+        fetchMock.mockResolvedValue({
+            ok: true,
+            arrayBuffer: async () => ab(Buffer.from('%PDF-1.4 not a picture')),
+        });
+        const { parts, skipped, sheetsPer } = await buildPodBooks(
+            deps, [order(81, { files: [sheetFile(81, 'courier_form', { contentType: 'application/pdf', ext: 'pdf' })] })], meta,
+        );
+        expect(skipped).toEqual([{ orderId: 81, kind: 'courier_form', contentType: 'application/pdf' }]);
+        expect(parts[0].sheetCount).toBe(0);
+        expect(sheetsPer.get(81)).toBe(0);
+        expect(pdfText(parts[0].buffer)).toContain('cannot carry');
+    });
+
+    it('still produces a document for a date whose deliveries produced nothing', async () => {
+        const { parts } = await buildPodBooks(deps, [order(91, { files: [] })], meta);
+        expect(parts).toHaveLength(1);
+        expect(parts[0].sheetCount).toBe(0);
+        expect(parts[0].pageCount).toBeGreaterThanOrEqual(1);
+        expect(pdfText(parts[0].buffer)).toContain('nothing to index');
+    });
+
+    it('names the patient and the address on the sheet page, since 17 December', async () => {
+        /* Asked for by the client: the person opening this is matching it
+           against paper dockets, and the docket carries a name. */
+        const { parts } = await buildPodBooks(deps, [order(95)], meta);
+        const text = pdfText(parts[0].buffer);
+        expect(text).toContain('A Patient');
+        expect(text).toContain('1 Invented Street');
+    });
+
+    it('keeps the patient out of the index and out of the document properties', async () => {
+        /* THE PARTS A PATIENT'S NAME LEAKS FROM. The properties show in a
+           reader's title bar without the file being opened, and the index
+           is the table a passer-by takes in at a glance. The sheet page is
+           neither: it is one delivery, opened on purpose. */
+        const { parts } = await buildPodBooks(deps, [order(96)], meta);
+        const raw = pdfBytes(parts[0].buffer);
+        const title = /\/Title \(([^)]*)\)/.exec(raw);
+        expect(title).not.toBeNull();
+        expect(title[1]).not.toContain('A Patient');
+        expect(title[1]).toContain('Southeast');
+
+        /* The index lists this delivery, and does so without naming them. */
+        const text = pdfText(parts[0].buffer);
+        const index = text.slice(0, text.indexOf('Signed delivery sheet'));
+        expect(index).toContain('96');
+        expect(index).not.toContain('A Patient');
+        expect(index).not.toContain('Invented Street');
+    });
+
+    it('gives every sheet its own image name, so no page shows another delivery\'s', () => {
+        /* THE BUG THIS EXISTS TO CATCH. buildPdf keys embedded images by
+           name; pod.ts calls every delivery photograph Ph0. Reuse a name
+           across forty deliveries and every page resolves to the first
+           order's picture -- a proof of delivery showing the wrong
+           patient's signed sheet. */
+        const book = buildSheetBook(
+            [
+                { ...base(97), bytes: jpeg(200, 100, 600) },
+                { ...base(98), bytes: jpeg(300, 150, 700) },
+                { ...base(99), bytes: jpeg(400, 200, 800) },
+            ],
+            [bookOrder(97), bookOrder(98), bookOrder(99)],
+            meta,
+        );
+        for (const name of ['/S0', '/S1', '/S2']) expect(pdfBytes(book.bytes)).toContain(name);
+        /* Three distinct images in the document, not one referenced thrice. */
+        const widths = [...pdfBytes(book.bytes).matchAll(/\/Width (\d+)/g)]
+            .map((m) => Number(m[1])).sort((a, b) => a - b);
+        expect(widths).toEqual([200, 300, 400]);
+    });
+
+    it('numbers the parts of a day so a reader knows one is missing', () => {
+        const book = buildSheetBook([base(100)], [bookOrder(100)], { ...meta, part: 2, parts: 3 });
+        const text = pdfText(book.bytes);
+        expect(text).toContain('part 2 of 3');
+        expect(text).toContain('Part 2 of 3');
+    });
+
+    it('writes the date the way a document does, and the pharmacy beside it', () => {
+        expect(longDate('2026-12-16')).toBe('16 December 2026');
+        const book = buildSheetBook([base(101)], [bookOrder(101)], meta);
+        expect(pdfText(book.bytes)).toContain('Southeast');
     });
 });
 
+/** A sheet as buildSheetBook takes it, for the tests that skip the bucket. */
+function base(id) {
+    return {
+        orderId: id,
+        reference: `REF-${id}`,
+        patientName: 'A Patient',
+        address: '1 Invented Street, San Antonio 78200',
+        status: 'delivered',
+        completedAt: '1:30 PM',
+        sortAt: Date.parse('2026-12-14T19:30:00Z'),
+        driver: 'A Driver',
+        failureReason: '',
+        kind: 'courier_form',
+        bytes: jpeg(),
+        contentType: 'image/jpeg',
+        takenAt: 'Dec 14, 1:35 PM',
+    };
+}
+
+function bookOrder(id, over = {}) {
+    return {
+        id,
+        reference: `REF-${id}`,
+        status: 'delivered',
+        completedAt: '1:30 PM',
+        sortAt: Date.parse('2026-12-14T19:30:00Z'),
+        driver: 'A Driver',
+        failureReason: '',
+        hasIdPhoto: false,
+        ...over,
+    };
+}
+
 describe('pod email: the manifest', () => {
+    const counts = (pairs) => new Map(pairs);
+
     it('carries the billing facts and no patient', () => {
         const csv = manifestCsv([
             order(71),
             order(72, { status: 'failed', deliveredAt: null, failureReason: 'no_access', files: [] }),
-        ]);
+        ], counts([[71, 1], [72, 0]]));
         const rows = csv.trimEnd().split('\r\n');
-        expect(rows[0]).toBe('"order","status","delivered_ct","driver","failure_reason","files"');
-        expect(rows[1]).toContain('"71","delivered"');
+        expect(rows[0]).toBe(
+            '"order","reference","status","completed_ct","driver","failure_reason","sheets","id_on_file"',
+        );
+        expect(rows[1]).toContain('"71","REF-71","delivered"');
         expect(rows[1]).toContain('"A Driver"');
-        expect(rows[1]).toMatch(/12\/14\/2026/);
-        expect(rows[2]).toBe('"72","failed","","A Driver","no_access","0"');
+        expect(rows[1]).toContain('"1","no"');
+        expect(rows[2]).toBe('"72","REF-72","failed","","A Driver","no_access","0","no"');
         /* THE WHOLE POINT OF THE COLUMN LIST. recipientName is on both of
            these orders and must not be in the file. */
         expect(csv).not.toContain('A Patient');
     });
 
+    it('says which deliveries have identification on file, without the picture', () => {
+        const csv = manifestCsv(
+            [order(73, { files: [sheetFile(73), sheetFile(73, 'patient_id')] })],
+            counts([[73, 1]]),
+        );
+        expect(csv.trimEnd().split('\r\n')[1]).toContain('"1","yes"');
+        expect(csv).not.toContain('patient_id/');
+    });
+
     it('quotes a reason that contains a comma rather than inventing a column', () => {
-        const csv = manifestCsv([order(81, { status: 'failed', failureReason: 'refused, then no_access' })]);
+        const csv = manifestCsv(
+            [order(81, { status: 'failed', failureReason: 'refused, then no_access' })],
+            counts([[81, 1]]),
+        );
         expect(csv).toContain('"refused, then no_access"');
+    });
+
+    it('states the time in Central, which is the only clock the pharmacy keeps', () => {
+        expect(centralTime(new Date('2026-12-14T19:30:00Z'))).toBe('1:30 PM');
+        expect(centralTime(null)).toBe('');
     });
 });
 
@@ -234,7 +469,7 @@ describe('pod email: the send', () => {
         inserts = [];
         recent = [];
         sendMail = vi.fn(async () => ({ messageId: 'gmail-1' }));
-        vi.stubGlobal('fetch', vi.fn(async () => ({ ok: true, arrayBuffer: async () => new ArrayBuffer(1024) })));
+        vi.stubGlobal('fetch', vi.fn(async () => ({ ok: true, arrayBuffer: async () => ab(jpeg()) })));
         /* Set explicitly: the fallback is the recipients table, and a
            developer with this set in their own .env would otherwise change
            what these tests assert. */
@@ -266,7 +501,7 @@ describe('pod email: the send', () => {
         /* A subject is read on a lock screen by whoever is holding the
            phone. These orders both have a recipient name on them. */
         expect(msg.subject).not.toContain('A Patient');
-        expect(msg.attachments[0].filename).toBe('Southeast_2026-12-14_POD.zip');
+        expect(msg.attachments[0].filename).toBe('Southeast_2026-12-14_POD.pdf');
     });
 
     it('refuses a repeat inside ten minutes, and lets force through it', async () => {
@@ -290,14 +525,15 @@ describe('pod email: the send', () => {
 
     it('stops when more than a fifth of the delivered orders have no proof', async () => {
         const five = [201, 202, 203, 204, 205].map((id) => order(id, id >= 204 ? { files: [] } : {}));
-        await expect(sendPodEmail(makeDeps(five), input)).rejects.toThrow(/2 of 5 delivered orders have no proof/);
+        await expect(sendPodEmail(makeDeps(five), input))
+            .rejects.toThrow(/2 of 5 delivered orders have no signed sheet/);
         expect(sendMail).not.toHaveBeenCalled();
 
         /* Mailing an incomplete day to the client as though it were complete
            is worse than mailing nothing -- but it is still dispatch's call,
            once they have read the count. */
         const out = await sendPodEmail(makeDeps(five), { ...input, force: true });
-        expect(out.missingPod).toEqual([204, 205]);
+        expect(out.missingSheet).toEqual([204, 205]);
     });
 
     it('lets a day through where only failed orders lack a photograph', async () => {

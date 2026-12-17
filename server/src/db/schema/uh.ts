@@ -1229,9 +1229,13 @@ export const podEmailLog = sqliteTable(
         recipients: text('recipients').notNull().default('[]'),
         messageId: text('message_id'),
         orderCount: integer('order_count').notNull().default(0),
+        /** Sheets bound into this part's document, not files attached to the
+         *  message: since 16 December 2026 a part is one PDF. The column name
+         *  predates that and is left alone, because renaming a column on a
+         *  table that already has rows buys nothing a comment cannot. */
         fileCount: integer('file_count').notNull().default(0),
         bytes: integer('bytes').notNull().default(0),
-        /** Delivered orders in this part with no proof on file. */
+        /** Delivered orders on this date with no signed sheet on file. */
         missingPod: integer('missing_pod').notNull().default(0),
         error: text('error'),
     },

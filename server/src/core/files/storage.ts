@@ -6,11 +6,12 @@
  * front door that never touches the application server cannot end up in a
  * request log, a heap dump or a crash report.
  *
- * ONE DELIBERATE EXCEPTION: core/podEmail/zipBuilder.ts, which fetches
- * photographs through these signed GETs so they can be attached to an email
- * to University Health -- an attachment cannot be a URL that expires in five
- * minutes. The bytes are held in memory for the length of the send and are
- * never written to disk, to a log, or to a filename derived from a patient.
+ * ONE DELIBERATE EXCEPTION: core/podEmail/bookBuilder.ts, which fetches the
+ * signed sheets through these GETs so they can be bound into one document
+ * for a pharmacy's service date and mailed to University Health -- an
+ * attachment cannot be a URL that expires in five minutes. The bytes are
+ * held in memory for the length of the send and are never written to disk,
+ * to a log, or to a filename derived from a patient.
  *
  * Three rules the bucket must enforce and this module assumes:
  *

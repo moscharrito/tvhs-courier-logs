@@ -16,8 +16,8 @@ const STATUS = `${POD}/status?siteId=3&serviceDate=2026-12-14`;
 
 const ok = {
     siteId: 3, pharmacy: 'Southeast', recipients: ['billing@example.org'], orders: 12,
-    missingPod: [], oversizeOrders: [],
-    results: [{ part: 1, parts: 1, messageId: 'g1', bytes: 3_000_000, orders: 12, files: 18, oversize: false, error: null }],
+    missingSheet: [], skipped: [], oversizeOrders: [],
+    results: [{ part: 1, parts: 1, messageId: 'g1', bytes: 3_000_000, orders: 12, files: 18, pages: 19, oversize: false, error: null }],
 };
 
 const one = (over = {}) => ({
@@ -39,8 +39,11 @@ describe('EmailPodsButton', () => {
         mockFetch({ [`GET ${STATUS}`]: { sends: [] }, [`POST ${POD}`]: ok });
         render(<EmailPodsButton {...one()} />);
         fireEvent.click(await screen.findByRole('button', { name: 'Email PODs to UH' }));
-        expect(screen.getByText(/12 delivered or undelivered orders/)).toBeInTheDocument();
+        expect(screen.getByText(/12 delivered or undelivered deliveries/)).toBeInTheDocument();
         expect(screen.getByText(/contracts@izyglobalservices.com/)).toBeInTheDocument();
+        /* The 16 December decision, on the screen rather than only in a
+           comment: whoever presses this is told what is NOT going. */
+        expect(screen.getByText(/Identification photographs are not included/)).toBeInTheDocument();
         expect(screen.getByText(/Southeast · 2026-12-14/)).toBeInTheDocument();
     });
 
@@ -62,14 +65,14 @@ describe('EmailPodsButton', () => {
         mockFetch({
             [`GET ${STATUS}`]: { sends: [] },
             [`POST ${POD}`]: () => (attempt++ === 0
-                ? { status: 422, body: { error: '4 of 12 delivered orders have no proof on file. Send anyway to proceed.' } }
+                ? { status: 422, body: { error: '4 of 12 delivered orders have no signed sheet on file. Send anyway to proceed.' } }
                 : ok),
         });
         render(<EmailPodsButton {...one()} />);
         fireEvent.click(await screen.findByRole('button', { name: 'Email PODs to UH' }));
         fireEvent.click(screen.getByRole('button', { name: 'Send' }));
 
-        await waitFor(() => expect(screen.getByText(/4 of 12 delivered orders have no proof/)).toBeInTheDocument());
+        await waitFor(() => expect(screen.getByText(/4 of 12 delivered orders have no signed sheet/)).toBeInTheDocument());
         const again = await screen.findByRole('button', { name: 'Send anyway' });
         fireEvent.click(again);
         await waitFor(() => expect(screen.getByText(/1 of 1 email sent/)).toBeInTheDocument());
@@ -133,7 +136,7 @@ describe('EmailPodsButton', () => {
                 sites: [
                     { ...ok, siteId: 3, pharmacy: 'Southeast' },
                     { siteId: 4, error: 'no delivered or failed orders for this pharmacy and date', status: 404 },
-                    { ...ok, siteId: 5, pharmacy: 'Pavilion', missingPod: [91, 92], oversizeOrders: [93] },
+                    { ...ok, siteId: 5, pharmacy: 'Pavilion', missingSheet: [91, 92], oversizeOrders: [93] },
                 ],
             },
         });
@@ -147,7 +150,7 @@ describe('EmailPodsButton', () => {
         expect(screen.getByText(/Site 4:/)).toBeInTheDocument();
         expect(screen.getByText(/no delivered or failed orders/)).toBeInTheDocument();
         expect(screen.getByText('Pavilion')).toBeInTheDocument();
-        expect(screen.getByText(/2 with no proof on file/)).toBeInTheDocument();
+        expect(screen.getByText(/2 with no sheet on file/)).toBeInTheDocument();
         expect(screen.getByText(/1 too large for one email/)).toBeInTheDocument();
         expect(bodies[`POST ${POD}`]).toEqual({ serviceDate: '2026-12-14', allSites: true, force: false });
     });
