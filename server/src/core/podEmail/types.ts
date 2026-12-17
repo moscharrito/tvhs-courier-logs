@@ -1,11 +1,17 @@
 /* Emailing a day's proofs of delivery to University Health.
  *
  * Dispatch picks a pharmacy and a service date on the board; this module
- * collects that day's delivered and failed orders, pulls their photographs
- * out of S3, zips them with a manifest and mails the zip from
- * contracts@izyglobalservices.com. Everything here is behind injected
- * dependencies so the zip, the MIME and the decisions can be tested without
- * a bucket, a database or a Google account.
+ * collects that day's delivered and failed orders, pulls the sheets their
+ * couriers uploaded out of S3, binds them into ONE document for the day and
+ * mails it from contracts@izyglobalservices.com with a manifest beside it.
+ * Everything here is behind injected dependencies so the document, the MIME
+ * and the decisions can be tested without a bucket, a database or a Google
+ * account.
+ *
+ * ONE PDF A DAY, A PHARMACY AT A TIME, asked for on 16 December 2026. The
+ * first build sent a zip of per-delivery documents and was never delivered
+ * to the client; see the header of bookBuilder.ts for what changed and why
+ * the zip was removed rather than left behind a flag.
  *
  * WHAT IS NOT IN PodKind, and why. 'signature' is a kind in FILE_KINDS and
  * it is deliberately absent here: a signature in this system is not an S3
@@ -13,7 +19,12 @@
  * local:signature:<id>, and it reaches University Health drawn onto the POD
  * document rather than as a file of its own. A kind listed here is a kind
  * this module will presign and fetch, so listing it would mean fetching an
- * object that does not exist. See renderPodPdf below. */
+ * object that does not exist.
+ *
+ * NOT EVERY KIND HERE REACHES THE DOCUMENT. These are the kinds the loader
+ * reads ROWS for; sheetBook.ts names the four it draws. 'patient_id' is
+ * read and never fetched: the index has to be able to say identification
+ * exists without the bytes of it going anywhere near an attachment. */
 
 export type PodKind =
     | 'courier_form' | 'patient_id' | 'stamped_receipt'
@@ -26,14 +37,41 @@ export interface PodFileRef {
     key: string;
     /** 'jpg' | 'png' | 'pdf' -- what the attachment is named with. */
     ext: string;
+    /** As uploaded. The book reports anything it cannot draw by this. */
+    contentType: string;
+    /** files.created_at: when the upload reached us, by the server's clock.
+     *  Printed beside the sheet, for the reason StoredPhoto.takenAt gives. */
+    createdAt: string;
 }
 
 export interface PodOrder {
     id: number;
     status: 'delivered' | 'failed';
-    /** Held for nothing but counting. It is a patient and it never reaches
-     *  a filename, a subject line, a manifest row or a log. */
+    /* THE PATIENT. Printed on the sheet page since 17 December 2026, so
+     * that a reader matching this document against a stack of paper
+     * dockets has the name the docket carries.
+     *
+     * It was held for nothing but counting until then, which was stricter
+     * than the rest of this system: the per-delivery proof of delivery has
+     * carried the name and the address on its face since it was written,
+     * and has had the name in its FILENAME since 22 November 2026 for this
+     * same reason. University Health are the covered entity these patients
+     * belong to; the document goes to them and to nobody else.
+     *
+     * STILL NOT IN: the subject line, the PDF's document properties, the
+     * attachment filename, manifest.csv, or any log. See sheetBook.ts. */
     recipientName: string;
+    /** Line, line 2, city and ZIP, joined as the POD document joins them.
+     *  Printed beside the name, and nowhere else. */
+    deliveryAddress: string;
+    /* THE PHARMACY'S OWN REFERENCE, AND THE ONE THING BOTH SIDES HOLD.
+     *
+     * The index prints it beside the order number because the person
+     * receiving this document is matching it against paper dockets, and the
+     * docket carries the reference. An order number is ours; a reference is
+     * theirs. It is not patient data: it names a prescription movement, not
+     * a person, and it is already on every invoice attachment. */
+    reference: string;
     deliveredAt: Date | null;
     driverName: string | null;
     failureReason: string;
@@ -47,22 +85,6 @@ export interface PodEmailDeps {
     siteName(projectId: number, siteId: number): Promise<string>;
     /** A presigned GET, from core/files. This module never signs anything. */
     presignGet(key: string): Promise<string>;
-    /* THE POD DOCUMENT, WITH ITS PICTURES IN IT.
-     *
-     * The option is named for what the caller wants rather than for a
-     * change in behaviour, because there is no change: modules/uh/pod.ts
-     * has always taken photograph BYTES (PodData.photo.bytes is a Buffer)
-     * and the route fetches them with attachPhotos before rendering. The
-     * design this module came from assumed the PDF linked its pictures by
-     * signed URL and asked for an embedding mode so the document would
-     * survive the five-minute expiry. There was nothing to add. The flag
-     * stays as a statement of the requirement -- a POD that UH opens next
-     * March must still show its photographs -- and as the place to fail
-     * loudly if that ever stops being true.
-     *
-     * Optional so a caller with no renderer still sends photographs and a
-     * manifest. */
-    renderPodPdf?(projectId: number, orderId: number, opts: { embedPhotos: true }): Promise<Buffer>;
     db: { query<T = Record<string, unknown>>(sql: string, args?: unknown[]): Promise<{ rows: T[] }> };
     sendMail(msg: MailMessage): Promise<{ messageId: string }>;
     log: { info(o: object, msg: string): void; warn(o: object, msg: string): void };

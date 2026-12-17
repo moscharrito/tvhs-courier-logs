@@ -31,7 +31,7 @@ import { runMigrations } from '../src/db/migrate';
 import { createFileStorage } from '../src/core/files/storage';
 import { createPodEmailDeps } from '../src/core/podEmail/deps';
 import { createGmailSender, gmailSenderFromEnv } from '../src/core/podEmail/gmailSender';
-import { buildPodZips } from '../src/core/podEmail/zipBuilder';
+import { buildPodBooks } from '../src/core/podEmail/bookBuilder';
 import { sendPodEmail, PodEmailError } from '../src/core/podEmail/service';
 
 dotenv.config();
@@ -172,16 +172,19 @@ async function main() {
                 /* The same code path the live run uses to decide how many
                    attachments there are, so the estimate is the real answer and
                    not a second implementation that drifts. It does fetch every
-                   photograph, which is why a dry run over a month is not quick. */
+                   sheet and render every page, which is why a dry run over a
+                   month is not quick. */
                 const orders = await deps.loadPodOrders(projectId, siteId, serviceDate);
-                const { parts, missingPod, oversizeOrders } = await buildPodZips(deps, projectId, orders);
+                const { parts, missingSheet, oversizeOrders } = await buildPodBooks(
+                    deps, orders, { pharmacy, serviceDate },
+                );
                 lines.push({
                     serviceDate, siteId, pharmacy,
                     orders: orders.length,
-                    files: parts.reduce((n, p) => n + p.fileCount, 0),
+                    files: parts.reduce((n, p) => n + p.sheetCount, 0),
                     bytes: parts.reduce((n, p) => n + p.buffer.length, 0),
                     parts: parts.length,
-                    missingPod: missingPod.length,
+                    missingPod: missingSheet.length,
                     oversize: oversizeOrders.length,
                     note: '',
                 });
@@ -230,9 +233,9 @@ async function main() {
     say('');
     say('  SUMMARY');
     say('  -------');
-    say(`  ${'Date'.padEnd(12)}${'Pharmacy'.padEnd(24)}${'Orders'.padStart(7)}${'Files'.padStart(7)}${'MB'.padStart(8)}${'Parts'.padStart(7)}${'NoPOD'.padStart(7)}  Note`);
+    say(`  ${'Date'.padEnd(12)}${'Pharmacy'.padEnd(24)}${'Orders'.padStart(7)}${'Sheets'.padStart(7)}${'MB'.padStart(8)}${'Parts'.padStart(7)}${'NoSheet'.padStart(8)}  Note`);
     for (const l of lines) {
-        say(`  ${l.serviceDate.padEnd(12)}${l.pharmacy.slice(0, 23).padEnd(24)}${String(l.orders).padStart(7)}${String(l.files).padStart(7)}${mb(l.bytes).padStart(8)}${String(l.parts).padStart(7)}${String(l.missingPod).padStart(7)}  ${l.note}`);
+        say(`  ${l.serviceDate.padEnd(12)}${l.pharmacy.slice(0, 23).padEnd(24)}${String(l.orders).padStart(7)}${String(l.files).padStart(7)}${mb(l.bytes).padStart(8)}${String(l.parts).padStart(7)}${String(l.missingPod).padStart(8)}  ${l.note}`);
     }
     say('');
     say(`  ${lines.length} pharmacy-days, ${lines.reduce((n, l) => n + l.orders, 0)} orders, `

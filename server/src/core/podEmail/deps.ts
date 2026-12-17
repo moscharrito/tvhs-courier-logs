@@ -1,14 +1,12 @@
-/* The real implementations behind PodEmailDeps: the database, the bucket and
- * the POD renderer, wired to what this application already has.
+/* The real implementations behind PodEmailDeps: the database and the bucket,
+ * wired to what this application already has.
  *
- * Everything the rest of the module needs is behind this file so the zip,
- * the MIME and the refusals can be tested with stubs. Nothing here makes a
- * decision; it fetches. */
+ * Everything the rest of the module needs is behind this file so the
+ * document, the MIME and the refusals can be tested with stubs. Nothing here
+ * makes a decision; it fetches. */
 
 import type { Client } from '@libsql/client';
 import type { FileStorage } from '../files/storage';
-import { loadPodData, renderPod } from '../../modules/uh/pod';
-import { attachPhotos, hasProofPhoto } from '../../modules/uh/pod-photos';
 import type { PodEmailDeps, PodFileRef, PodKind, PodOrder } from './types';
 
 /** The kinds this module will presign and fetch. Deliberately not
@@ -67,12 +65,13 @@ export function createPodEmailDeps(o: PodEmailDepsOptions): PodEmailDeps {
 
         async loadPodOrders(projectId, siteId, serviceDate) {
             /* INVOICING COUNTS AN ORDER, delivered or failed, and so does
-               this: the zip is the evidence behind the invoice line, so the
-               two have to select the same set or a month-end query finds
-               proofs for deliveries it is not billing. See the status filter
-               in modules/uh/invoices.ts. */
+               this: the document is the evidence behind the invoice line, so
+               the two have to select the same set or a month-end query
+               finds proofs for deliveries it is not billing. See the status
+               filter in modules/uh/invoices.ts. */
             const rs = await client.execute({
-                sql: `SELECT o.id, o.status, o.recipient_name, o.delivered_at, o.failure_reason,
+                sql: `SELECT o.id, o.status, o.recipient_name, o.reference, o.delivered_at,
+                             o.failure_reason, o.address_line, o.address_line2, o.city, o.zip,
                              COALESCE(u.name, o.assigned_to_username, '') AS driver_name
                         FROM orders o
                         LEFT JOIN users u ON u.username = o.assigned_to_username
@@ -87,7 +86,7 @@ export function createPodEmailDeps(o: PodEmailDepsOptions): PodEmailDeps {
             const placeholders = ids.map(() => '?').join(',');
             const kinds = FETCHABLE.map(() => '?').join(',');
             const fs = await client.execute({
-                sql: `SELECT order_id, kind, s3_key FROM files
+                sql: `SELECT order_id, kind, s3_key, content_type, created_at FROM files
                        WHERE project_id = ? AND status = 'stored'
                          AND order_id IN (${placeholders}) AND kind IN (${kinds})
                        ORDER BY order_id, id`,
@@ -103,7 +102,11 @@ export function createPodEmailDeps(o: PodEmailDepsOptions): PodEmailDeps {
                    dot and nowhere else. */
                 const ext = key.includes('.') ? key.slice(key.lastIndexOf('.') + 1) : 'bin';
                 const list = byOrder.get(orderId) ?? [];
-                list.push({ orderId, kind: String(f['kind']) as PodKind, key, ext });
+                list.push({
+                    orderId, kind: String(f['kind']) as PodKind, key, ext,
+                    contentType: String(f['content_type'] ?? ''),
+                    createdAt: String(f['created_at'] ?? ''),
+                });
                 byOrder.set(orderId, list);
             }
 
@@ -114,55 +117,18 @@ export function createPodEmailDeps(o: PodEmailDepsOptions): PodEmailDeps {
                     id,
                     status: String(r['status']) as 'delivered' | 'failed',
                     recipientName: String(r['recipient_name'] ?? ''),
+                    /* Joined exactly as modules/uh/pod.ts joins it, so the
+                       two documents about one delivery cannot disagree
+                       about where it went. */
+                    deliveryAddress: [r['address_line'], r['address_line2'], r['city'], r['zip']]
+                        .filter(Boolean).map(String).join(', '),
+                    reference: String(r['reference'] ?? ''),
                     deliveredAt: deliveredAt && !Number.isNaN(deliveredAt.getTime()) ? deliveredAt : null,
                     driverName: String(r['driver_name'] ?? '') || null,
                     failureReason: String(r['failure_reason'] ?? ''),
                     files: byOrder.get(id) ?? [],
                 };
             });
-        },
-
-        /* ── THE SAME DOCUMENT THE pod.pdf ROUTE SERVES, assembled the same
-         * way: the courier name map, hasProofPhoto, loadPodData, then
-         * attachPhotos before renderPod.
-         *
-         * `embedPhotos` CHANGES NOTHING, because the photographs were never
-         * links. pod.ts takes Buffers (PodData.photo.bytes) and has since it
-         * was written -- "this module renders, it does not reach for a
-         * bucket" is its own comment. The specification for this feature
-         * assumed signed URLs in the PDF and asked for an embedding mode so
-         * the document would outlive the five-minute expiry; the document
-         * already did. The option is kept because the requirement is real
-         * and this is where it would break: if pod.ts ever starts linking,
-         * this is the caller that must not follow it.
-         *
-         * NOT CHANGED: the route at modules/uh/orders.ts. It builds the same
-         * document and is untouched by any of this. */
-        async renderPodPdf(projectId, orderId, opts) {
-            if (!opts.embedPhotos) throw new Error('renderPodPdf: only embedPhotos is supported');
-
-            const project = await client.execute({
-                sql: 'SELECT timezone FROM projects WHERE id = ?',
-                args: [projectId],
-            });
-            const timezone = String(project.rows[0]?.['timezone'] ?? 'America/Chicago');
-
-            const users = await client.execute({ sql: 'SELECT username, name FROM users', args: [] });
-            const names = new Map(users.rows.map((u) => [String(u['username']), String(u['name'])]));
-
-            const hasPhoto = await hasProofPhoto(client, projectId, orderId);
-            const data = await loadPodData(client, {
-                projectId,
-                orderId,
-                timezone,
-                hasPhoto,
-                courierName: (username) => names.get(username) ?? username,
-                photoAvailable: storage.available,
-            });
-            if (!data) throw new Error(`Order ${orderId} not found in project ${projectId}`);
-
-            await attachPhotos(client, storage, projectId, orderId, data);
-            return renderPod(data);
         },
     };
 }

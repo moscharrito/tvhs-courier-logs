@@ -1,4 +1,4 @@
-/* "Email PODs to UH" -- the day's proofs of delivery, zipped and sent.
+/* "Email PODs to UH" -- a pharmacy's signed sheets for the day, as one PDF.
  *
  * One button for one pharmacy on one date, and a second for every pharmacy
  * that worked that date. Both post to the same endpoint; `allSites` is the
@@ -24,8 +24,9 @@ interface Props {
 }
 
 interface Send { sent_at: string; sent_by: string; part: number; parts: number; message_id: string | null; error: string | null }
-interface PartResult { part: number; parts: number; messageId: string | null; bytes: number; orders: number; files: number; oversize: boolean; error: string | null }
-interface SiteResult { siteId: number; pharmacy: string; recipients: string[]; orders: number; missingPod: number[]; oversizeOrders: number[]; results: PartResult[] }
+interface PartResult { part: number; parts: number; messageId: string | null; bytes: number; orders: number; files: number; pages: number; oversize: boolean; error: string | null }
+interface SkippedSheet { orderId: number; kind: string; contentType: string }
+interface SiteResult { siteId: number; pharmacy: string; recipients: string[]; orders: number; missingSheet: number[]; skipped: SkippedSheet[]; oversizeOrders: number[]; results: PartResult[] }
 interface SiteFailure { siteId: number; error: string; status: number }
 type Outcome = SiteResult | SiteFailure;
 
@@ -70,7 +71,7 @@ export function EmailPodsButton({ code, serviceDate, siteId, pharmacy, orderCoun
             /* Both refusals are recoverable and both say so in words. The
                409 is almost always a double tap; the 422 is a judgement
                somebody has to make having seen the number. */
-            if (/last 10 minutes|have no proof/.test(msg)) setConfirm(msg);
+            if (/last 10 minutes|no signed sheet/.test(msg)) setConfirm(msg);
             else setErr(msg);
         } finally { setBusy(false); }
     };
@@ -110,9 +111,12 @@ export function EmailPodsButton({ code, serviceDate, siteId, pharmacy, orderCoun
                         {done === null && (
                             <>
                                 <p>
-                                    {orderCount} delivered or undelivered {orderCount === 1 ? 'order' : 'orders'} will be
-                                    zipped with a manifest and sent from contracts@izyglobalservices.com to the configured
-                                    University Health recipients. A day too large for one email goes as several.
+                                    The signed sheets for {orderCount} delivered or undelivered{' '}
+                                    {orderCount === 1 ? 'delivery' : 'deliveries'} will be bound into one PDF, one sheet to
+                                    a page with an index at the front, and sent with a manifest from
+                                    contracts@izyglobalservices.com to the configured University Health recipients.
+                                    Identification photographs are not included. A day too large for one email goes as
+                                    several.
                                 </p>
                                 {sentLine !== null && <p className="izy-alert" role="status">{sentLine}. Sending again delivers a duplicate.</p>}
                                 {err !== '' && <div className="izy-alert error" role="alert">{err}</div>}
@@ -138,7 +142,8 @@ export function EmailPodsButton({ code, serviceDate, siteId, pharmacy, orderCoun
                                                     <b>{o.pharmacy}</b>: {o.results.filter((r) => r.error === null).length} of {o.results.length}
                                                     {o.results.length === 1 ? ' email' : ' emails'} sent to {o.recipients.length} recipients
                                                     {' '}({o.orders} orders, {mb(o.results.reduce((n, r) => n + r.bytes, 0))})
-                                                    {o.missingPod.length > 0 && <> · {o.missingPod.length} with no proof on file</>}
+                                                    {o.missingSheet.length > 0 && <> · {o.missingSheet.length} with no sheet on file</>}
+                                                    {o.skipped.length > 0 && <> · {o.skipped.length} sheet(s) in a format the PDF cannot carry</>}
                                                     {o.oversizeOrders.length > 0 && <> · {o.oversizeOrders.length} too large for one email</>}
                                                     {o.results.some((r) => r.error !== null) && (
                                                         <div className="izy-alert error" role="alert">
