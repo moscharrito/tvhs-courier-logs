@@ -453,6 +453,26 @@ Two things came out of running it:
 
 Text that a base-14 font cannot draw is transliterated and the rest dropped, so an accented name prints plainly rather than breaking the file. The separators the application writes are mapped rather than dropped, which was found by rendering a page and reading it: "stat - Delivered" had been printing as "stat Delivered".
 
+### Keeping an export to something you can open
+
+University Health said on 17 December 2026 that the files were incredibly large, and they were. The client bundle was bounded by the **zip format** — three gigabytes — which is the wrong question: a two-gigabyte download is inside the format and outside what anyone can use. The invoice proof bundle had no byte limit at all.
+
+**Every export now fits in 25 MB.** That is what an ordinary mailbox accepts and what a browser downloads without anyone watching a progress bar.
+
+- **The client bundle** refuses a range that will not fit, before the first byte, saying its real compressed size and roughly **how many deliveries would fit** — "shorter" is not a number of days.
+- **The invoice bundle** is not refused, because an invoice cannot be narrowed: it bills what it bills. It is divided into parts, and a caller who does not say which part they want is told how many there are rather than handed the first and left to assume it is all of them. Each part carries an `about-this-part.txt`, because a filename is lost the moment somebody extracts the zip.
+- **The POD email** was already capped at 18 MB a part, for Gmail's base64 arithmetic.
+
+**Photographs are shrunk twice, in two different places, for two different reasons.**
+
+At the source: `web/src/lib/downscale.ts` now stores a *sheet* at 1,600 px and quality 0.75 instead of 2,048 and 0.82 — about a third of the bytes. The doorstep photograph and the identification keep the old figures, because those are the ones opened full-screen and zoomed into, which is why 2,048 was chosen in the first place.
+
+On the way into a document: `core/images/shrink.ts`, reached through `attachPhotos`. That function is the one place both POD routes fetch their pictures, which makes it the one place a size decision can be true of every document the system emits — the portal's single download, the client's date-range bundle, the invoice bundle and the daily email. **Identification is not shrunk there either**, for the same reason, and it never appears in a bulk export anyway.
+
+**It is `sharp`, having said it would not be native.** jpeg-js was measured first, on a 2,048 × 1,536 sheet: about **1.9 seconds** a picture, nearly all of it decoding. One pharmacy's day is over a minute and a month is twenty-five. sharp does it in **82 ms** — a day in three seconds. The native-binary risk is answered by never depending on it: it is an `optionalDependency`, it is loaded lazily inside a `try`, and any failure returns the original bytes. The export is then larger than it should be, which is the problem we started with rather than a worse one. `/health` reports `images` so nobody has to discover it by noticing a bundle is four times last week's size.
+
+**A tie goes to the original.** Re-encoding can make an already-optimised picture bigger, and sending that one to save space is the kind of thing only noticed a year later.
+
 ### Emailing a day's proofs to University Health
 
 `POST .../uh/pod-email` with `{ siteId, serviceDate }`, or `{ serviceDate, allSites: true }` for every pharmacy that has a finished delivery that day. Dispatch presses it from the board header. The server collects every delivered and failed order for that pharmacy and date, pulls the sheets their couriers uploaded out of S3, binds them into **one PDF for the day** and mails it with a `manifest.csv` from `contracts@izyglobalservices.com`. Admin and lead only; a courier gets a 403.

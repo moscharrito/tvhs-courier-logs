@@ -1611,6 +1611,23 @@ export function createInvoicesRouter(
      *  rather than a truncated archive. */
     const BUNDLE_MAX_DOCUMENTS = 5_000;
     const BUNDLE_CONCURRENCY = 5;
+    /* ── AND A SIZE, FROM 17 December 2026.
+     *
+     * University Health said the exports were incredibly large. An invoice
+     * cannot be narrowed the way a date range can -- it bills what it
+     * bills -- so this one is not refused, it is divided. The parts are
+     * decided from files.bytes before anything is rendered, and a caller
+     * who does not say which part they want is told how many there are
+     * rather than being handed the first and left to assume it is all of
+     * them.
+     *
+     * The same 25 MB the client portal uses, and the same reasoning: a file
+     * an ordinary mailbox accepts and a browser downloads without anybody
+     * watching it. See client-portal.ts, and core/images/shrink.ts for why
+     * the estimate is scaled. */
+    const BUNDLE_MAX_BYTES = 25 * 1024 * 1024;
+    const DOCUMENT_BASE_BYTES = 6 * 1024;
+    const EXPECTED_SHRINK = 0.6;
 
     router.get('/:id/proofs.zip', read, wrap2(async (req, res) => {
         const invoice = await loadOr404(req, res);
@@ -1642,13 +1659,79 @@ export function createInvoicesRouter(
             return;
         }
 
+        /* THE PARTS. Photograph bytes per order, in batches because a
+           parameter list has a ceiling, then a greedy split: an order's
+           document is never divided across two parts. */
+        const sizeOf = new Map<number, number>();
+        for (let i = 0; i < lines.length; i += 400) {
+            const batch = lines.slice(i, i + 400).map((l) => l.orderId);
+            const rs = await client.execute({
+                sql: `SELECT order_id, COALESCE(SUM(bytes), 0) AS n FROM files
+                       WHERE project_id = ? AND status = 'stored'
+                         AND order_id IN (${batch.map(() => '?').join(',')})
+                       GROUP BY order_id`,
+                args: [project.id, ...batch],
+            });
+            for (const r of rs.rows) sizeOf.set(Number(r['order_id']), Number(r['n'] ?? 0));
+        }
+        const weigh = (orderId: number) =>
+            Math.round((sizeOf.get(orderId) ?? 0) * EXPECTED_SHRINK) + DOCUMENT_BASE_BYTES;
+
+        const groups: typeof lines[] = [];
+        let group: typeof lines = [];
+        let groupBytes = 0;
+        for (const l of lines) {
+            const n = weigh(l.orderId);
+            if (group.length > 0 && groupBytes + n > BUNDLE_MAX_BYTES) {
+                groups.push(group);
+                group = [];
+                groupBytes = 0;
+            }
+            group.push(l);
+            groupBytes += n;
+        }
+        if (group.length > 0) groups.push(group);
+        if (groups.length === 0) groups.push(lines);
+
+        const askedFor = String((req.query as Record<string, unknown>)['part'] ?? '');
+        if (groups.length > 1 && askedFor === '') {
+            /* NOT "here is the first part". Somebody who receives one file
+               when there are seven has the proof for a seventh of an
+               invoice and no reason to think so. */
+            res.status(400).json({
+                error: `${number} bills ${lines.length.toLocaleString()} deliveries, which is more `
+                    + `than one ${Math.round(BUNDLE_MAX_BYTES / (1024 * 1024))} MB file holds. It is `
+                    + `available in ${groups.length} parts: ask for part 1 to part ${groups.length}. `
+                    + 'Each part is a complete zip of the deliveries it covers, and together they are '
+                    + 'the whole invoice.',
+                code: 'invoice.bundleInParts',
+                documents: lines.length,
+                parts: groups.length,
+                maxBytes: BUNDLE_MAX_BYTES,
+            });
+            return;
+        }
+        const partNumber = askedFor === '' ? 1 : Number(askedFor);
+        if (!Number.isInteger(partNumber) || partNumber < 1 || partNumber > groups.length) {
+            res.status(400).json({
+                error: `${number} has ${groups.length} `
+                    + `${groups.length === 1 ? 'part' : 'parts'}, so part "${askedFor}" is not one of `
+                    + 'them.',
+                code: 'invoice.bundleNoSuchPart',
+                parts: groups.length,
+            });
+            return;
+        }
+        const part = groups[partNumber - 1]!;
+        const partSuffix = groups.length > 1 ? `-part${partNumber}of${groups.length}` : '';
+
         /* Where each document sits, decided before anything is rendered. A
            document that then fails to build is corrected in
            proof-not-available.txt at the end rather than left as a path
            pointing at nothing. Foldered by pharmacy, because that is how
            somebody checking an invoice reads it. */
         const pathOf = new Map<number, string>();
-        for (const l of lines) {
+        for (const l of part) {
             pathOf.set(
                 l.orderId,
                 `${zipSafeName(l.pharmacy || 'unknown-pharmacy')}/`
@@ -1662,11 +1745,15 @@ export function createInvoicesRouter(
            download is interrupted. This is the record of how much patient
            data left here and under which invoice. */
         await req.audit('invoice.proofBundle', 'invoice', number, {
-            documents: lines.length, containedPatientData: true,
+            documents: part.length, part: partNumber, parts: groups.length,
+            containedPatientData: true,
         });
 
         res.setHeader('Content-Type', 'application/zip');
-        res.setHeader('Content-Disposition', `attachment; filename="${number}-proof-of-delivery.zip"`);
+        res.setHeader(
+            'Content-Disposition',
+            `attachment; filename="${number}-proof-of-delivery${partSuffix}.zip"`,
+        );
         res.setHeader('Cache-Control', 'no-store, private');
         /* No Content-Length: the size is not known until the last document
            has been rendered, and a wrong one is worse than none. */
@@ -1681,7 +1768,7 @@ export function createInvoicesRouter(
             const queue: Array<Promise<{ orderId: number; pdf: Buffer | null; why: string }>> = [];
             let next = 0;
             const start = () => {
-                const line = lines[next];
+                const line = part[next];
                 if (line === undefined) return;
                 next += 1;
                 queue.push(
@@ -1700,6 +1787,23 @@ export function createInvoicesRouter(
                     continue;
                 }
                 await zip.add(name, done.pdf);
+            }
+
+            /* WHICH PART THIS IS, inside the file as well as on it. A
+               filename is lost the moment somebody extracts the zip, and
+               what is left is a folder of proofs for a seventh of an
+               invoice with nothing saying so. */
+            if (groups.length > 1) {
+                await zip.add('about-this-part.txt', Buffer.from(
+                    `This is part ${partNumber} of ${groups.length} of the proof of delivery for\n`
+                    + `invoice ${number}.\n\n`
+                    + `It holds ${part.length.toLocaleString()} of the `
+                    + `${lines.length.toLocaleString()} deliveries billed on that invoice. The\n`
+                    + 'invoice was divided because the photographs do not fit in one file that\n'
+                    + 'an ordinary mailbox will carry, not because anything is missing: the\n'
+                    + 'parts together are the whole of it.\n',
+                    'utf8',
+                ));
             }
 
             /* Only when there is something to say. An empty file named

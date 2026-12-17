@@ -30,6 +30,7 @@
  * discover it is 60 MB.
  */
 
+import { shrinkSheet } from '../images/shrink';
 import { MAX_PART_BYTES, type PodEmailDeps, type PodOrder } from './types';
 import {
     SHEET_KINDS, buildSheetBook,
@@ -219,6 +220,12 @@ async function fetchSheets(deps: BuilderDeps, order: PodOrder): Promise<SheetSou
             deps.log.warn({ orderId: order.id, kind: f.kind, status: res.status }, 'pod sheet fetch failed');
             continue;
         }
+        /* SHRUNK HERE, BEFORE IT IS WEIGHED. The grouping below adds up
+           these sizes to decide how many parts a day needs, so shrinking
+           after it would pack the parts against the wrong number and send
+           four where one would do. What is in the bucket is untouched. */
+        const raw = Buffer.from(await res.arrayBuffer());
+        const small = await shrinkSheet(raw, f.contentType);
         out.push({
             orderId: order.id,
             reference: order.reference,
@@ -230,8 +237,8 @@ async function fetchSheets(deps: BuilderDeps, order: PodOrder): Promise<SheetSou
             driver: order.driverName ?? '',
             failureReason: order.failureReason,
             kind: f.kind as SheetKind,
-            bytes: Buffer.from(await res.arrayBuffer()),
-            contentType: f.contentType,
+            bytes: small.bytes,
+            contentType: small.contentType,
             takenAt: centralStamp(f.createdAt),
         });
     }

@@ -25,6 +25,7 @@
 import type { Client } from '@libsql/client';
 import type { FileStorage } from '../../core/files/storage';
 import type { PodData } from './pod';
+import { shrinkSheet } from '../../core/images/shrink';
 
 /** What proves a handover, newest first. The signed paper form replaced the
  *  drawn signature; a doorstep picture proves a drop where nobody answered. */
@@ -322,6 +323,39 @@ export async function fetchPhoto(storage: FileStorage, key: string): Promise<Buf
     }
 }
 
+/**
+ * The same bytes, made smaller for a document.
+ *
+ * ─────────────────────────────────────────────────────────────────────────
+ * EVERY EXPORT GOES THROUGH HERE, which is why the shrinking does too.
+ *
+ * University Health said the bundles were incredibly large on 17 December
+ * 2026. A month of proofs is a few thousand camera photographs and the
+ * portal bundle had no byte limit at all -- only a cap of 20,000
+ * deliveries, which at the stored size is gigabytes.
+ *
+ * attachPhotos is the ONE place both POD routes fetch their pictures; the
+ * header above says why it was made one place. That makes it also the one
+ * place a size decision can be made and be true of every document the
+ * system emits: the portal's single download, the client's date-range
+ * bundle, and the proof zip on an invoice.
+ *
+ * NOT THE IDENTIFICATION. It is read to check a name against a face, it is
+ * opened full-screen and zoomed into, and web/src/lib/downscale.ts keeps it
+ * at the full size when it is uploaded for exactly that reason. It is also
+ * the one picture that never goes in a bulk export at all. Shrinking it
+ * would cost the thing it is for and save nothing that was complained
+ * about.
+ */
+export async function fetchPhotoForDocument(
+    storage: FileStorage, key: string, contentType: string,
+): Promise<{ bytes: Buffer | undefined; contentType: string }> {
+    const bytes = await fetchPhoto(storage, key);
+    if (!bytes) return { bytes: undefined, contentType };
+    const small = await shrinkSheet(bytes, contentType);
+    return { bytes: small.bytes, contentType: small.contentType };
+}
+
 /** Whether a proof photograph exists, asked before the document is built,
  *  because it decides what the document SAYS as well as what it carries. */
 export async function hasProofPhoto(client: Client, projectId: number, orderId: number): Promise<boolean> {
@@ -346,12 +380,16 @@ export async function attachPhotos(
     try {
         const proof = await storedPhoto(client, projectId, orderId);
         if (proof && data.photo.available) {
-            data.photo.bytes = await fetchPhoto(storage, proof.key);
+            const got = await fetchPhotoForDocument(storage, proof.key, proof.contentType);
+            data.photo.bytes = got.bytes;
             /* CARRIED THROUGH, because the renderer cannot tell a PNG from a
                broken JPEG by looking at the bytes it failed to parse. Four
                different faults printed one sentence blaming storage until
-               this was passed along. See photoPage in pod.ts. */
-            data.photo.contentType = proof.contentType;
+               this was passed along. See photoPage in pod.ts.
+               It is the type of what we are ABOUT TO PRINT, so it comes
+               from the fetch rather than the row: a PNG that was re-encoded
+               on the way here is a JPEG now. */
+            data.photo.contentType = got.contentType;
             data.photo.takenAt = proof.takenAt;
         }
 
@@ -380,14 +418,17 @@ export async function attachPhotos(
            so this is the picture an invoice line is defended with. */
         const why = await attemptPhoto(client, projectId, orderId);
         if (why) {
+            const got = await fetchPhotoForDocument(storage, why.key, why.contentType);
             data.attemptPhoto = {
-                bytes: await fetchPhoto(storage, why.key),
-                contentType: why.contentType, takenAt: why.takenAt,
+                bytes: got.bytes, contentType: got.contentType, takenAt: why.takenAt,
             };
         }
 
         const back = await returnPhoto(client, projectId, orderId);
-        if (back) data.returnPhoto = { bytes: await fetchPhoto(storage, back.key), contentType: back.contentType };
+        if (back) {
+            const got = await fetchPhotoForDocument(storage, back.key, back.contentType);
+            data.returnPhoto = { bytes: got.bytes, contentType: got.contentType };
+        }
     } catch {
         /* See the header. The record is worth more than the pictures. */
     }

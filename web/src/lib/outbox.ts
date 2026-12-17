@@ -493,7 +493,7 @@ async function putPhoto(
      *
      * Null means the original. See lib/downscale.ts: a browser that cannot
      * do it is not a reason to stop a driver at a door. */
-    const smaller = await smallerPhoto(blob, contentType);
+    const smaller = await smallerPhoto(blob, contentType, kind);
     const photo = smaller
         ? { blob: smaller.blob, contentType: smaller.contentType, kind }
         : { blob, contentType, kind };

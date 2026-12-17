@@ -369,11 +369,21 @@ describe('the size of a bundle, rather than the count', () => {
             });
         }
         expect(body.code).toBe('client.bundleTooLarge');
-        expect(body.estimatedBytes).toBeGreaterThan(4 * 1024 * 1024 * 1024);
+        /* THE ESTIMATE IS WHAT THE FILE WILL WEIGH, NOT WHAT IS STORED.
+           Since 17 December 2026 the pictures are compressed on the way
+           into a document, so four gigabytes of photographs make a smaller
+           bundle than four gigabytes -- and the figure quoted to the
+           reader has to be the one they will actually download. */
+        expect(body.estimatedBytes).toBeLessThan(4 * 1024 * 1024 * 1024);
+        expect(body.estimatedBytes).toBeGreaterThan(body.maxBytes);
+        expect(body.maxBytes).toBe(25 * 1024 * 1024);
         expect(body.error).toMatch(/about [\d.]+ GB/);
+        expect(body.error).toMatch(/compressed/);
         /* The number a reader needs in order to decide what to ask for
            instead. A refusal that only says no sends them to us. */
         expect(body.error).toMatch(/one pharmacy at a time|shorter range/i);
+        /* And how many, because "shorter" is not a number of days. */
+        expect(body.error).toMatch(/About [\d,]+ deliveries fit/);
     });
 
     it('counts only photographs that were actually stored', async () => {

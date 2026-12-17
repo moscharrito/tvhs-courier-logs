@@ -1040,9 +1040,35 @@ export function createClientPortalRouter(
      * even before the bytes move.
      */
     const BUNDLE_MAX_DOCUMENTS = 5_000;
-    const BUNDLE_MAX_BYTES = 3 * 1024 * 1024 * 1024;
+    /* ── 25 MB, NOT 3 GB. Lowered 17 December 2026.
+     *
+     * The old budget was set by what the zip FORMAT can address, which is
+     * the wrong question: a 2 GB download is inside the format and outside
+     * what anybody can use. University Health said the files were
+     * incredibly large, and a bundle sized by the format is how they got
+     * that way.
+     *
+     * 25 MB is what an ordinary mailbox accepts and what a browser
+     * downloads without anyone watching a progress bar. A range that does
+     * not fit is refused BEFORE the first byte, with its real size and the
+     * suggestion to narrow it -- which is the same bargain as before, at a
+     * figure that means something. */
+    const BUNDLE_MAX_BYTES = 25 * 1024 * 1024;
     /** The non-photograph part of one document: text, vectors, the signature. */
     const DOCUMENT_BASE_BYTES = 6 * 1024;
+    /* What the photographs will weigh once core/images/shrink.ts has been
+     * over them, as a fraction of what is stored.
+     *
+     * Measured at 0.53 on a 2,048 px sheet re-encoded to 1,600 px at
+     * quality 75. Rounded UP to 0.6 because the estimate decides a refusal:
+     * being pessimistic turns a bundle that would have fitted into one more
+     * request for a shorter range, and being optimistic sends somebody a
+     * file bigger than the limit they were promised.
+     *
+     * A photograph uploaded after the browser change is already at that
+     * size and will not shrink again. It is also already small, so the
+     * estimate is high for it in the safe direction. */
+    const EXPECTED_SHRINK = 0.6;
 
     /* How many proofs are built at once. The cost of one is a dozen round
      * trips -- the order, its packages, its custody chain, its signatures,
@@ -1131,15 +1157,21 @@ export function createClientPortalRouter(
             });
             photoBytes += Number(rs.rows[0]?.['n'] ?? 0);
         }
-        const estimate = photoBytes + settled.length * DOCUMENT_BASE_BYTES;
+        const estimate = Math.round(photoBytes * EXPECTED_SHRINK) + settled.length * DOCUMENT_BASE_BYTES;
         if (estimate > BUNDLE_MAX_BYTES) {
-            const gb = (n: number) => `${(n / (1024 * 1024 * 1024)).toFixed(1)} GB`;
+            const mb = (n: number) => (n >= 1024 * 1024 * 1024
+                ? `${(n / (1024 * 1024 * 1024)).toFixed(1)} GB`
+                : `${Math.round(n / (1024 * 1024))} MB`);
+            /* Say how much SHORTER, not just "shorter". The reader has a
+               date range in front of them and no way to turn "too large"
+               into a number of days without guessing. */
+            const fit = Math.max(1, Math.floor(settled.length * (BUNDLE_MAX_BYTES / estimate)));
             refuse(req, res, {
                 error: `That range holds ${settled.length.toLocaleString()} documents and their `
-                    + `photographs, about ${gb(estimate)}. A bundle carries ${gb(BUNDLE_MAX_BYTES)}, `
-                    + 'because past that the zip format cannot address its own contents and the file '
-                    + 'would arrive broken after a long wait. Ask for a shorter range, or one pharmacy '
-                    + 'at a time. The Excel export alone has no such limit.',
+                    + `photographs, about ${mb(estimate)} once the pictures are compressed. A bundle `
+                    + `carries ${mb(BUNDLE_MAX_BYTES)}, so that it arrives as a file you can open and `
+                    + `send on. About ${fit.toLocaleString()} deliveries fit, so try roughly that many `
+                    + '-- a shorter range, or one pharmacy at a time. The Excel export has no such limit.',
                 code: 'client.bundleTooLarge',
                 deliveries: rows.length,
                 documents: settled.length,

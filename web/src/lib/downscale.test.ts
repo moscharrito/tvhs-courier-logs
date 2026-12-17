@@ -1,5 +1,9 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { DECODE_TIMEOUT_MS, LEAVE_ALONE_BYTES, TARGET_EDGE, smallerPhoto } from './downscale';
+import {
+    DECODE_TIMEOUT_MS, LEAVE_ALONE_BYTES, TARGET_EDGE,
+    SHEET_EDGE, SHEET_QUALITY, SHEET_LEAVE_ALONE_BYTES, JPEG_QUALITY,
+    profileFor, smallerPhoto,
+} from './downscale';
 
 /* jsdom has no createImageBitmap, no OffscreenCanvas and a canvas that
    refuses to encode anything, which is the whole reason smallerPhoto is
@@ -15,11 +19,15 @@ function installBrowser(opts: {
     encodedBytes?: (w: number, h: number) => number;
     decode?: 'ok' | 'throws' | 'hangs';
     noConvertToBlob?: boolean;
-}): { painted: Painted; sized: { w: number; h: number } | null; bitmapClosed: () => boolean; options: () => unknown } {
+}): {
+    painted: Painted; sized: { w: number; h: number } | null; bitmapClosed: () => boolean;
+    options: () => unknown; quality: () => number | undefined;
+} {
     const painted: Painted = { fillRect: null, drawImage: null, order: [] };
     let sized: { w: number; h: number } | null = null;
     let closed = false;
     let seenOptions: unknown = undefined;
+    let seenQuality: number | undefined;
 
     const g = globalThis as unknown as Record<string, unknown>;
 
@@ -48,6 +56,7 @@ function installBrowser(opts: {
         }
 
         convertToBlob(options: { type: string; quality: number }): Promise<Blob> {
+            seenQuality = options.quality;
             const w = sized?.w ?? 0;
             const h = sized?.h ?? 0;
             const n = opts.encodedBytes ? opts.encodedBytes(w, h) : Math.round(w * h * 0.1);
@@ -58,7 +67,10 @@ function installBrowser(opts: {
         delete (g['OffscreenCanvas'] as { prototype: Record<string, unknown> }).prototype['convertToBlob'];
     }
 
-    return { painted, get sized() { return sized; }, bitmapClosed: () => closed, options: () => seenOptions };
+    return {
+        painted, get sized() { return sized; }, bitmapClosed: () => closed,
+        options: () => seenOptions, quality: () => seenQuality,
+    };
 }
 
 /** A blob of a given size, so the size comparisons have something to compare. */
@@ -245,5 +257,56 @@ describe('a browser that cannot do it', () => {
 
         expect(out).toBeNull();
         expect(browser.options()).toBeUndefined();
+    });
+});
+
+describe('a sheet is squeezed harder than a photograph', () => {
+    /* University Health said the exports were too large, 17 December 2026.
+       A signed sheet is read and printed in bulk; a doorstep picture and an
+       identification are opened full-screen and zoomed into. They are not
+       the same picture and they no longer get the same treatment. */
+
+    it('takes a signed sheet down to the sheet edge, not the photograph edge', async () => {
+        const browser = installBrowser({ width: 4032, height: 3024 });
+        await smallerPhoto(sized(3_000_000, 'image/jpeg'), 'image/jpeg', 'courier_form');
+        expect(browser.sized?.w).toBe(SHEET_EDGE);
+        expect(browser.quality()).toBe(SHEET_QUALITY);
+    });
+
+    it('leaves identification at the full size, because it is zoomed into', async () => {
+        const browser = installBrowser({ width: 4032, height: 3024 });
+        await smallerPhoto(sized(3_000_000, 'image/jpeg'), 'image/jpeg', 'patient_id');
+        expect(browser.sized?.w).toBe(TARGET_EDGE);
+        expect(browser.quality()).toBe(JPEG_QUALITY);
+    });
+
+    it('leaves a doorstep photograph alone too', async () => {
+        const browser = installBrowser({ width: 4032, height: 3024 });
+        await smallerPhoto(sized(3_000_000, 'image/jpeg'), 'image/jpeg', 'doorstep');
+        expect(browser.sized?.w).toBe(TARGET_EDGE);
+    });
+
+    it('re-encodes a sheet that the old threshold would have left alone', async () => {
+        /* 400 KB and already within 1,600 px: under the old 600 KB floor
+           this was left as it was, and a month of them is what the client
+           complained about. */
+        const browser = installBrowser({ width: 1500, height: 1200 });
+        const out = await smallerPhoto(sized(400 * 1024, 'image/jpeg'), 'image/jpeg', 'courier_form');
+        expect(out).not.toBeNull();
+        expect(browser.quality()).toBe(SHEET_QUALITY);
+    });
+
+    it('still leaves a genuinely small sheet alone, because detail costs more than bytes', async () => {
+        installBrowser({ width: 1200, height: 900 });
+        const out = await smallerPhoto(sized(SHEET_LEAVE_ALONE_BYTES - 1, 'image/jpeg'), 'image/jpeg', 'exception');
+        expect(out).toBeNull();
+    });
+
+    it('treats an unknown kind as a photograph rather than guessing', () => {
+        expect(profileFor('').edge).toBe(TARGET_EDGE);
+        expect(profileFor('something_new').edge).toBe(TARGET_EDGE);
+        for (const kind of ['courier_form', 'exception', 'return_form', 'stamped_receipt']) {
+            expect(profileFor(kind).edge).toBe(SHEET_EDGE);
+        }
     });
 });

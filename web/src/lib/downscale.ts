@@ -92,6 +92,39 @@ export const JPEG_QUALITY = 0.82;
  *  saving measured in kilobytes, which is a bad trade on a signature. */
 export const LEAVE_ALONE_BYTES = 600 * 1024;
 
+/* ── A SHEET IS SMALLER THAN A PHOTOGRAPH, from 17 December 2026.
+ *
+ * University Health said the exports were too large, and they were: a
+ * month of proofs is thousands of these, and at 2,048 px a sheet is most
+ * of a megabyte. The figures above stay where they are for everything
+ * that gets LOOKED at -- the doorstep picture and the identification are
+ * opened full-screen in the portal and zoomed into, which is the reason
+ * 2,048 was chosen and the reason it is still right for them.
+ *
+ * A signed sheet is not looked at that way. It is read, printed, and sent
+ * to the client in bulk beside hundreds of others. 1,600 px across a form
+ * is about 200 dpi on the page: a signature and a handwritten note are
+ * plainly legible, and the file is roughly a third of the size. That
+ * third, multiplied by a month, is the difference between an export they
+ * can open and one they complained about. */
+export const SHEET_EDGE = 1600;
+export const SHEET_QUALITY = 0.75;
+export const SHEET_LEAVE_ALONE_BYTES = 250 * 1024;
+
+/** The kinds that are a sheet. Mirrors SHEET_KINDS in the server's
+ *  core/podEmail/sheetBook.ts, which decides the same thing about the
+ *  same four kinds; if one list changes the other has to. */
+const SHEET_KINDS = ['courier_form', 'exception', 'return_form', 'stamped_receipt'];
+
+export interface Profile { edge: number; quality: number; leaveAlone: number }
+
+/** How hard to squeeze, by what the picture is FOR. */
+export function profileFor(kind: string): Profile {
+    return SHEET_KINDS.includes(kind)
+        ? { edge: SHEET_EDGE, quality: SHEET_QUALITY, leaveAlone: SHEET_LEAVE_ALONE_BYTES }
+        : { edge: TARGET_EDGE, quality: JPEG_QUALITY, leaveAlone: LEAVE_ALONE_BYTES };
+}
+
 /** How long to wait for a decode before giving up and sending the original.
  *  A twenty-megabyte HEIC on a four-year-old Android is seconds, not
  *  minutes; this is here so that a decoder which never settles cannot wedge
@@ -126,13 +159,13 @@ function paint(ctx: CanvasRenderingContext2D, bitmap: ImageBitmap, w: number, h:
 /** A JPEG of the bitmap at the given size, or null if this browser cannot.
  *  OffscreenCanvas first because it does not touch the document; a DOM
  *  canvas is the fallback for anything older. */
-async function toJpeg(bitmap: ImageBitmap, w: number, h: number): Promise<Blob | null> {
+async function toJpeg(bitmap: ImageBitmap, w: number, h: number, quality: number): Promise<Blob | null> {
     if (typeof OffscreenCanvas === 'function') {
         const canvas = new OffscreenCanvas(w, h);
         const ctx = canvas.getContext('2d') as CanvasRenderingContext2D | null;
         if (!ctx || typeof canvas.convertToBlob !== 'function') return null;
         paint(ctx, bitmap, w, h);
-        return await canvas.convertToBlob({ type: JPEG, quality: JPEG_QUALITY });
+        return await canvas.convertToBlob({ type: JPEG, quality });
     }
     if (typeof document === 'undefined') return null;
     const canvas = document.createElement('canvas');
@@ -141,7 +174,7 @@ async function toJpeg(bitmap: ImageBitmap, w: number, h: number): Promise<Blob |
     const ctx = canvas.getContext('2d');
     if (!ctx || typeof canvas.toBlob !== 'function') return null;
     paint(ctx, bitmap, w, h);
-    return await new Promise<Blob | null>((resolve) => { canvas.toBlob(resolve, JPEG, JPEG_QUALITY); });
+    return await new Promise<Blob | null>((resolve) => { canvas.toBlob(resolve, JPEG, quality); });
 }
 
 /** Resolves null if the promise has not settled in time. The work carries
@@ -165,7 +198,8 @@ async function inTime<T>(work: Promise<T>): Promise<T | null> {
  * rather than as a failure, because on the only path that matters -- a
  * driver at a door with a signed form -- it is not one.
  */
-export async function smallerPhoto(blob: Blob, contentType: string): Promise<Smaller | null> {
+export async function smallerPhoto(blob: Blob, contentType: string, kind = ''): Promise<Smaller | null> {
+    const { edge, quality, leaveAlone } = profileFor(kind);
     /* jsdom has neither, and neither does a browser old enough to matter.
        Both answer the same way: leave it alone. */
     if (typeof createImageBitmap !== 'function') return null;
@@ -187,16 +221,16 @@ export async function smallerPhoto(blob: Blob, contentType: string): Promise<Sma
         const longest = Math.max(bitmap.width, bitmap.height);
         if (longest === 0) return null;
 
-        const scale = Math.min(1, TARGET_EDGE / longest);
+        const scale = Math.min(1, edge / longest);
         const printable = PRINTABLE.includes(contentType);
 
         /* Already small in both senses, and in a format the document can
            carry. Nothing to gain and detail to lose. */
-        if (scale === 1 && blob.size <= LEAVE_ALONE_BYTES && printable) return null;
+        if (scale === 1 && blob.size <= leaveAlone && printable) return null;
 
         const w = Math.max(1, Math.round(bitmap.width * scale));
         const h = Math.max(1, Math.round(bitmap.height * scale));
-        const out = await toJpeg(bitmap, w, h);
+        const out = await toJpeg(bitmap, w, h, quality);
         if (!out || out.size === 0) return null;
 
         /* A tie goes to the original -- but only if the original is a

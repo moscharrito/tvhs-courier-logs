@@ -44,6 +44,7 @@
    it. */
 
 import { Router, type Request, type Response } from 'express';
+import { shrinkStatus } from '../images/shrink';
 import type { Client } from '@libsql/client';
 import type { FilesHealth } from '../files/probe';
 import type { MailAttempts } from '../notify/ses';
@@ -329,6 +330,13 @@ export function createHealthRouter({
                whether the bucket actually took a write -- ok, checking, or
                unreachable with S3's own error code. See files/probe.ts. */
             files: filesHealth ? filesHealth() : (filesConfigured ? 'configured' : 'off'),
+            /* WHETHER EXPORTS ARE BEING COMPRESSED. sharp is an optional
+               dependency on purpose -- an install that cannot build its
+               binary leaves the server running with larger files rather
+               than not running at all -- and the only way anybody would
+               otherwise find out it was missing is by noticing that a
+               bundle is four times the size it was last week. */
+            images: shrinkStatus().available ? 'compressing' : shrinkStatus().reason,
             /* "missing" means a table that needs planner statistics has none,
                and somebody should read the boot log for which. See the note
                at the top for why this is one word and not the list. */
