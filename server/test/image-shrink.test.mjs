@@ -1,0 +1,130 @@
+/* Making a photograph smaller on its way into a document.
+ *
+ * University Health said the exports were incredibly large, 17 December
+ * 2026. These cover the decisions in core/images/shrink.ts -- which is
+ * mostly about when NOT to touch a picture, because every one of those
+ * cases is a way to make a proof of delivery worse while making it smaller.
+ *
+ * sharp is an optionalDependency and may legitimately be absent: an
+ * install that cannot build its binary is supposed to leave the server
+ * working with larger files, not broken. So the tests that need it say so
+ * and stand down, and the ones about the fallback run either way.
+ */
+
+import { describe, it, expect } from 'vitest';
+import {
+    shrinkSheet, shrinkStatus, LEAVE_ALONE_BYTES, SHEET_EDGE,
+} from '../src/core/images/shrink.ts';
+
+const status = shrinkStatus();
+const withSharp = status.available ? it : it.skip;
+
+/** A JPEG of the given size, made by sharp itself. Only used where sharp
+ *  is present anyway, so this borrows nothing the test is asserting. */
+async function photograph(width, height) {
+    const sharp = (await import('sharp')).default;
+    const w = width;
+    const h = height;
+    /* Noise rather than a flat colour: a flat image compresses to almost
+       nothing and would sit under every threshold here, proving nothing. */
+    const raw = Buffer.alloc(w * h * 3);
+    for (let i = 0; i < raw.length; i += 1) raw[i] = (i * 2654435761) % 256;
+    return await sharp(raw, { raw: { width: w, height: h, channels: 3 } })
+        .jpeg({ quality: 92 }).toBuffer();
+}
+
+describe('shrinking a photograph for a document', () => {
+    it('says whether it can, rather than leaving somebody to wonder', () => {
+        expect(typeof status.available).toBe('boolean');
+        if (!status.available) expect(status.reason).not.toBe('');
+        else expect(status.reason).toBe('');
+    });
+
+    it('leaves a PDF alone, because it is not a picture', async () => {
+        const bytes = Buffer.alloc(LEAVE_ALONE_BYTES + 1000, 7);
+        const out = await shrinkSheet(bytes, 'application/pdf');
+        expect(out.changed).toBe(false);
+        expect(out.bytes).toBe(bytes);
+        expect(out.contentType).toBe('application/pdf');
+    });
+
+    it('leaves a HEIC alone, because it cannot read one', async () => {
+        const bytes = Buffer.alloc(LEAVE_ALONE_BYTES + 1000, 7);
+        const out = await shrinkSheet(bytes, 'image/heic');
+        expect(out.changed).toBe(false);
+    });
+
+    it('leaves a small picture exactly as it is', async () => {
+        /* Re-encoding a small JPEG spends detail to save kilobytes, which
+           on a signature is the wrong way round. */
+        const bytes = Buffer.alloc(LEAVE_ALONE_BYTES - 1, 7);
+        const out = await shrinkSheet(bytes, 'image/jpeg');
+        expect(out.changed).toBe(false);
+        expect(out.bytes.length).toBe(LEAVE_ALONE_BYTES - 1);
+    });
+
+    it('hands back the original rather than throwing on bytes that are not an image', async () => {
+        /* NEVER THROWS, for the reason pod-photos.ts gives about the
+           photographs themselves: a document with a large picture in it is
+           worth sending and an exception in place of one is not. */
+        const bytes = Buffer.alloc(LEAVE_ALONE_BYTES + 5000, 0x41);
+        const out = await shrinkSheet(bytes, 'image/jpeg');
+        expect(out.changed).toBe(false);
+        expect(out.bytes).toBe(bytes);
+    });
+
+    withSharp('makes a camera-sized sheet substantially smaller', async () => {
+        const big = await photograph(2048, 1536);
+        expect(big.length).toBeGreaterThan(LEAVE_ALONE_BYTES);
+        const out = await shrinkSheet(big, 'image/jpeg');
+        expect(out.changed).toBe(true);
+        expect(out.bytes.length).toBeLessThan(big.length);
+        expect(out.contentType).toBe('image/jpeg');
+    });
+
+    withSharp('brings the long edge down to the sheet size and keeps the proportions', async () => {
+        const sharp = (await import('sharp')).default;
+        const big = await photograph(2400, 1200);
+        const out = await shrinkSheet(big, 'image/jpeg');
+        const meta = await sharp(out.bytes).metadata();
+        expect(meta.width).toBe(SHEET_EDGE);
+        expect(meta.height).toBe(SHEET_EDGE / 2);
+    });
+
+    withSharp('never enlarges a picture that is already smaller than the target', async () => {
+        const sharp = (await import('sharp')).default;
+        const small = await photograph(900, 700);
+        const out = await shrinkSheet(small, 'image/jpeg');
+        if (out.changed) {
+            const meta = await sharp(out.bytes).metadata();
+            expect(meta.width).toBe(900);
+            expect(meta.height).toBe(700);
+        }
+        expect(out.bytes.length).toBeLessThanOrEqual(small.length);
+    });
+
+    withSharp('gives the tie to the original, so nothing is ever made bigger', async () => {
+        /* An already-optimised picture can come out of a re-encode LARGER.
+           Sending that one to save space is the kind of thing that is only
+           noticed a year later. */
+        const already = await photograph(1000, 800);
+        const out = await shrinkSheet(already, 'image/jpeg', { quality: 100 });
+        expect(out.bytes.length).toBeLessThanOrEqual(already.length);
+    });
+
+    withSharp('turns a transparent PNG onto white rather than onto black', async () => {
+        const sharp = (await import('sharp')).default;
+        const png = await sharp({
+            create: { width: 2000, height: 1500, channels: 4, background: { r: 0, g: 0, b: 0, alpha: 0 } },
+        }).png().toBuffer();
+        const out = await shrinkSheet(png, 'image/png');
+        if (out.changed) {
+            const { data, info } = await sharp(out.bytes)
+                .raw().toBuffer({ resolveWithObject: true });
+            expect(info.channels).toBe(3);
+            /* A corner pixel: white, not black. core/pdf/png.ts composites
+               onto white for the same reason and the two must agree. */
+            expect(data[0]).toBeGreaterThan(240);
+        }
+    });
+});
