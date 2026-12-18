@@ -1085,23 +1085,6 @@ export function createClientPortalRouter(
      * would break, and silently. */
     const shrinkFactor = () => (shrinkStatus().available ? EXPECTED_SHRINK : 1);
 
-    /* ── THE SMALLEST A SHEET IS WORTH SENDING.
-     *
-     * shrink.ts stops at 1,200 px and grey, which for a letter sheet is
-     * about 140 dpi -- more than a fax, and more than most document
-     * scanners are set to. A photograph of a signed sheet comes off that
-     * floor at roughly this size.
-     *
-     * It is the point at which the endpoint refuses rather than compresses
-     * further. A bundle that fits because nobody can read the signature
-     * has not solved the problem it was asked to solve: this export is
-     * what a disputed invoice line gets defended with.
-     *
-     * Deliberately a round number and not a measurement. No bundle has yet
-     * been built from real camera photographs at the floor -- see the note
-     * on EXPECTED_SHRINK about what happened the last time a figure here
-     * was taken from a fixture. */
-    const FLOOR_PHOTO_BYTES = 120 * 1024;
 
     /* ── AND A CEILING ON WHAT IS FETCHED, which is a different question
      *    from what is sent.
@@ -1272,36 +1255,30 @@ export function createClientPortalRouter(
             });
             return;
         }
-        if (perPhoto > 0 && perPhoto < FLOOR_PHOTO_BYTES) {
-            const mb = (n: number) => (n >= 1024 * 1024 * 1024
-                ? `${(n / (1024 * 1024 * 1024)).toFixed(1)} GB`
-                : `${Math.round(n / (1024 * 1024))} MB`);
-            /* Say how much SHORTER, not just "shorter". The reader has a
-               date range in front of them and no way to turn "too large"
-               into a number of days without guessing. */
-            /* How many WOULD each get a legible share, rather than how many
-               fit at the old guessed ratio. */
-            const fit = Math.max(1, Math.floor(
-                settled.length * (perPhoto / FLOOR_PHOTO_BYTES),
-            ));
-            refuse(req, res, {
-                error: `That range holds ${settled.length.toLocaleString()} documents and `
-                    + `${photoCount.toLocaleString()} photographs. They are compressed to fit `
-                    + `${mb(BUNDLE_MAX_BYTES)}, so the bundle arrives as a file you can open and send `
-                    + 'on -- but this many would have to go so far that a signature stops being '
-                    + `readable, and the proof would no longer prove anything. About `
-                    + `${fit.toLocaleString()} deliveries fit at a size worth keeping, so try roughly `
-                    + 'that many -- a shorter range, or one pharmacy at a time. The Excel export has '
-                    + 'no such limit.',
-                code: 'client.bundleTooLarge',
-                deliveries: rows.length,
-                documents: settled.length,
-                estimatedBytes: estimate,
-                maxBytes: BUNDLE_MAX_BYTES,
-            });
-            return;
-        }
-
+        /* ── NO REFUSAL ON LEGIBILITY. ASKED FOR ON 18 DECEMBER 2026.
+         *
+         * This refused when a range's share per photograph fell under
+         * 120 KB, on the grounds that a proof nobody can read a signature
+         * off has not proved anything. A 354-delivery range was turned
+         * away at 58 KB a picture.
+         *
+         * THAT 120 KB WAS A GUESS AND IS NOW GONE. It was never measured
+         * -- it said so where it was declared -- and the company's answer
+         * was the right one: ship the file and let somebody LOOK at the
+         * photographs, rather than have the server decide in advance what
+         * a person would have found readable.
+         *
+         * WHAT STOPS IT GOING TOO FAR IS STILL THERE, and it is in the
+         * encoder rather than here: core/images/shrink.ts bottoms out at
+         * 1,200 px and q50 and will not go below it however small the
+         * share. So the quality has a hard floor and the SIZE is what
+         * gives -- a range like that arrives well over 25 MB. That is the
+         * trade this endpoint now makes, and it is the one that was
+         * asked for: a large file somebody can check beats no file.
+         *
+         * The fetch ceiling above is untouched. It is about the minutes
+         * spent pulling originals out of the bucket, which no decision
+         * about quality changes. */
         /* ── ONE DOCUMENT A PHARMACY A DAY, FROM 17 DECEMBER 2026.
          *
          * This used to write one PDF per delivery, foldered by pharmacy --
