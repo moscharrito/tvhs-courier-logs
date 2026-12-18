@@ -40,6 +40,7 @@
  */
 
 import { Router, type Request, type Response, type NextFunction } from 'express';
+import { shrinkStatus } from '../../core/images/shrink';
 import { z } from 'zod';
 import type { Client, InValue } from '@libsql/client';
 import ExcelJS from 'exceljs';
@@ -1628,6 +1629,11 @@ export function createInvoicesRouter(
     const BUNDLE_MAX_BYTES = 25 * 1024 * 1024;
     const DOCUMENT_BASE_BYTES = 6 * 1024;
     const EXPECTED_SHRINK = 0.6;
+    /* 1.0 when nothing is shrinking anything -- see the note in
+       client-portal.ts. Here it decides the number of PARTS, so getting it
+       wrong in the unsafe direction does not refuse anything: it sends
+       somebody a part that is over the limit the parts exist to respect. */
+    const shrinkFactor = () => (shrinkStatus().available ? EXPECTED_SHRINK : 1);
 
     router.get('/:id/proofs.zip', read, wrap2(async (req, res) => {
         const invoice = await loadOr404(req, res);
@@ -1675,7 +1681,7 @@ export function createInvoicesRouter(
             for (const r of rs.rows) sizeOf.set(Number(r['order_id']), Number(r['n'] ?? 0));
         }
         const weigh = (orderId: number) =>
-            Math.round((sizeOf.get(orderId) ?? 0) * EXPECTED_SHRINK) + DOCUMENT_BASE_BYTES;
+            Math.round((sizeOf.get(orderId) ?? 0) * shrinkFactor()) + DOCUMENT_BASE_BYTES;
 
         const groups: typeof lines[] = [];
         let group: typeof lines = [];

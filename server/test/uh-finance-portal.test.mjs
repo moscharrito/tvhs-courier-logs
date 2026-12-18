@@ -431,3 +431,138 @@ describe('every proof on one invoice', () => {
         expect(detail).toContain(`"documents":${orders.length}`);
     });
 });
+
+describe('an invoice whose proofs do not fit in one file', () => {
+    /* ── WHY THIS IS DIVIDED AND THE CLIENT BUNDLE IS REFUSED.
+     *
+     * University Health said the exports were incredibly large, 17 December
+     * 2026, and every export is now held under 25 MB. A date range can be
+     * narrowed, so the client bundle refuses and says how much to ask for.
+     * An invoice cannot -- it bills what it bills -- so it is divided.
+     *
+     * The failure this guards against is not a large file. It is a SMALL
+     * one: somebody receiving part 1 of 3, seeing a complete-looking folder
+     * of proofs, and filing it as the invoice's evidence. */
+    let heavy;
+    let heavyOrders;
+    let projectId;
+
+    const DAY = '2026-07-05';
+
+    beforeAll(async () => {
+        heavyOrders = [
+            await billable({ serviceDate: DAY }),
+            await billable({ serviceDate: DAY }),
+            await billable({ serviceDate: DAY }),
+        ];
+        projectId = Number((await sql(
+            'SELECT project_id AS p FROM orders WHERE id = ?', [heavyOrders[0].id],
+        )).rows[0].p);
+
+        /* 20 MB of photographs each. The estimate takes 40% off for the
+           shrinker, so each delivery weighs about 12 MB against a 25 MB
+           part: two fit, the third cannot, and three deliveries become two
+           parts. Chosen so the arithmetic is readable rather than so the
+           fixtures are large. */
+        for (const o of heavyOrders) {
+            const at = new Date().toISOString();
+            await sql(
+                `INSERT INTO files (project_id, order_id, kind, s3_key, content_type, bytes,
+                                    status, uploaded_by, created_at, stored_at)
+                 VALUES (?, ?, 'courier_form', ?, 'image/jpeg', ?, 'stored', 'fin.courier', ?, ?)`,
+                [projectId, o.id, `uh/x/order-${o.id}/courier_form/a.jpg`, 20 * 1024 * 1024, at, at],
+            );
+        }
+
+        const opened = await admin.post(INVOICES).send({ from: DAY, to: '2026-07-06' });
+        heavy = (await admin.post(`${INVOICES}/${opened.body.id}/issue`)
+            .send({ excludeUnpriceable: true })).body;
+    });
+
+    it('says how many parts there are instead of handing over the first', async () => {
+        const res = await finance.get(`${INVOICES}/${heavy.id}/proofs.zip`);
+        expect(res.status, res.text).toBe(400);
+        expect(res.body.code).toBe('invoice.bundleInParts');
+        expect(res.body.parts).toBeGreaterThan(1);
+        expect(res.body.maxBytes).toBe(25 * 1024 * 1024);
+        /* The reader has to be able to act on this without asking us. */
+        expect(res.body.error).toMatch(/available in \d+ parts/);
+        expect(res.body.error).toMatch(/part 1 to part \d+/);
+        /* And it has to say the parts are the whole thing, or somebody
+           concludes that deliveries are missing from the invoice. */
+        expect(res.body.error).toMatch(/together they are the whole invoice/);
+    });
+
+    it('serves a part, named for which part it is', async () => {
+        const res = await finance.get(`${INVOICES}/${heavy.id}/proofs.zip?part=1`)
+            .buffer().parse(binary);
+        expect(res.status, res.text).toBe(200);
+        expect(res.headers['content-disposition']).toMatch(/-part1of\d+\.zip/);
+        const files = readZip(res.body);
+        expect(files.length).toBeGreaterThan(0);
+        for (const f of files) expect(f.data.length, f.name).toBe(f.size);
+    });
+
+    it('says inside the file which part it is, because a filename does not survive extraction', async () => {
+        const res = await finance.get(`${INVOICES}/${heavy.id}/proofs.zip?part=1`)
+            .buffer().parse(binary);
+        const note = readZip(res.body).find((f) => f.name === 'about-this-part.txt');
+        expect(note, 'a part must carry its own note').toBeTruthy();
+        const text = note.data.toString('utf8');
+        expect(text).toMatch(/This is part 1 of \d+/);
+        expect(text).toContain(heavy.number);
+        /* The count it holds against the count the invoice bills, so the
+           reader can see for themselves that nothing was dropped. */
+        expect(text).toMatch(/holds \d+ of the \d+ deliveries billed/);
+        expect(text).toMatch(/parts together are the whole of it/);
+    });
+
+    it('loses no delivery across the parts, and repeats none', async () => {
+        /* THE ONE THAT MATTERS. Everything else here is wording; this is
+           whether the invoice's evidence is still complete after being cut
+           up. A split that drops a delivery is an invoice line with no
+           proof behind it, found by the client and not by us. */
+        const first = await finance.get(`${INVOICES}/${heavy.id}/proofs.zip?part=1`)
+            .buffer().parse(binary);
+        const refusal = await finance.get(`${INVOICES}/${heavy.id}/proofs.zip`);
+        const parts = refusal.body.parts;
+
+        const seen = [];
+        for (let p = 1; p <= parts; p += 1) {
+            const res = p === 1 ? first : await finance
+                .get(`${INVOICES}/${heavy.id}/proofs.zip?part=${p}`).buffer().parse(binary);
+            expect(res.status, `part ${p}`).toBe(200);
+            for (const f of readZip(res.body)) {
+                if (f.name.endsWith('.pdf')) seen.push(f.name);
+            }
+        }
+        expect(new Set(seen).size, 'a delivery appears in two parts').toBe(seen.length);
+        expect(seen).toHaveLength(heavyOrders.length);
+        for (const o of heavyOrders) {
+            expect(
+                seen.some((n) => n.includes(`proof-of-delivery-${o.id}`)),
+                `delivery ${o.id} is in no part`,
+            ).toBe(true);
+        }
+    });
+
+    it('refuses a part that does not exist rather than serving an empty one', async () => {
+        const res = await finance.get(`${INVOICES}/${heavy.id}/proofs.zip?part=99`);
+        expect(res.status).toBe(400);
+        expect(res.body.code).toBe('invoice.bundleNoSuchPart');
+        expect(res.body.parts).toBeGreaterThan(1);
+    });
+
+    it('records which part was taken, not just that a bundle was', async () => {
+        /* The audit row is the record of how much patient data left here.
+           "documents: 3" on a part that held one would misstate that. */
+        await finance.get(`${INVOICES}/${heavy.id}/proofs.zip?part=1`).buffer().parse(binary);
+        const rs = await sql(
+            `SELECT detail FROM audit_events WHERE action = 'invoice.proofBundle'
+              ORDER BY id DESC LIMIT 1`,
+        );
+        const detail = String(rs.rows[0].detail);
+        expect(detail).toContain('"part":1');
+        expect(detail).toMatch(/"parts":[2-9]/);
+    });
+});

@@ -27,6 +27,7 @@
  */
 
 import { Router, type Request, type Response, type NextFunction } from 'express';
+import { shrinkStatus } from '../../core/images/shrink';
 import ExcelJS from 'exceljs';
 import type { Client, InValue } from '@libsql/client';
 import { requireProjectRole } from '../../core/projects/middleware';
@@ -1069,6 +1070,17 @@ export function createClientPortalRouter(
      * size and will not shrink again. It is also already small, so the
      * estimate is high for it in the safe direction. */
     const EXPECTED_SHRINK = 0.6;
+    /* AND 1.0 WHEN NOTHING IS SHRINKING ANYTHING.
+     *
+     * core/images/shrink.ts is allowed to fail: sharp is an
+     * optionalDependency so that an install which cannot build its binary
+     * leaves the server running with larger files rather than not running.
+     * But the figure above is then a lie in the UNSAFE direction -- the
+     * documents come out at full size while the estimate still takes 40%
+     * off, so a range passes this check and arrives about 1.7x the limit it
+     * was promised. The one guarantee this endpoint makes is the one that
+     * would break, and silently. */
+    const shrinkFactor = () => (shrinkStatus().available ? EXPECTED_SHRINK : 1);
 
     /* How many proofs are built at once. The cost of one is a dozen round
      * trips -- the order, its packages, its custody chain, its signatures,
@@ -1141,10 +1153,22 @@ export function createClientPortalRouter(
 
         /* THE SIZE, BEFORE ANYTHING IS BUILT. Asked in batches because the
            settled list can hold thousands of ids and a parameter list has a
-           ceiling; the sum is the same either way. A photograph whose row
-           lost its byte count contributes nothing here, which is the right
-           direction to be wrong in only because the budget sits a full
-           gigabyte under what the format can carry. */
+           ceiling; the sum is the same either way.
+
+           A photograph whose row lost its byte count contributes nothing
+           here, and that used to be defended by the budget sitting a full
+           gigabyte under what the format can carry. IT NO LONGER IS: the
+           budget is 25 MB as of 17 December 2026 and there is no headroom
+           left to absorb a row that under-reports. No stored row in
+           production has a zero byte count -- it is written when an upload
+           is presigned and corrected when it is confirmed -- so the hole is
+           empty rather than closed, and that is the whole of the defence.
+
+           The sum counts every stored file on a delivery, while the
+           document embeds only the NEWEST of each kind (see storedPhoto).
+           Measured against November's files that makes this about 1.28x
+           the truth, which refuses some ranges that would have fitted and
+           is the direction to be wrong in. */
         const settledIds = settled.map((r) => Number(r.id));
         let photoBytes = 0;
         for (let i = 0; i < settledIds.length; i += 400) {
@@ -1157,7 +1181,7 @@ export function createClientPortalRouter(
             });
             photoBytes += Number(rs.rows[0]?.['n'] ?? 0);
         }
-        const estimate = Math.round(photoBytes * EXPECTED_SHRINK) + settled.length * DOCUMENT_BASE_BYTES;
+        const estimate = Math.round(photoBytes * shrinkFactor()) + settled.length * DOCUMENT_BASE_BYTES;
         if (estimate > BUNDLE_MAX_BYTES) {
             const mb = (n: number) => (n >= 1024 * 1024 * 1024
                 ? `${(n / (1024 * 1024 * 1024)).toFixed(1)} GB`
