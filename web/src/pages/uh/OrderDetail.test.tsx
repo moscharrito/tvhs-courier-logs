@@ -30,6 +30,7 @@ import { mockFetch } from '../../test/setup';
 const session = { id: 4, username: 'ada.courier', name: 'Ada Courier', role: 'driver', route: null };
 const asCourier = [{ id: 2, code: 'uh', name: 'UH Pharmacy Courier', timezone: 'America/Chicago', role: 'courier' }];
 const asLead = [{ id: 2, code: 'uh', name: 'UH Pharmacy Courier', timezone: 'America/Chicago', role: 'lead' }];
+const asAdmin = [{ id: 2, code: 'uh', name: 'UH Pharmacy Courier', timezone: 'America/Chicago', role: 'admin' }];
 
 const detail = (over = {}) => ({
     id: 4182, siteId: 1, externalRef: 'RX-7001', serviceType: 'scheduled', serviceDate: '2026-10-31',
@@ -567,5 +568,95 @@ describe('a delivery that bills a flat band', () => {
 
         expect(screen.getByText(/Paying the billing band \(Zone 1\)/)).toBeInTheDocument();
         expect(screen.queryByText(/Paying the billing band \(Zone 3\)/)).toBeNull();
+    });
+});
+
+describe('deleting a stop that should never have existed', () => {
+    /* ── WHY THIS CONTROL IS ON THIS PAGE, 18 December 2026.
+     *
+     * DELETE /orders/:id has always accepted a delivered or failed order
+     * -- it reports what went with it rather than refusing. The only
+     * control for it was on a BOARD POOL CARD, and a delivered order is
+     * not in the pool, so there was no way to reach it from any screen. A
+     * driver who marked the wrong stop delivered left a row nobody could
+     * remove.
+     *
+     * DISPATCH, not admin alone, and the roles are NOT this change's to
+     * narrow. orders.ts read "admin only" in prose while 694fad1 had
+     * widened the guard to `lead` on 7 November -- the prose was the stale
+     * half. A lead is limited by SCOPE instead: their own counters, and a
+     * 404 rather than a 403 elsewhere so ids cannot be probed.
+     */
+    const delivered = { status: 'delivered', allowed: ['note'] };
+
+    it('offers an admin the control on a finished stop', async () => {
+        renderAs(asAdmin, delivered);
+        await screen.findByRole('heading', { name: 'Order #4182' });
+
+        expect(screen.getByRole('button', { name: /delete/i })).toBeInTheDocument();
+    });
+
+    it('offers a lead the same control, as the board already does', async () => {
+        /* 694fad1 on 7 November widened this to dispatch on the reasoning
+           that the order most in need of removing is the one dispatch has
+           just mistyped. The SCOPE is what limits a lead -- their own
+           counters, with a 404 elsewhere so ids cannot be probed -- and
+           the server holds that, not this screen. */
+        renderAs(asLead, delivered);
+        await screen.findByRole('heading', { name: 'Order #4182' });
+
+        expect(screen.getByRole('button', { name: /delete/i })).toBeInTheDocument();
+    });
+
+    it('never offers it to a courier', async () => {
+        renderAs(asCourier, delivered);
+        await screen.findByRole('heading', { name: 'Order #4182' });
+
+        expect(screen.queryByRole('button', { name: /delete/i })).toBeNull();
+    });
+
+    it('still offers a lead the pool, which is the answer almost every time', async () => {
+        /* The two controls are deliberately different doors: this one is
+           reversible, keeps the order and puts the stop back out with
+           another driver. Narrowing delete must not have narrowed it. */
+        renderAs(asLead, { status: 'delivered', allowed: ['unassigned'] });
+        await screen.findByRole('heading', { name: 'Order #4182' });
+
+        expect(screen.getByRole('button', { name: /Return to the pool/ })).toBeInTheDocument();
+    });
+
+    it('says what went with it, and does not leave the row on screen', async () => {
+        /* The same sentence the board gives, from the same builder. Two
+           screens describing a deletion differently is how somebody comes
+           to believe the photographs survived on one of them. */
+        renderAs(asAdmin, delivered, {
+            /* The real shape: describeRemoval reads gone.was.reference, so a
+               fixture shaped by guesswork lands in the catch and the test
+               passes for the wrong reason. */
+            'DELETE /api/projects/uh/uh/orders/4182': {
+                id: 4182,
+                /* Deliberately unreal. TDI1106M-07 was the shape that came to
+                   mind and it matches three rows in backups/ -- this repo is
+                   public, and a reference one hyphen off a real patient's is
+                   not worth the resemblance. */
+                was: { reference: 'ZZ-TEST-04', status: 'delivered' },
+                onInvoices: ['IZY-UH-TEST-0001'],
+                filesDeleted: 3,
+                runsRemoved: 0,
+            },
+        });
+        await screen.findByRole('heading', { name: 'Order #4182' });
+
+        fireEvent.click(screen.getByRole('button', { name: /Delete order 4182/i }));
+        /* It asks first, and the question names the status: deleting
+           something already delivered is the case this control exists for
+           and the one worth saying out loud. */
+        expect(screen.getByText(/already delivered/)).toBeInTheDocument();
+        fireEvent.click(await screen.findByRole('button', { name: /Delete permanently/i }));
+
+        const said = await screen.findByRole('status');
+        expect(said.textContent).toMatch(/invoice/i);
+        expect(said.textContent, 'the photographs are named too').toMatch(/3 photographs/);
+        expect(screen.queryByRole('button', { name: /Delete order 4182/i })).toBeNull();
     });
 });

@@ -1749,9 +1749,23 @@ export function createOrdersRouter(
      * front of somebody, than here with a rule that guesses which deletions
      * are the mistaken ones.
      *
-     * ADMIN ONLY, like deleting a list. A pharmacy may raise an order and
-     * read its own back; destroying one is not theirs to do, and nor is it
-     * a courier's.
+     * DISPATCH, NOT ADMIN ALONE. This paragraph read "admin only, like
+     * deleting a list" until 18 December 2026, and had been wrong since
+     * 694fad1 on 7 November -- which widened the guard to `lead` on the
+     * reasoning that the order most in need of removing is the one
+     * dispatch has just mistyped, and that making them ring an
+     * administrator to undo their own typo is how a wrong STAT stays on a
+     * board. The guard moved and the prose did not, so this file argued
+     * against its own behaviour for six weeks.
+     *
+     * THE SCOPE IS WHAT CARRIES THE WEIGHT, not the role: a lead deletes
+     * on the counters their membership names and nowhere else, and the
+     * refusal is 404 rather than 403 because a 403 confirms the order
+     * exists -- the one thing a lead at another site should not be able to
+     * learn by guessing ids. See the scope test in test/uh-order-delete.
+     *
+     * A pharmacy may raise an order and read its own back; destroying one
+     * is not theirs to do, and nor is it a courier's.
      */
     const Remove = z.object({ reason: z.string().trim().max(200).optional() });
 
