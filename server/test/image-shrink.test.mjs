@@ -128,3 +128,89 @@ describe('shrinking a photograph for a document', () => {
         }
     });
 });
+
+/* ── COMPRESSING TO A BUDGET RATHER THAN TO A SETTING.
+ *
+ * Added 17 December 2026, after one pharmacy's day -- 119 documents --
+ * was refused at an estimated 51 MB. The estimate came from a ratio
+ * guessed against a fixture that was mostly flat white; the fix is to
+ * stop guessing and let each picture be measured as it is encoded. */
+describe('compressing a photograph down to a share of a budget', () => {
+    withSharp('gets under the target when the target is reachable', async () => {
+        const big = await photograph(2400, 1800);
+        const target = Math.floor(big.length / 4);
+        const out = await shrinkSheet(big, 'image/jpeg', { targetBytes: target });
+
+        expect(out.changed).toBe(true);
+        expect(out.bytes.length).toBeLessThanOrEqual(target);
+    });
+
+    withSharp('stops at the first rung that fits, rather than going to the floor', async () => {
+        /* A target the easiest rung already meets must not be met by the
+           hardest one: the sheet would be grey and 1,200 px for no reason,
+           and this export is what a disputed invoice is defended with. */
+        const big = await photograph(2400, 1800);
+        const gentle = await shrinkSheet(big, 'image/jpeg', {});
+        const budgeted = await shrinkSheet(big, 'image/jpeg', { targetBytes: gentle.bytes.length });
+
+        expect(budgeted.bytes.length).toBe(gentle.bytes.length);
+    });
+
+    withSharp('still returns its best work when the target cannot be reached', async () => {
+        /* NEVER AN EXCEPTION AND NEVER NOTHING. The caller refuses the
+           range before it gets here if the share is below the floor; if
+           one picture is stubborn anyway, a document with a slightly large
+           photograph beats no document. */
+        const big = await photograph(2400, 1800);
+        const out = await shrinkSheet(big, 'image/jpeg', { targetBytes: 1 });
+
+        expect(out.bytes.length).toBeGreaterThan(1);
+        expect(out.bytes.length).toBeLessThan(big.length);
+        expect(out.changed).toBe(true);
+    });
+
+    withSharp('leaves a picture alone when it already fits its share', async () => {
+        const small = await photograph(400, 300);
+        const out = await shrinkSheet(small, 'image/jpeg', { targetBytes: small.length + 1 });
+        expect(out.changed).toBe(false);
+        expect(out.bytes).toBe(small);
+    });
+
+    withSharp('shrinks below the leave-alone size when the share is smaller than it', async () => {
+        /* THE BUG THIS GUARDS. LEAVE_ALONE_BYTES is 250 KB -- "not worth
+           bothering with" -- which is exactly wrong when a bundle has
+           190 KB to give each photograph. Without the floor moving with
+           the target, the rungs never ran for the files that make a
+           bundle too big by a little. */
+        const mid = await photograph(1200, 900);
+        if (mid.length >= LEAVE_ALONE_BYTES) return; // fixture too big to prove it
+        const target = Math.floor(mid.length / 2);
+        const out = await shrinkSheet(mid, 'image/jpeg', { targetBytes: target });
+        expect(out.bytes.length).toBeLessThanOrEqual(target);
+    });
+
+    withSharp('does not touch the long edge when no target is given', async () => {
+        /* The daily email takes this path and nothing about it changed. */
+        const sharp = (await import('sharp')).default;
+        const big = await photograph(2400, 1800);
+        const out = await shrinkSheet(big, 'image/jpeg', {});
+        const meta = await sharp(out.bytes).metadata();
+        expect(Math.max(meta.width, meta.height)).toBe(SHEET_EDGE);
+    });
+
+    withSharp('keeps colour on the first rung and drops it only when pressed', async () => {
+        const sharp = (await import('sharp')).default;
+        const big = await photograph(2400, 1800);
+
+        const gentle = await shrinkSheet(big, 'image/jpeg', {});
+        expect((await sharp(gentle.bytes).metadata()).channels).toBe(3);
+
+        /* Forced well past the first rung. A sheet is a photograph of
+           printed paper and a signature in ink; the colour on one is the
+           tint of the warehouse lighting. */
+        const pressed = await shrinkSheet(big, 'image/jpeg', {
+            targetBytes: Math.floor(gentle.bytes.length / 3),
+        });
+        expect((await sharp(pressed.bytes).metadata()).channels).toBe(1);
+    });
+});

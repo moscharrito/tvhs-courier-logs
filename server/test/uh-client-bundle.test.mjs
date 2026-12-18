@@ -389,21 +389,52 @@ describe('the size of a bundle, rather than the count', () => {
             });
         }
         expect(body.code).toBe('client.bundleTooLarge');
-        /* THE ESTIMATE IS WHAT THE FILE WILL WEIGH, NOT WHAT IS STORED.
-           Since 17 December 2026 the pictures are compressed on the way
-           into a document, so four gigabytes of photographs make a smaller
-           bundle than four gigabytes -- and the figure quoted to the
-           reader has to be the one they will actually download. */
-        expect(body.estimatedBytes).toBeLessThan(4 * 1024 * 1024 * 1024);
-        expect(body.estimatedBytes).toBeGreaterThan(body.maxBytes);
+        /* ── REFUSED ON WHAT MUST BE FETCHED, NOT ON WHAT WOULD BE SENT,
+           and the difference arrived on 18 December 2026.
+           
+           This used to assert an ESTIMATE of the finished bundle, because
+           the endpoint predicted a compression ratio and refused when the
+           prediction came out over the limit. It no longer predicts: each
+           photograph is given a share of the 25 MB and encoded down until
+           it fits, so one enormous picture is simply compressed harder and
+           the finished file is never the reason to say no.
+           
+           What a four-gigabyte original still costs is the fetch and the
+           decode, and that is minutes of downloading before the reader
+           gets a byte. So the size check survives, pointed at the thing it
+           was really protecting. */
+        expect(body.storedBytes).toBeGreaterThan(512 * 1024 * 1024);
         expect(body.maxBytes).toBe(25 * 1024 * 1024);
-        expect(body.error).toMatch(/about [\d.]+ GB/);
-        expect(body.error).toMatch(/compressed/);
+        expect(body.error).toMatch(/[\d.]+ GB of photographs before compression/);
         /* The number a reader needs in order to decide what to ask for
            instead. A refusal that only says no sends them to us. */
         expect(body.error).toMatch(/one pharmacy at a time|shorter range/i);
-        /* And how many, because "shorter" is not a number of days. */
-        expect(body.error).toMatch(/About [\d,]+ deliveries fit/);
+    });
+
+    it('compresses a heavy day rather than refusing it', async () => {
+        /* THE COMPLAINT THAT CAUSED ALL THIS. On 17 December a single
+           pharmacy's day -- 119 documents -- was refused at an estimated
+           51 MB, which came from a ratio measured against a fixture that
+           was mostly flat white. Weight alone must no longer be a refusal:
+           the pictures are compressed to fit, and only a range too large
+           to give each one a LEGIBLE share is turned away. */
+        const o = await delivered();
+        /* Comfortably past the old 25 MB estimate, nowhere near the fetch
+           ceiling, and one delivery -- so nothing about the count is in
+           question and only the weight is. */
+        await weighs(o.id, 200 * 1024 * 1024);
+
+        try {
+            const manager = await agentFor('uh.manager', 'manager-pass-1');
+            const res = await bundle(manager, `from=${today}&to=${today}`);
+            expect(res.status).toBe(200);
+            expect(res.headers['content-type']).toContain('zip');
+        } finally {
+            await srv.core.client.execute({
+                sql: 'DELETE FROM files WHERE project_id = ? AND order_id = ?',
+                args: [projectId, o.id],
+            });
+        }
     });
 
     it('counts only photographs that were actually stored', async () => {

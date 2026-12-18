@@ -352,11 +352,14 @@ export async function fetchPhoto(storage: FileStorage, key: string): Promise<Buf
  * about.
  */
 export async function fetchPhotoForDocument(
-    storage: FileStorage, key: string, contentType: string,
+    storage: FileStorage, key: string, contentType: string, targetBytes?: number,
 ): Promise<{ bytes: Buffer | undefined; contentType: string }> {
     const bytes = await fetchPhoto(storage, key);
     if (!bytes) return { bytes: undefined, contentType };
-    const small = await shrinkSheet(bytes, contentType);
+    /* `targetBytes` only when a CALLER has a budget -- the bundle divides
+       25 MB by the photographs it is about to fetch. Undefined everywhere
+       else, which is the single-encode path the daily email uses. */
+    const small = await shrinkSheet(bytes, contentType, targetBytes === undefined ? {} : { targetBytes });
     return { bytes: small.bytes, contentType: small.contentType };
 }
 
@@ -379,12 +382,15 @@ export async function hasProofPhoto(client: Client, projectId: number, orderId: 
  */
 export async function attachPhotos(
     client: Client, storage: FileStorage, projectId: number, orderId: number, data: PodData,
+    /** A bundle's share of its size limit for ONE photograph. Undefined
+     *  outside the bundle, where there is no total to keep under. */
+    targetBytes?: number,
 ): Promise<void> {
     if (!storage.available) return;
     try {
         const proof = await storedPhoto(client, projectId, orderId);
         if (proof && data.photo.available) {
-            const got = await fetchPhotoForDocument(storage, proof.key, proof.contentType);
+            const got = await fetchPhotoForDocument(storage, proof.key, proof.contentType, targetBytes);
             data.photo.bytes = got.bytes;
             /* CARRIED THROUGH, because the renderer cannot tell a PNG from a
                broken JPEG by looking at the bytes it failed to parse. Four
@@ -428,7 +434,7 @@ export async function attachPhotos(
            so this is the picture an invoice line is defended with. */
         const why = await attemptPhoto(client, projectId, orderId);
         if (why) {
-            const got = await fetchPhotoForDocument(storage, why.key, why.contentType);
+            const got = await fetchPhotoForDocument(storage, why.key, why.contentType, targetBytes);
             data.attemptPhoto = {
                 bytes: got.bytes, contentType: got.contentType, takenAt: why.takenAt,
             };
@@ -436,7 +442,7 @@ export async function attachPhotos(
 
         const back = await returnPhoto(client, projectId, orderId);
         if (back) {
-            const got = await fetchPhotoForDocument(storage, back.key, back.contentType);
+            const got = await fetchPhotoForDocument(storage, back.key, back.contentType, targetBytes);
             data.returnPhoto = { bytes: got.bytes, contentType: got.contentType };
         }
     } catch {
