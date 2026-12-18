@@ -643,8 +643,12 @@ describe('pod email: the route', () => {
         app.use(express.json());
         app.use((req, _res, next) => {
             req.project = { id: 1, code: 'uh', timezone: 'America/Chicago' };
-            req.membership = { role: req.get('x-test-role') ?? 'lead' };
-            req.session = { user: { username: 'a.lead' } };
+            /* ADMIN BY DEFAULT SINCE 18 DECEMBER 2026. It was `lead`, and
+               when the route narrowed to admin every test here that was not
+               ABOUT a role started failing with 403 -- which is the gate
+               doing its job, not a surprise. */
+            req.membership = { role: req.get('x-test-role') ?? 'admin' };
+            req.session = { user: { username: 'an.admin' } };
             req.audit = async () => {};
             next();
         });
@@ -661,21 +665,41 @@ describe('pod email: the route', () => {
 
     it('refuses a courier', async () => {
         /* A driver has no business mailing a pharmacy's billing records to
-           the client, and `lead` is the dispatch role here -- there is no
-           'dispatcher', which is what the original specification guarded on. */
+           the client. */
         const res = await request(app).post('/pod-email').set('x-test-role', 'courier')
             .send({ siteId: 3, serviceDate: '2026-12-14' });
         expect(res.status).toBe(403);
         expect(sent).toHaveLength(0);
     });
 
-    it('refuses a pharmacy and lets admin and lead through', async () => {
+    it('refuses a pharmacy and a lead, and lets only an admin through', async () => {
+        /* ── LEAD LOST THIS ON 18 DECEMBER 2026, and the line it used to
+           occupy said "lets admin and lead through".
+           
+           `lead` is the dispatch role and four people hold it across all
+           nine counters, so "Email every pharmacy to UH" was a button four
+           people could press. What it does is send a day's proofs of
+           delivery to University Health over the company's name, and the
+           company decided that is not a dispatch action. */
         expect((await request(app).post('/pod-email').set('x-test-role', 'pharmacy')
             .send({ siteId: 3, serviceDate: '2026-12-14' })).status).toBe(403);
+        expect((await request(app).post('/pod-email').set('x-test-role', 'lead')
+            .send({ siteId: 4, serviceDate: '2026-12-14' })).status).toBe(403);
         expect((await request(app).post('/pod-email').set('x-test-role', 'admin')
             .send({ siteId: 3, serviceDate: '2026-12-14' })).status).toBe(200);
-        expect((await request(app).post('/pod-email').set('x-test-role', 'lead')
-            .send({ siteId: 4, serviceDate: '2026-12-14' })).status).toBe(200);
+        /* AND NOTHING WENT for the two that were refused. A 403 that still
+           mails the client is the only way this test could pass and the
+           feature still be wrong. */
+        expect(sent).toHaveLength(1);
+    });
+
+    it('refuses a lead the status read as well, not just the send', async () => {
+        /* Its only caller is the button, which a lead no longer sees. A
+           permission nothing uses is the kind still sitting there in a year
+           with nobody able to say why. */
+        const res = await request(app).get('/pod-email/status?siteId=3&serviceDate=2026-12-14')
+            .set('x-test-role', 'lead');
+        expect(res.status).toBe(403);
     });
 
     it('rejects a missing or malformed service date', async () => {

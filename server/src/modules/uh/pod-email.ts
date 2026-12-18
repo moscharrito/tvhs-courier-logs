@@ -49,7 +49,21 @@ export interface PodEmailRouterOptions {
 
 export function createPodEmailRouter(o: PodEmailRouterOptions): Router {
     const router = Router({ mergeParams: true });
-    const operate = requireProjectRole('admin', 'lead');
+    /* ── ADMIN ONLY, FROM 18 DECEMBER 2026.
+     *
+     * This was admin and lead. `lead` is the dispatch role and there are
+     * four dispatch chairs, each a lead on all nine counters -- so "email
+     * every pharmacy to UH" was a button four people could press, and what
+     * it does is send a day's proofs of delivery to the client. That is a
+     * message to University Health on the company's behalf, and the
+     * company decided it is not a dispatch action.
+     *
+     * THE STATUS READ IS NARROWED WITH IT, deliberately. It is what tells
+     * the screen whether the day has already gone, and the only caller is
+     * the button itself; leaving it open to a role that can no longer send
+     * would be a permission nothing uses, which is the kind that is still
+     * there in a year with nobody able to say why. */
+    const operate = requireProjectRole('admin');
 
     router.post('/', operate, wrap(async (req, res) => {
         const sender = o.sender;
