@@ -7,6 +7,7 @@
  * two tables actually have. */
 
 import { buildPodBooks, manifestCsv } from './bookBuilder';
+import { maxPartBytesFromEnv } from './types';
 import type { PodEmailDeps } from './types';
 
 export class PodEmailError extends Error {
@@ -63,7 +64,11 @@ export async function sendPodEmail(deps: PodEmailDeps, input: SendPodEmailInput)
 
     const pharmacy = await deps.siteName(projectId, siteId);
     const { parts, missingSheet, skipped, oversizeOrders, sheetsPer } = await buildPodBooks(
-        deps, orders, { pharmacy, serviceDate }, undefined, now,
+        /* The cap the HOST carries, not Gmail's. `undefined` here took the
+           18 MB default, which is correct for Gmail and a guess for anyone
+           else -- and guessing high fails after every photograph has been
+           fetched, zipped and attached. */
+        deps, orders, { pharmacy, serviceDate }, maxPartBytesFromEnv(), now,
     );
 
     /* The refusal counts DELIVERIES WITH NO SHEET, not sheets. A delivery
