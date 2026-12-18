@@ -664,7 +664,20 @@ export function Orders() {
                         collects. Zero disables the button, because finding
                         out there was nothing to send from a 404 is worse
                         than being told before pressing it. */}
-                    {oneDay !== '' && summary !== null && (
+                    {/* ── AND ONLY AN ADMINISTRATOR SEES IT, from 18 December
+                        2026. The server is the guard -- pod-email.ts is
+                        admin and the access matrix asserts it -- and this
+                        is so the button is not DRAWN for somebody it would
+                        refuse.
+                        
+                        There was no role test here at all. It did not leak:
+                        a pharmacy cannot load `summary`, so the block never
+                        rendered for one. But that is the data failing, not
+                        a decision, and it held only while the summary
+                        stayed out of reach -- a courier CAN load it, and
+                        would have been shown a button that answers 403.
+                        The screen now says who it is for. */}
+                    {oneDay !== '' && summary !== null && project?.role === 'admin' && (
                         <>
                             {podSiteId !== null && (
                                 <EmailPodsButton
