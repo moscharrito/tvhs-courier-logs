@@ -124,25 +124,95 @@ export interface Shrunk {
 export async function shrinkSheet(
     bytes: Buffer,
     contentType: string,
-    opts: { edge?: number; quality?: number } = {},
+    opts: { edge?: number; quality?: number; targetBytes?: number } = {},
 ): Promise<Shrunk> {
     const unchanged: Shrunk = { bytes, contentType, changed: false };
     if (!SHRINKABLE.includes(contentType)) return unchanged;
-    if (bytes.length <= LEAVE_ALONE_BYTES) return unchanged;
+
+    const target = opts.targetBytes;
+    /* THE FLOOR MOVES WITH THE TARGET. 250 KB is "small enough not to
+       bother", which it is not when a bundle of 119 documents has 190 KB
+       to give each of them. Without this the rungs below never run for
+       exactly the files that make a bundle too big by a little. */
+    const floor = target === undefined ? LEAVE_ALONE_BYTES : Math.min(LEAVE_ALONE_BYTES, target);
+    if (bytes.length <= floor) return unchanged;
 
     const mod = sharpModule();
     if (!mod) return unchanged;
 
+    /* ── ONE RUNG, OR AS MANY AS IT TAKES.
+     *
+     * With no target this encodes once at the stated settings and behaves
+     * exactly as it did -- which is what the daily email wants, and why
+     * that path is untouched by any of this.
+     *
+     * With a target it walks down until the picture fits. That is here
+     * because PREDICTING the ratio has been wrong twice: the first
+     * measurement used a synthetic fixture that was mostly flat white and
+     * compressed five times better than a real photograph of a sheet, and
+     * the browser now downscales on upload, so how much is left to take
+     * off depends on whether a given photograph was taken before or after
+     * that shipped. Measuring each picture costs an encode and needs no
+     * prediction at all.
+     *
+     * GREY FROM THE SECOND RUNG, because a sheet is a photograph of
+     * printed paper and a signature in ink. Colour on one is the tint of
+     * the warehouse lighting. It is not dropped on the first rung so that
+     * nothing changes for a document that was already fitting.
+     *
+     * The last rung is the floor and it is deliberate: 1,200 px across a
+     * letter sheet is about 140 dpi, which is more than a fax and more
+     * than most document scanners are set to. Going below it to make a
+     * bundle fit would be making the evidence unreadable to save bytes,
+     * and the endpoint refuses instead -- see the caller. */
+    const rungs = target === undefined
+        ? [{ edge: opts.edge ?? SHEET_EDGE, quality: opts.quality ?? SHEET_QUALITY, grey: false }]
+        : HARDER;
+
     try {
-        const out = await mod(bytes, { failOn: 'none' })
+        let best: Buffer | null = null;
+        for (const rung of rungs) {
+            const out = await encode(mod, bytes, rung);
+            if (best === null || out.length < best.length) best = out;
+            if (target !== undefined && out.length <= target) break;
+        }
+        /* A TIE GOES TO THE ORIGINAL. Re-encoding can make a picture
+           bigger -- an already-optimised JPEG, or a small PNG of a mostly
+           white page -- and sending the larger one to save space is the
+           kind of thing that is only noticed a year later. */
+        if (best === null || best.length >= bytes.length) return unchanged;
+        return { bytes: best, contentType: 'image/jpeg', changed: true };
+    } catch {
+        return unchanged;
+    }
+}
+
+/** The smallest a sheet is ever reduced to. See the note in shrinkSheet. */
+export const SHEET_FLOOR_EDGE = 1200;
+
+/** The ladder walked when a target is given, easiest first. */
+const HARDER: ReadonlyArray<{ edge: number; quality: number; grey: boolean }> = [
+    { edge: SHEET_EDGE, quality: SHEET_QUALITY, grey: false },
+    { edge: SHEET_EDGE, quality: 62, grey: true },
+    { edge: 1400, quality: 58, grey: true },
+    { edge: SHEET_FLOOR_EDGE, quality: 50, grey: true },
+];
+
+async function encode(
+    mod: NonNullable<ReturnType<typeof sharpModule>>,
+    bytes: Buffer,
+    rung: { edge: number; quality: number; grey: boolean },
+): Promise<Buffer> {
+    {
+        const pipeline = mod(bytes, { failOn: 'none' })
             /* The EXIF rotation applied and then dropped. A phone stores
                the sensor's landscape frame plus a flag; a reader that
                ignores the flag prints the sheet on its side, and this is
                the last point at which the flag still exists. */
             .rotate()
             .resize({
-                width: opts.edge ?? SHEET_EDGE,
-                height: opts.edge ?? SHEET_EDGE,
+                width: rung.edge,
+                height: rung.edge,
                 fit: 'inside',
                 withoutEnlargement: true,
             })
@@ -150,17 +220,13 @@ export async function shrinkSheet(
                and JPEG cannot. Without it a form scanned with a transparent
                border arrives on a black one -- core/pdf/png.ts composites
                onto white for the same reason and the two must agree. */
-            .flatten({ background: '#ffffff' })
-            .jpeg({ quality: opts.quality ?? SHEET_QUALITY, mozjpeg: false })
+            .flatten({ background: '#ffffff' });
+        /* greyscale() DESATURATES; toColourspace WRITES ONE CHANNEL. On
+           its own the first leaves a three-channel JPEG whose two chroma
+           planes are flat -- which is most of the saving, but not all of
+           it, and it makes "is this grey?" unanswerable from the file. */
+        return await (rung.grey ? pipeline.greyscale().toColourspace('b-w') : pipeline)
+            .jpeg({ quality: rung.quality, mozjpeg: false })
             .toBuffer();
-
-        /* A TIE GOES TO THE ORIGINAL. Re-encoding can make a picture
-           bigger -- an already-optimised JPEG, or a small PNG of a mostly
-           white page -- and sending the larger one to save space is the
-           kind of thing that is only noticed a year later. */
-        if (out.length >= bytes.length) return unchanged;
-        return { bytes: out, contentType: 'image/jpeg', changed: true };
-    } catch {
-        return unchanged;
     }
 }

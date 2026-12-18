@@ -1085,6 +1085,42 @@ export function createClientPortalRouter(
      * would break, and silently. */
     const shrinkFactor = () => (shrinkStatus().available ? EXPECTED_SHRINK : 1);
 
+    /* ── THE SMALLEST A SHEET IS WORTH SENDING.
+     *
+     * shrink.ts stops at 1,200 px and grey, which for a letter sheet is
+     * about 140 dpi -- more than a fax, and more than most document
+     * scanners are set to. A photograph of a signed sheet comes off that
+     * floor at roughly this size.
+     *
+     * It is the point at which the endpoint refuses rather than compresses
+     * further. A bundle that fits because nobody can read the signature
+     * has not solved the problem it was asked to solve: this export is
+     * what a disputed invoice line gets defended with.
+     *
+     * Deliberately a round number and not a measurement. No bundle has yet
+     * been built from real camera photographs at the floor -- see the note
+     * on EXPECTED_SHRINK about what happened the last time a figure here
+     * was taken from a fixture. */
+    const FLOOR_PHOTO_BYTES = 120 * 1024;
+
+    /* ── AND A CEILING ON WHAT IS FETCHED, which is a different question
+     *    from what is sent.
+     *
+     * Compressing to a budget removed the only check that ever looked at
+     * the STORED size, and that check was doing a second job quietly: a
+     * photograph has to be pulled out of the bucket and decoded before it
+     * can be made smaller, so a range of absurd originals is minutes of
+     * downloading before the first byte reaches the reader, however small
+     * the result would be.
+     *
+     * The count is already bounded -- the floor above means no more than
+     * about 180 photographs can each get a legible share -- so this only
+     * has to catch the other shape: a few enormous files. At 180 pictures
+     * this allows an average of nearly 3 MB, which is what a phone
+     * actually produces; it is a camera that has gone wrong, or a scan
+     * nobody meant to upload, that trips it. */
+    const RAW_MAX_BYTES = 512 * 1024 * 1024;
+
     /* How many proofs are built at once. The cost of one is a dozen round
      * trips -- the order, its packages, its custody chain, its signatures,
      * then its photographs out of the bucket -- and nearly all of that is
@@ -1174,31 +1210,89 @@ export function createClientPortalRouter(
            is the direction to be wrong in. */
         const settledIds = settled.map((r) => Number(r.id));
         let photoBytes = 0;
+        let photoCount = 0;
         for (let i = 0; i < settledIds.length; i += 400) {
             const batch = settledIds.slice(i, i + 400);
             const rs = await client.execute({
-                sql: `SELECT COALESCE(SUM(bytes), 0) AS n FROM files
+                sql: `SELECT COALESCE(SUM(bytes), 0) AS n, COUNT(*) AS c FROM files
                       WHERE project_id = ? AND status = 'stored'
                         AND order_id IN (${batch.map(() => '?').join(',')})`,
                 args: [project.id, ...batch],
             });
             photoBytes += Number(rs.rows[0]?.['n'] ?? 0);
+            photoCount += Number(rs.rows[0]?.['c'] ?? 0);
         }
-        const estimate = Math.round(photoBytes * shrinkFactor()) + settled.length * DOCUMENT_BASE_BYTES;
-        if (estimate > BUNDLE_MAX_BYTES) {
+
+        /* ── WHAT ONE PHOTOGRAPH MAY WEIGH, which is the limit divided by
+         *    the photographs rather than a ratio guessed in advance.
+         *
+         * Asked for on 17 December 2026, after a single pharmacy's day --
+         * 119 documents -- was refused at an estimated 51 MB. The refusal
+         * was right and the way it got there was not: EXPECTED_SHRINK was
+         * 0.6, a figure measured against a synthetic fixture that turned
+         * out to be mostly flat white and to compress five times better
+         * than a photograph of a real sheet. Worse, the browser now
+         * downscales on upload, so how much is left to take off depends on
+         * whether a picture was taken before or after that shipped.
+         *
+         * So nothing is predicted. Each photograph is given a share of the
+         * budget and core/images/shrink.ts encodes it down until it fits,
+         * measuring as it goes. The arithmetic that used to decide whether
+         * to refuse now decides how hard to compress.
+         *
+         * 0.88 leaves room for the PDF structure around the pictures and
+         * for a delivery that carries two photographs rather than one. */
+        const perPhoto = photoCount === 0 ? 0 : Math.floor(
+            (BUNDLE_MAX_BYTES * 0.88 - settled.length * DOCUMENT_BASE_BYTES) / photoCount,
+        );
+
+        /* ── AND IT STILL REFUSES, just much later than it did.
+         *
+         * The floor is in shrink.ts: 1,200 px and grey, about 140 dpi
+         * across a letter sheet. Below that the sheet stops being evidence
+         * somebody can read a signature off, and a bundle that fits
+         * because the proof is illegible has not solved anything. When the
+         * share falls under what that floor produces, this says so instead
+         * of shipping mush. */
+        const estimate = photoCount === 0
+            ? settled.length * DOCUMENT_BASE_BYTES
+            : Math.min(photoBytes, photoCount * perPhoto) + settled.length * DOCUMENT_BASE_BYTES;
+        if (photoBytes > RAW_MAX_BYTES) {
+            const gb = (n: number) => `${(n / (1024 * 1024 * 1024)).toFixed(1)} GB`;
+            refuse(req, res, {
+                error: `That range holds ${gb(photoBytes)} of photographs before compression. They `
+                    + 'have to be fetched and re-encoded one at a time, which would take longer than '
+                    + 'this request can wait -- try a shorter range, or one pharmacy at a time. The '
+                    + 'Excel export has no such limit.',
+                code: 'client.bundleTooLarge',
+                deliveries: rows.length,
+                documents: settled.length,
+                storedBytes: photoBytes,
+                maxBytes: BUNDLE_MAX_BYTES,
+            });
+            return;
+        }
+        if (perPhoto > 0 && perPhoto < FLOOR_PHOTO_BYTES) {
             const mb = (n: number) => (n >= 1024 * 1024 * 1024
                 ? `${(n / (1024 * 1024 * 1024)).toFixed(1)} GB`
                 : `${Math.round(n / (1024 * 1024))} MB`);
             /* Say how much SHORTER, not just "shorter". The reader has a
                date range in front of them and no way to turn "too large"
                into a number of days without guessing. */
-            const fit = Math.max(1, Math.floor(settled.length * (BUNDLE_MAX_BYTES / estimate)));
+            /* How many WOULD each get a legible share, rather than how many
+               fit at the old guessed ratio. */
+            const fit = Math.max(1, Math.floor(
+                settled.length * (perPhoto / FLOOR_PHOTO_BYTES),
+            ));
             refuse(req, res, {
-                error: `That range holds ${settled.length.toLocaleString()} documents and their `
-                    + `photographs, about ${mb(estimate)} once the pictures are compressed. A bundle `
-                    + `carries ${mb(BUNDLE_MAX_BYTES)}, so that it arrives as a file you can open and `
-                    + `send on. About ${fit.toLocaleString()} deliveries fit, so try roughly that many `
-                    + '-- a shorter range, or one pharmacy at a time. The Excel export has no such limit.',
+                error: `That range holds ${settled.length.toLocaleString()} documents and `
+                    + `${photoCount.toLocaleString()} photographs. They are compressed to fit `
+                    + `${mb(BUNDLE_MAX_BYTES)}, so the bundle arrives as a file you can open and send `
+                    + 'on -- but this many would have to go so far that a signature stops being '
+                    + `readable, and the proof would no longer prove anything. About `
+                    + `${fit.toLocaleString()} deliveries fit at a size worth keeping, so try roughly `
+                    + 'that many -- a shorter range, or one pharmacy at a time. The Excel export has '
+                    + 'no such limit.',
                 code: 'client.bundleTooLarge',
                 deliveries: rows.length,
                 documents: settled.length,
@@ -1284,7 +1378,11 @@ export function createClientPortalRouter(
                    return and the identification, and it already puts them
                    through core/images/shrink.ts. Nothing new reaches for the
                    bucket. */
-                await attachPhotos(client, storage, project.id, id, data);
+                /* THE BUDGET REACHES THE ENCODER HERE, and this line is
+                   the whole of the change at the call site: every
+                   photograph in this bundle is compressed until it fits
+                   its share rather than to a fixed quality. */
+                await attachPhotos(client, storage, project.id, id, data, perPhoto || undefined);
 
                 /* The clock face a reader sees, and the instant the sheets
                    are ordered by. Both come from deliveredAt: a failed
