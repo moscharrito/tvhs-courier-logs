@@ -411,6 +411,42 @@ describe('the size of a bundle, rather than the count', () => {
         expect(body.error).toMatch(/one pharmacy at a time|shorter range/i);
     });
 
+    it('builds a range whose share per photograph is tiny, rather than refusing', async () => {
+        /* ── THE REFUSAL THIS REPLACED, AND WHY IT IS GONE.
+         *
+         * Until 18 December 2026 this endpoint worked out each
+         * photograph's share of the 25 MB and refused when it fell under
+         * 120 KB, on the grounds that nobody could read a signature off
+         * anything smaller. A 354-delivery range was turned away at 58 KB
+         * a picture.
+         *
+         * That 120 KB was never measured -- it was a round number with a
+         * comment admitting as much -- and the company's answer was to
+         * ship the file and look at the photographs. So the endpoint no
+         * longer rules on legibility: the encoder's own floor (1,200 px,
+         * q50) caps how far quality falls, and the FILE grows past 25 MB
+         * instead.
+         *
+         * 400 file rows on one delivery rather than 400 deliveries: the
+         * share is computed from the count of PHOTOGRAPHS, so this reaches
+         * the same arithmetic -- about 55 KB each -- in a fraction of the
+         * fixture time. */
+        const o = await delivered();
+        try {
+            for (let i = 0; i < 400; i += 1) await weighs(o.id, 64 * 1024);
+
+            const manager = await agentFor('uh.manager', 'manager-pass-1');
+            const res = await bundle(manager, `from=${today}&to=${today}`);
+            expect(res.status).toBe(200);
+            expect(res.headers['content-type']).toContain('zip');
+        } finally {
+            await srv.core.client.execute({
+                sql: 'DELETE FROM files WHERE project_id = ? AND order_id = ?',
+                args: [projectId, o.id],
+            });
+        }
+    });
+
     it('compresses a heavy day rather than refusing it', async () => {
         /* THE COMPLAINT THAT CAUSED ALL THIS. On 17 December a single
            pharmacy's day -- 119 documents -- was refused at an estimated
