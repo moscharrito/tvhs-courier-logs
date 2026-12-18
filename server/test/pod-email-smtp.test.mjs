@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import {
-    smtpSenderFromEnv, createSmtpSender, SmtpNotConfiguredError,
+    smtpSenderFromEnv, createSmtpSender, SmtpNotConfiguredError, smtpFailure,
 } from '../src/core/podEmail/smtpSender';
 import { maxPartBytesFromEnv, MAX_PART_BYTES } from '../src/core/podEmail/types';
 
@@ -176,5 +176,100 @@ describe('the error that says mail is off', () => {
         expect(e.message).toMatch(/SMTP_HOST/);
         expect(e.message).not.toMatch(/GMAIL/);
         expect(e.code).toBe('podEmail.notConfigured');
+    });
+});
+
+describe('what a refusal from the mail server is turned into', () => {
+    /* ── THE FAILURE THIS REPLACES, 18 December 2026.
+     *
+     * Anything nodemailer threw arrived at the screen as "Internal server
+     * error". The route's handler knows PodEmailError and
+     * FilesUnavailableError and hands everything else to the generic 500,
+     * and nodemailer throws a plain Error -- so a mistyped password and a
+     * crashed process were the same sentence to the one administrator who
+     * can press the button.
+     *
+     * It matters more here than for most failures because of WHEN it
+     * happens: the whole day has already been fetched from the bucket,
+     * compressed, bound and attached. Somebody told only "internal server
+     * error" after a minute of waiting cannot tell whether to press it
+     * again, change a password, or call for help.
+     */
+    const cfg = {
+        host: 'smtp.example.net', port: 465, secure: true,
+        user: 'mailbox@example.net', pass: 'the-password-itself',
+        sender: 'mailbox@example.net',
+    };
+
+    it('names the password when the mailbox rejects the login', () => {
+        const e = smtpFailure({ code: 'EAUTH', responseCode: 535, response: '535 Incorrect authentication data' }, cfg);
+        expect(e.status).toBe(502);
+        expect(e.message).toContain('535');
+        expect(e.message).toContain('SMTP_PASS');
+        expect(e.message).toContain('smtp.example.net:465');
+    });
+
+    it('explains the port rather than reporting a hang', () => {
+        /* A mismatch does not say "wrong port", it WAITS: 465 expects TLS
+           from the first byte and 587 starts in the clear, so pointing one
+           at the other sits there until it times out. */
+        const e = smtpFailure({ code: 'ETIMEDOUT' }, cfg);
+        expect(e.message).toContain('465');
+        expect(e.message).toContain('587');
+        expect(e.message).toMatch(/TLS from the start/);
+    });
+
+    it('names the variable to change when the message is too large', () => {
+        const e = smtpFailure({ responseCode: 552, response: '552 Message size exceeds maximum' }, cfg);
+        expect(e.message).toContain('MAIL_MAX_MESSAGE_MB');
+        expect(e.message).toContain('/health');
+    });
+
+    it('separates a bad address from a bad message', () => {
+        /* The fix is in POD_EMAIL_RECIPIENTS or the recipients table, not
+           in anything about the mail itself. */
+        const e = smtpFailure({ code: 'EENVELOPE', responseCode: 550, response: '550 No such user' }, cfg);
+        expect(e.message).toContain('POD_EMAIL_RECIPIENTS');
+        expect(e.message).toContain('mailbox@example.net');
+    });
+
+    it('still says where and what for something it does not recognise', () => {
+        const e = smtpFailure({ code: 'EWEIRD', message: 'something unusual' }, cfg);
+        expect(e.status).toBe(502);
+        expect(e.message).toContain('smtp.example.net:465');
+        expect(e.message).toContain('something unusual');
+    });
+
+    it('NEVER carries the password, whatever the server said', () => {
+        /* An error that puts the mailbox password into a log, a browser
+           console or a screenshot is worse than the failure it describes.
+           Only host, port, the server's own words and the codes are read. */
+        for (const raw of [
+            { code: 'EAUTH', responseCode: 535, response: '535 bad login' },
+            { code: 'ETIMEDOUT' },
+            { responseCode: 552, response: '552 too big' },
+            { code: 'EENVELOPE', responseCode: 550 },
+            { message: 'connect ECONNREFUSED' },
+            /* Even if a server echoed it back at us. */
+            { response: `535 rejected for ${cfg.pass}` },
+        ]) {
+            const e = smtpFailure(raw, cfg);
+            expect(e.message, JSON.stringify(raw)).not.toContain('the-password-itself');
+        }
+    });
+
+    it('truncates whatever the server said rather than quoting it whole', () => {
+        /* A refusal is a sentence; some servers answer with a page of it,
+           and this ends up in a dialog box. */
+        const e = smtpFailure({ responseCode: 554, response: 'x'.repeat(5000) }, cfg);
+        expect(e.message.length).toBeLessThan(600);
+    });
+
+    it('is a PodEmailError, so the route answers 502 and not 500', () => {
+        /* The whole point: the handler recognises this type. A plain Error
+           is what produced "Internal server error". */
+        const e = smtpFailure({ code: 'EAUTH' }, cfg);
+        expect(e.name).toBe('PodEmailError');
+        expect(e.status).toBe(502);
     });
 });
