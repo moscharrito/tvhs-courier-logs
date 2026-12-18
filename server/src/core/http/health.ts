@@ -47,6 +47,7 @@ import { Router, type Request, type Response } from 'express';
 import { shrinkStatus } from '../images/shrink';
 import { gmailSenderFromEnv } from '../podEmail/gmailSender';
 import { smtpSenderFromEnv } from '../podEmail/smtpSender';
+import { MAX_PART_BYTES, maxPartBytesFromEnv } from '../podEmail/types';
 import type { Client } from '@libsql/client';
 import type { FilesHealth } from '../files/probe';
 import type { MailAttempts } from '../notify/ses';
@@ -355,6 +356,22 @@ export function createHealthRouter({
                is a real address, and /health is the one page nobody thinks
                of as sensitive. */
             podEmail: podEmailTransport(),
+            /* ── AND HOW BIG A PART IS ALLOWED TO GET, 18 December 2026.
+               
+               MAIL_MAX_MESSAGE_MB had no way of being confirmed from
+               outside. A mistyped KEY is not an error -- it is an absent
+               variable, and an absent variable is the default -- so
+               setting it in the dashboard and setting it correctly looked
+               identical from here. The same is true of a value out of
+               range, which maxPartBytesFromEnv deliberately falls back on
+               rather than refusing to boot over.
+               
+               This says which of the two actually happened, in the
+               megabytes a person typed rather than the bytes the splitter
+               works in. It reports configuration, not health: the field
+               above still refuses to say whether mail WORKS, because
+               proving that means sending a pharmacy an email. */
+            podEmailPartMb: podEmailPartMb(),
             /* "missing" means a table that needs planner statistics has none,
                and somebody should read the boot log for which. See the note
                at the top for why this is one word and not the list. */
@@ -393,6 +410,25 @@ export function createHealthRouter({
  * and a health check that sends mail is a health check that mails a
  * pharmacy. The same rule the SES and Twilio lines above follow.
  */
+/** The cap in force, and whether it was asked for or fallen back to. */
+function podEmailPartMb(): string {
+    const bytes = maxPartBytesFromEnv();
+    /* The payload budget back to the figure a host documents, which is what
+       MAIL_MAX_MESSAGE_MB holds and the only form worth showing somebody
+       comparing it against a support page. */
+    const mb = Math.round(bytes / 0.72 / 1024 / 1024);
+    const asked = process.env['MAIL_MAX_MESSAGE_MB'];
+    if (bytes === MAX_PART_BYTES && (asked ?? '').trim() === '') {
+        return `${mb} (default; set MAIL_MAX_MESSAGE_MB to your host's limit)`;
+    }
+    if (bytes === MAX_PART_BYTES) {
+        /* Set, and ignored. Worth saying loudly: it is the case that looks
+           exactly like success in a dashboard. */
+        return `${mb} (default; MAIL_MAX_MESSAGE_MB=${asked} was not usable)`;
+    }
+    return String(mb);
+}
+
 function podEmailTransport(): string {
     if (smtpSenderFromEnv() !== null) return 'smtp';
     if (gmailSenderFromEnv() !== null) return 'gmail';

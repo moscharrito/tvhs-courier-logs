@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeAll, afterAll } from 'vitest';
+import { describe, it, expect, beforeAll, afterAll, afterEach } from 'vitest';
 import { startServer } from './helpers/server.mjs';
 import { requestId } from '../src/core/http/request.ts';
 import express from 'express';
@@ -10,6 +10,65 @@ beforeAll(async () => { srv = await startServer(); });
 afterAll(async () => { await srv.stop(); });
 
 const requestLogs = () => srv.logs.filter((l) => l.msg === 'request');
+
+describe('the POD email part size it reports', () => {
+    /* ── WHY THIS IS ON /health AT ALL, 18 December 2026.
+     *
+     * MAIL_MAX_MESSAGE_MB is set in a dashboard, and there was no way to
+     * confirm from outside that it had landed. A mistyped KEY is not an
+     * error -- it is an absent variable, and an absent variable is the
+     * default -- so a correct setting and a typo looked identical.
+     *
+     * That matters more here than for most settings because of WHEN the
+     * cap is used: too high and the day is fetched from the bucket,
+     * compressed, zipped and attached, and only THEN refused by the SMTP
+     * server, with nothing sent and a minute of work thrown away. */
+    const keep = process.env['MAIL_MAX_MESSAGE_MB'];
+    afterEach(() => {
+        if (keep === undefined) delete process.env['MAIL_MAX_MESSAGE_MB'];
+        else process.env['MAIL_MAX_MESSAGE_MB'] = keep;
+    });
+
+    const health = async () => {
+        const app = express();
+        app.use(createHealthRouter({ client: srv.core.client }));
+        return request(app).get('/health');
+    };
+
+    it('says the number is the default when nobody set one', async () => {
+        delete process.env['MAIL_MAX_MESSAGE_MB'];
+        const res = await health();
+        expect(res.body.podEmailPartMb).toMatch(/^25 \(default;/);
+        expect(res.body.podEmailPartMb).toContain('MAIL_MAX_MESSAGE_MB');
+    });
+
+    it('reports the figure a person typed, not the bytes underneath', async () => {
+        /* 32 is Hostinger Email on a Business plan: 35 MB a message and 25
+           MB an attachment, so the part is built to fit under both. The
+           splitter works in payload bytes; nobody reads a support page in
+           payload bytes. */
+        process.env['MAIL_MAX_MESSAGE_MB'] = '32';
+        const res = await health();
+        expect(res.body.podEmailPartMb).toBe('32');
+    });
+
+    it('SAYS SO when a value was set and could not be used', async () => {
+        /* The case that looks exactly like success in a dashboard: the
+           variable is there, it is wrong, and maxPartBytesFromEnv falls
+           back rather than refusing to boot -- which is right, because a
+           server down over a typo is worse, but it must not be silent. */
+        process.env['MAIL_MAX_MESSAGE_MB'] = '900';
+        const res = await health();
+        expect(res.body.podEmailPartMb).toContain('was not usable');
+        expect(res.body.podEmailPartMb).toContain('900');
+    });
+
+    it('never says what the mailbox or its password are', async () => {
+        process.env['MAIL_MAX_MESSAGE_MB'] = '32';
+        const res = await health();
+        expect(JSON.stringify(res.body)).not.toMatch(/secret|token|password|@/i);
+    });
+});
 
 describe('GET /health', () => {
     it('is public and reports the database, migrations, uptime and version', async () => {
