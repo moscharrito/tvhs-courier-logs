@@ -1,6 +1,6 @@
 {
   "name": "@izy/app",
-  "version": "0.1.0",
+  "version": "1.0.0",
   "private": true,
   "description": "Izy courier app: the driver's phone. Deliberately outside the root npm workspaces, see README.md",
   "main": "index.ts",
