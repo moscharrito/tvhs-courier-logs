@@ -801,3 +801,108 @@ describe('pod email: the route', () => {
         expect((await request(app).get('/pod-email/status?siteId=3')).status).toBe(400);
     });
 });
+
+describe('what an unrecognised fault tells the one person who can press the button', () => {
+    /* ── THE FAILURE THIS CLOSES, 18 December 2026.
+     *
+     * A send returned "Internal server error" in under ten seconds, over
+     * and over, and nothing on the screen narrowed it. Every refusal the
+     * service RAISES carries its own words -- duplicate, no recipients, no
+     * orders, too many missing sheets -- so the stock sentence meant a
+     * plain Error had escaped. core/http/errors.ts returns null for any
+     * status at or above 500 and adds `detail` only outside production, so
+     * the reason existed in the Render log and nowhere a person was
+     * looking.
+     *
+     * Right default for a public API, wrong one here: the route is
+     * admin-only, and by the time it fires the whole day has been fetched,
+     * compressed and bound.
+     */
+    let express, request, createPodEmailRouter, podEmailErrors;
+
+    beforeEach(async () => {
+        express = (await import('express')).default;
+        request = (await import('supertest')).default;
+        ({ createPodEmailRouter, podEmailErrors } = await import('../src/modules/uh/pod-email.ts'));
+        /* Without this the 503 for "no recipients" fires FIRST and none of
+           these tests reach the branch they are about. */
+        process.env.POD_EMAIL_RECIPIENTS = 'billing@example.org';
+    });
+    afterEach(() => { delete process.env.POD_EMAIL_RECIPIENTS; });
+
+    /* The fault is raised from loadPodOrders: early, before a single
+       photograph is fetched, which is exactly where December's failure
+       was -- it came back in under ten seconds. */
+    const explode = (err) => {
+        const a = express();
+        a.use(express.json());
+        a.use((req, _res, next) => {
+            req.project = { id: 1, code: 'uh', timezone: 'America/Chicago' };
+            req.membership = { role: 'admin' };
+            req.session = { user: { username: 'an.admin' } };
+            req.audit = async () => {};
+            req.id = 'req-test-1';
+            next();
+        });
+        a.use('/pod-email', createPodEmailRouter({
+            deps: {
+                db: { async query() { return { rows: [] }; } },
+                loadPodOrders: async () => { throw err; },
+                siteName: async () => 'A Pharmacy',
+                presignGet: async (k) => `https://bucket.example/${k}`,
+                sendMail: async () => ({ messageId: 'unused' }),
+                log,
+            },
+            sender: 'contracts@izyglobalservices.com',
+            listSiteIds: async () => [3],
+        }), podEmailErrors());
+        return a;
+    };
+
+    it('names the class and the message instead of "Internal server error"', async () => {
+        const app = explode(Object.assign(new TypeError('no such column: parts'), { code: 'SQLITE_ERROR' }));
+        const res = await request(app).post('/pod-email').send({ siteId: 3, serviceDate: '2026-12-14' });
+
+        expect(res.status).toBe(500);
+        expect(res.body.error).toContain('TypeError');
+        expect(res.body.error).toContain('no such column: parts');
+        expect(res.body.error).toContain('SQLITE_ERROR');
+        expect(res.body.error).not.toBe('Internal server error');
+        expect(res.body.code).toBe('podEmail.failed');
+    });
+
+    it('carries the request id, so the log line can still be found', async () => {
+        const app = explode(new Error('something unusual'));
+        const res = await request(app).post('/pod-email').send({ siteId: 3, serviceDate: '2026-12-14' });
+
+        expect(res.body.requestId).toBe('req-test-1');
+    });
+
+    it('does NOT send the stack, which is where paths and internals live', async () => {
+        /* It is already in the log beside the request id, and it does not
+           fit in a dialog box. */
+        const app = explode(new Error('boom'));
+        const res = await request(app).post('/pod-email').send({ siteId: 3, serviceDate: '2026-12-14' });
+
+        expect(JSON.stringify(res.body)).not.toMatch(/at .*\.(ts|mjs|js):\d+/);
+        expect(res.body.stack).toBeUndefined();
+    });
+
+    it('truncates a runaway message rather than returning a page of it', async () => {
+        const app = explode(new Error('x'.repeat(5000)));
+        const res = await request(app).post('/pod-email').send({ siteId: 3, serviceDate: '2026-12-14' });
+
+        expect(res.body.error.length).toBeLessThanOrEqual(400);
+    });
+
+    it('still lets the service\'s own refusals answer in their own words', async () => {
+        /* The branch added here is a LAST resort and must not have swallowed
+           the ones above it: a PodEmailError keeps its status. */
+        const { PodEmailError } = await import('../src/core/podEmail/service.ts');
+        const app = explode(new PodEmailError(409, 'already sent in the last 10 minutes'));
+        const res = await request(app).post('/pod-email').send({ siteId: 3, serviceDate: '2026-12-14' });
+
+        expect(res.status).toBe(409);
+        expect(res.body.error).toBe('already sent in the last 10 minutes');
+    });
+});
