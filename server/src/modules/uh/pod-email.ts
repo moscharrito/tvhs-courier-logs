@@ -55,7 +55,11 @@ export function createPodEmailRouter(o: PodEmailRouterOptions): Router {
         const sender = o.sender;
         if (!sender) {
             res.status(503).json({
-                error: 'Emailing proofs is not configured on this server. Set GMAIL_SA_CLIENT_EMAIL, GMAIL_SA_PRIVATE_KEY and GMAIL_SENDER.',
+                /* NAMES SMTP FIRST, because that is what this deployment
+                   uses and a sentence that sends somebody to configure
+                   Google Workspace costs an afternoon. */
+                error: 'Emailing proofs is not configured on this server. Set SMTP_HOST, SMTP_USER and SMTP_PASS'
+                    + ' (or, for a Google Workspace deployment, GMAIL_SA_CLIENT_EMAIL, GMAIL_SA_PRIVATE_KEY and GMAIL_SENDER).',
                 code: 'podEmail.notConfigured',
             });
             return;

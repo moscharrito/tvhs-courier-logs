@@ -63,6 +63,7 @@ import { createStopRouter } from './modules/uh/stop';
 import { createPodEmailRouter, podEmailErrors } from './modules/uh/pod-email';
 import { createPodEmailDeps } from './core/podEmail/deps';
 import { createGmailSender, gmailSenderFromEnv } from './core/podEmail/gmailSender';
+import { createSmtpSender, smtpSenderFromEnv } from './core/podEmail/smtpSender';
 import { createRunsRouter } from './modules/uh/runs';
 import { createOptimizer, unavailableOptimizer } from './core/routing/google-route-optimization';
 import { createSortRouter } from './modules/uh/sort';
@@ -537,30 +538,42 @@ export function bootLegacy(config: Config, database: Database, logger: Logger = 
      * stop router's /:id would mean "pod-email" had to be matched before an
      * order id for the rest of time.
      *
-     * THE GMAIL CREDENTIALS ARE READ HERE AND NOT IN config.ts, which is the
+     * THE MAIL CREDENTIALS ARE READ HERE AND NOT IN config.ts, which is the
      * one departure from how every other service in this application is
-     * configured, so it is worth the sentence. GMAIL_SA_PRIVATE_KEY is a
-     * private key. The Config object is passed around, held by /health and
-     * is the obvious thing to dump when something is wrong, and a key that
-     * is never in it cannot be dumped out of it. gmailSenderFromEnv takes
-     * its environment as an argument, so this stays testable without one.
+     * configured, so it is worth the sentence. SMTP_PASS and
+     * GMAIL_SA_PRIVATE_KEY are secrets. The Config object is passed around,
+     * held by /health and is the obvious thing to dump when something is
+     * wrong, and a secret that is never in it cannot be dumped out of it.
+     * Both ...FromEnv functions take their environment as an argument, so
+     * this stays testable without one.
      *
-     * A SERVER WITH NO GMAIL STILL BOOTS. The sender is null, the route
-     * answers 503 with a sentence naming the three variables, and the board
+     * SMTP FIRST, AND GMAIL ONLY IF SMTP IS UNSET. The Gmail sender was
+     * written first and could never have worked for this company: it needs
+     * Google Workspace domain-wide delegation and the domain's mail is on
+     * Hostinger. See smtpSender.ts. It is kept rather than deleted because
+     * nothing about it is wrong -- it is a correct Gmail sender, and a
+     * deployment whose mail IS on Workspace would want it -- but it is no
+     * longer the one reached for first.
+     *
+     * A SERVER WITH NO MAIL AT ALL STILL BOOTS. The sender is null, the
+     * route answers 503 with a sentence naming the variables, and the board
      * and every other feature are untouched -- the same bargain core/files
      * makes when there is no bucket. */
-    const gmail = gmailSenderFromEnv();
+    const smtp = smtpSenderFromEnv();
+    const gmail = smtp ? null : gmailSenderFromEnv();
     legacy.app.use(
         '/api/projects/:pid/uh/pod-email',
         requireProject,
         createPodEmailRouter({
-            sender: gmail?.sender ?? null,
+            sender: smtp?.sender ?? gmail?.sender ?? null,
             deps: createPodEmailDeps({
                 client: database.client,
                 storage: fileStorage,
-                sendMail: gmail
-                    ? createGmailSender(gmail)
-                    : async () => { throw new Error('Gmail is not configured'); },
+                sendMail: smtp
+                    ? createSmtpSender(smtp)
+                    : gmail
+                        ? createGmailSender(gmail)
+                        : async () => { throw new Error('No mail transport is configured'); },
             }),
             /* Every pharmacy with something to show that day. The button on
                the date header sends all of them, and a site with no finished

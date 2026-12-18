@@ -112,3 +112,31 @@ export interface MailMessage {
  * A day that splits is normal, not an error: nine pharmacies of phone
  * photographs do not fit in one email and were never going to. */
 export const MAX_PART_BYTES = 18 * 1024 * 1024;
+
+/**
+ * The same number for whatever host is actually carrying the mail.
+ *
+ * 18 MB is Gmail's 25 MB with the base64 arithmetic done. Hostinger, and
+ * every other host, caps somewhere else -- usually higher, sometimes not --
+ * and the failure mode for guessing high is the worst one this feature has:
+ * every photograph of the day fetched from the bucket, zipped, rendered and
+ * attached, and THEN refused at the SMTP conversation, after all the work
+ * and with nothing sent.
+ *
+ * So it is settable, in whole megabytes of finished message, and the
+ * conversion back to payload is done here rather than by whoever sets it:
+ * MAIL_MAX_MESSAGE_MB is the number the host documents, which is the thing a
+ * person can actually look up.
+ *
+ * Out-of-range or unparseable falls back rather than throwing. A server that
+ * refuses to boot over a mistyped size is a server that is down for a
+ * typo, and the default is always safe -- it is the smallest cap of the
+ * two providers.
+ */
+export function maxPartBytesFromEnv(env: NodeJS.ProcessEnv = process.env): number {
+    const mb = Number(env['MAIL_MAX_MESSAGE_MB']);
+    if (!Number.isFinite(mb) || mb < 1 || mb > 500) return MAX_PART_BYTES;
+    /* Three quarters for base64, then a little off for headers and the
+       boundary lines -- the arithmetic in the note above, generalised. */
+    return Math.floor(mb * 1024 * 1024 * 0.72);
+}

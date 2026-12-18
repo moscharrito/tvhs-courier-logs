@@ -45,6 +45,8 @@
 
 import { Router, type Request, type Response } from 'express';
 import { shrinkStatus } from '../images/shrink';
+import { gmailSenderFromEnv } from '../podEmail/gmailSender';
+import { smtpSenderFromEnv } from '../podEmail/smtpSender';
 import type { Client } from '@libsql/client';
 import type { FilesHealth } from '../files/probe';
 import type { MailAttempts } from '../notify/ses';
@@ -337,6 +339,22 @@ export function createHealthRouter({
                otherwise find out it was missing is by noticing that a
                bundle is four times the size it was last week. */
             images: shrinkStatus().available ? 'compressing' : shrinkStatus().reason,
+            /* ── WHICH TRANSPORT CARRIES THE PROOFS, AND WHETHER THERE IS
+               ONE AT ALL.
+               
+               Here because its absence cost weeks. The POD email was built
+               against the Gmail API, which needs Google Workspace
+               domain-wide delegation; this company's mail is on Hostinger,
+               so it could never have authenticated. Nothing said so. The
+               `mail` line above is SES, which carries password resets and
+               was reporting "configured" the whole time, and the only way
+               to discover the proofs had no transport was to press the
+               button and read a 503.
+               
+               It names the transport and not the mailbox: a sender address
+               is a real address, and /health is the one page nobody thinks
+               of as sensitive. */
+            podEmail: podEmailTransport(),
             /* "missing" means a table that needs planner statistics has none,
                and somebody should read the boot log for which. See the note
                at the top for why this is one word and not the list. */
@@ -366,4 +384,17 @@ export function createHealthRouter({
     });
 
     return router;
+}
+
+/**
+ * Which transport the proofs-of-delivery email would use, by name.
+ *
+ * Deliberately not whether it WORKS: proving that means sending a message,
+ * and a health check that sends mail is a health check that mails a
+ * pharmacy. The same rule the SES and Twilio lines above follow.
+ */
+function podEmailTransport(): string {
+    if (smtpSenderFromEnv() !== null) return 'smtp';
+    if (gmailSenderFromEnv() !== null) return 'gmail';
+    return 'off: set SMTP_HOST, SMTP_USER and SMTP_PASS';
 }
