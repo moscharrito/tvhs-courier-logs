@@ -426,6 +426,7 @@ export function Sort({ projectCode }: { projectCode: string }) {
              * cards the doorstep found, which is what they got before
              * this existed. */
             let rounds = got;
+            let setAsideTo: Match[] = [];
             const tieAt = wanted.findIndex((k, i) => !isPhone(k)
                 && (got[i]?.matches.length ?? 0) > 1);
             if (tieAt >= 0) {
@@ -441,8 +442,16 @@ export function Sort({ projectCode }: { projectCode: string }) {
                     );
                     if (again.narrowedBy === 'street') {
                         const kept = new Set(again.matches.map((m) => m.orderId));
-                        setAside((got[tieAt]?.matches ?? [])
-                            .filter((m) => !kept.has(m.orderId)));
+                        /* HELD, NOT SHOWN YET: the day has not been chosen
+                           at this point in the function, and these have to
+                           be cut to it like everything else. Setting the
+                           state here put the street tie-breaker's own cards
+                           on the screen unnarrowed, so "Show all 3" could
+                           hand back a date the rule had just excluded --
+                           the one way left to get another day onto this
+                           page. Filtered below, where the day exists. */
+                        setAsideTo = (got[tieAt]?.matches ?? [])
+                            .filter((m) => !kept.has(m.orderId));
                         rounds = got.map((g, i) => (i === tieAt ? again : g));
                     }
                 }
@@ -539,11 +548,38 @@ export function Sort({ projectCode }: { projectCode: string }) {
             const others = [...byOther.values()]
                 .sort((a, b) => b.serviceDate.localeCompare(a.serviceDate));
             const everyDate = [...all, ...others].map((m) => m.serviceDate);
-            const hasToday = dated !== '' && everyDate.includes(dated);
-            /* Newest across both, and still a date that arrived in a card:
-               the guard that a non-empty answer cannot narrow to an empty
-               one holds over the pair exactly as it did over the one. */
-            const day = hasToday
+            /* ── TODAY, AND ONLY TODAY. 17 December 2026.
+             *
+             * The newest-date fallback above is gone. A bench scanning on
+             * the 17th was being handed a card dated the 14th -- correctly,
+             * by the rule as written, because the number had nothing today
+             * and the newest it had was the 14th. The rule was wrong about
+             * what a sorting bench is for. The only question being asked at
+             * that table is "does this package belong in today's piles",
+             * and the answer for a 14th is no, however recent it is.
+             *
+             * THE 25 NOVEMBER GUARD IS NOT WEAKENED, and this is the part
+             * worth being careful about, because it is the same shape as
+             * the bug that cost two hours: a scanner that says "no such
+             * delivery" about a delivery we are holding is indistinguishable
+             * at the bench from a bad read.
+             *
+             * What that guard actually requires is that the ANSWER is never
+             * narrowed to nothing in silence -- not that an old card is put
+             * in front of somebody. So the narrowing stays here on the
+             * screen, the server still answers with everything it holds, the
+             * count of what is not shown is still printed, and the screen
+             * says in as many words that the number HAS deliveries and none
+             * of them is today. That is a different sentence from "we have
+             * no delivery at all", and the two must never be confused again:
+             * see the alert below, which used to fire for both.
+             *
+             * NO `today` IS STILL NOT NARROWING AGAINST ''. An older server,
+             * or a project without a timezone, sends nothing; narrowing to
+             * '' would empty a good answer. There the newest date stands in
+             * exactly as before, because without a today there is no such
+             * thing as "not today". */
+            const day = dated !== ''
                 ? dated
                 : everyDate.reduce((a, b) => (b > a ? b : a), '');
 
@@ -551,6 +587,10 @@ export function Sort({ projectCode }: { projectCode: string }) {
             setOlder(all.filter((m) => m.serviceDate !== day));
             setOtherRounds(others.filter((m) => m.serviceDate === day));
             setOlderOthers(others.filter((m) => m.serviceDate !== day));
+            /* The tie-breaker's set-aside cards, cut to the same day. One
+               that is not today's is not "behind a button": it is gone,
+               and counted with the rest of the number's other dates. */
+            setAside(setAsideTo.filter((m) => m.serviceDate === day));
             setToday(rounds.find((g) => typeof g.today === 'string')?.today ?? '');
         } catch (e) {
             setErr(why(e, 'That number could not be looked up.'));
@@ -746,7 +786,32 @@ export function Sort({ projectCode }: { projectCode: string }) {
                         read" was being shown about deliveries we hold and
                         could name the driver for. Now it means what it says:
                         nothing in the contract carries that number. */}
-                    {matches.length === 0 && otherRounds.length === 0 && (
+                    {matches.length === 0 && otherRounds.length === 0
+                        && older.length + olderOthers.length > 0 && (
+                        /* ── IT HAS DELIVERIES. NONE OF THEM IS TODAY.
+                           
+                           This is the sentence the bench needs and the one
+                           the page could not say until 17 December 2026: it
+                           either showed an old card as though it were the
+                           answer, or -- once today became the only day shown
+                           -- would have fallen through to "no delivery at
+                           all", which is the 25 November failure wearing a
+                           different hat. The number read fine. The package
+                           is just not for today's piles. */
+                        <p className="izy-alert warn" role="status">
+                            Nothing for this number <strong>today</strong>
+                            {today !== '' && <>{' '}({today})</>}.
+                            {' '}
+                            {older.length + olderOthers.length === 1
+                                ? 'It has one delivery on another date.'
+                                : `It has ${older.length + olderOthers.length} deliveries on other dates.`}
+                            {' '}This package does not belong in today&rsquo;s piles &mdash;
+                            set it aside and tell dispatch.
+                        </p>
+                    )}
+
+                    {matches.length === 0 && otherRounds.length === 0
+                        && older.length + olderOthers.length === 0 && (
                         <p className="izy-alert warn" role="status">
                             {askedDoor
                                 /* The address was read too, so "check the
@@ -762,7 +827,7 @@ export function Sort({ projectCode }: { projectCode: string }) {
                     )}
 
                     {matches.map((m) => (
-                        <Found key={m.orderId} m={m} otherDay={today !== '' && m.serviceDate !== today} />
+                        <Found key={m.orderId} m={m} />
                     ))}
 
                     {/* ── AND SAY SO WHEN THE STREET NAME DID THE CHOOSING.
@@ -830,14 +895,16 @@ export function Sort({ projectCode }: { projectCode: string }) {
                             {older.length + olderOthers.length === 1
                                 ? 'This number has one older delivery. '
                                 : `This number has ${older.length + olderOthers.length} older deliveries. `}
-                            {/* NOT ALWAYS "today's": when nothing on the
-                                number is dated today the newest date
-                                stands in, and saying "today's" over a
-                                card dated November is how a sorter puts
-                                the wrong package in the pile. */}
-                            {[...matches, ...otherRounds].some((m) => m.serviceDate === today)
-                                ? 'Showing today\u2019s.'
-                                : 'Showing the most recent.'}
+                            {/* ONE READING ONLY, since 17 December 2026.
+                                This said "Showing the most recent" when
+                                nothing was dated today, which was true of
+                                the screen and read at a bench as though the
+                                most recent were the answer. Today is the
+                                only thing shown now, so the line says that
+                                and nothing else. */}
+                            {matches.length + otherRounds.length > 0
+                                ? 'Showing today\u2019s only.'
+                                : 'None of them is today.'}
                         </p>
                     )}
 
@@ -848,11 +915,7 @@ export function Sort({ projectCode }: { projectCode: string }) {
                         at somebody else's, because at a bench those read as
                         two packages for one patient. */}
                     {matches.length === 0 && otherRounds.map((m) => (
-                        <OnAnotherRound
-                            key={m.orderId}
-                            m={m}
-                            otherDay={today !== '' && m.serviceDate !== today}
-                        />
+                        <OnAnotherRound key={m.orderId} m={m} />
                     ))}
                 </div>
             )}
@@ -872,13 +935,12 @@ export function Sort({ projectCode }: { projectCode: string }) {
  * takes this for their own work puts a package on their own trolley, and
  * "not yours" is a cheaper thing to print than that is to unwind.
  */
-function OnAnotherRound({ m, otherDay = false }: { m: OtherRound; otherDay?: boolean }) {
+function OnAnotherRound({ m }: { m: OtherRound }) {
     return (
-        <article className={`izy-sort-card is-elsewhere${otherDay ? ' is-other-day' : ''}`}>
-            <p className="izy-sort-when">
+        <article className="izy-sort-card is-elsewhere">
+            <p className="izy-sort-when izy-sort-date">
                 <span className="izy-pill">not your round</span>
-                {otherDay && <>{' '}<span className="izy-pill warn">not today</span></>}
-                {otherDay && <>{' '}{m.serviceDate}</>}
+                {' '}<span className="izy-pill ok">{m.serviceDate}</span>
             </p>
             {m.driver ? (
                 <strong className="izy-sort-driver">{m.driver.name}</strong>
@@ -903,27 +965,37 @@ function OnAnotherRound({ m, otherDay = false }: { m: OtherRound; otherDay?: boo
 /**
  * One delivery that matched, as the bench reads it.
  *
- * `otherDay` is the same card for a delivery that is not on today's
- * list.
+ * ONLY TODAY'S REACH THIS, since 17 December 2026. It was a mark and
+ * not a filter for three weeks -- every match shown, the old ones
+ * wearing the date -- because the server's date window had been removed
+ * for saying "no such delivery" about deliveries we hold, and a mark
+ * cannot make that mistake. The mark was not enough. A bench on the
+ * 17th was handed a card dated the 14th, correctly marked, and the
+ * complaint was not that it was unlabelled but that it was there at all.
  *
- * IT IS A MARK, NOT A FILTER, AND THAT IS THE WHOLE DESIGN NOW. The
- * lookup used to refuse to answer about anything but today, which made
- * a scanner that says "no such delivery" about deliveries we hold --
- * indistinguishable, at a bench, from a bad read. Every match is shown
- * instead, and the ones that are not today wear the date on their face
- * so nobody puts last Tuesday's package in today's pile. The driver's
- * name is deliberately smaller on these: on an old card the date is the
- * thing that matters.
+ * The narrowing that replaced it is on the screen and not in the server,
+ * and the count of what is not shown is printed beside it, so the thing
+ * the 25 November guard exists to prevent still cannot happen: a number
+ * with deliveries is never answered as a number with none.
  */
-function Found({ m, otherDay = false }: { m: Match; otherDay?: boolean }) {
+function Found({ m }: { m: Match }) {
     return (
-        <article className={`izy-sort-card${otherDay ? ' is-other-day' : ''}`}>
-            {otherDay && (
-                <p className="izy-sort-when">
-                    <span className="izy-pill warn">not today</span>
-                    {' '}{m.serviceDate}
-                </p>
-            )}
+        <article className="izy-sort-card">
+            {/* THE DATE, ON EVERY CARD, ALWAYS. It was printed only on
+                cards that were not today's, beside a "not today" pill --
+                which means the date was absent from exactly the cards a
+                sorter acts on, and present only as part of a warning. A
+                bench asked for it on the card they are putting in the
+                pile, and they were right to: "this card has no date on
+                it" is a thing you have to know the rule to read, and the
+                sorter who does not know the rule reads nothing at all.
+                Now it is a plain statement on every card.
+
+                The pill is gone with it, and could not be reached anyway:
+                nothing but today's date reaches this component. */}
+            <p className="izy-sort-when izy-sort-date">
+                <span className="izy-pill ok">{m.serviceDate}</span>
+            </p>
             {/* THE ANSWER, IN THE BIGGEST TYPE ON THE PAGE. It
                 is read at arm's length over a trolley. */}
             {m.driver ? (
@@ -936,7 +1008,13 @@ function Found({ m, otherDay = false }: { m: Match; otherDay?: boolean }) {
                     {m.driver.run} · stop {m.driver.stop}
                 </span>
             )}
-            {!m.driver && !otherDay && (
+            {/* Unconditional since 17 December 2026. This was suppressed on
+                a card that was not today's, which was right while old cards
+                were shown: "tell dispatch" about an unassigned delivery from
+                September is a job nobody has. Only today's reach this now,
+                and an unassigned delivery today is exactly what dispatch
+                needs to hear about. */}
+            {!m.driver && (
                 <span className="izy-muted">
                     Nobody is carrying this one. Leave it out of the piles and tell dispatch.
                 </span>
@@ -951,7 +1029,12 @@ function Found({ m, otherDay = false }: { m: Match; otherDay?: boolean }) {
             <dl className="izy-sort-facts">
                 <div><dt>Patient</dt><dd>{m.patient}</dd></div>
                 <div><dt>Pharmacy</dt><dd>{m.pharmacy}</dd></div>
-                <div><dt>Date</dt><dd>{m.serviceDate}</dd></div>
+                {/* The date was here, fourth of five rows in a definition
+                    list, and it is why a bench could say the date was not
+                    shown while it was on the card the whole time. It now
+                    leads the card instead. Printing it in both places is
+                    not twice as clear: it invites the reading that the two
+                    are different dates. */}
                 {m.reference !== '' && <div><dt>Ref</dt><dd>{m.reference}</dd></div>}
                 <div><dt>State</dt><dd>{m.status}</dd></div>
             </dl>

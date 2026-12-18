@@ -527,9 +527,23 @@ export function createSortRouter({ client }: { client: Client }): Router {
             otherRoundIds: otherRounds.map((m) => m.orderId),
         });
 
-        /* `today` is for marking, not filtering: the screen puts a date on
-           any card that is not today's so a sorter cannot mistake an old
-           delivery for the one in their hand. */
+        /* `today` IS WHAT THE SCREEN NARROWS BY, since 17 December 2026.
+           It was for marking: this route answered with everything it held
+           and the bench page drew an old card with the date on its face.
+           A bench scanning on the 17th was handed the 14th, correctly
+           marked, and marked was not enough -- a sorting table is asking
+           whether a package goes in TODAY'S piles.
+
+           THE FILTERING STAYS ON THE SCREEN AND MUST NOT MOVE HERE. This
+           route answered from today and the next two days until 25
+           November, and it was removed for saying "no such delivery"
+           about deliveries we were holding -- two hours of hunting a bug
+           that was a rule working as designed. The screen can narrow
+           safely because it still has the whole answer in its hand: it
+           prints how many it is not showing and says the number has
+           deliveries on other dates. A server that has already dropped
+           them cannot say either. Narrowing here would also change the
+           shape of an answer that has other callers and an audit line. */
         /* `narrowedBy` SO THE SCREEN CAN OWN UP TO IT. A sorter who
            scanned a sheet and got one card back is entitled to know
            whether the doorstep was unique or whether the machine put

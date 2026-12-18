@@ -174,9 +174,18 @@ describe('looking a number up', () => {
      * an earlier day. "Not on today's list" and "never heard of it" read
      * identically, so there was no way to tell a bad read from a package
      * for another day. */
-    it('shows a delivery from months ago, with its driver and patient', async () => {
-        /* The date window is gone: scan a number, get what we hold.
-           Being old is not a reason to be told "no such delivery". */
+    it('does not deny a number whose only deliveries are old ones', async () => {
+        /* THE 25 NOVEMBER GUARD, which is the whole reason this screen is
+           careful. This used to assert that the September card was SHOWN,
+           because a mark was how the guard was kept: the server's date
+           window had been removed for answering "no such delivery" about
+           deliveries we hold, and showing the card cannot make that
+           mistake. On 17 December showing it became the complaint.
+
+           So the card goes and the guard stays, and this is the test that
+           says they are different things. The bench is told the number has
+           a delivery and that it is not today's -- never that we have
+           never heard of it. */
         mockFetch({
             [LOOKUP]: {
                 today: '2026-11-25',
@@ -185,12 +194,13 @@ describe('looking a number up', () => {
         });
         scanned('Mobile: 210-555-0147');
 
-        const card = (await screen.findByText('Ana Driver')).closest('article')!;
-        expect(card).toHaveTextContent('Test Patient Alpha');
-        /* Twice on purpose -- once on the marker and once in the facts --
-           so toHaveTextContent rather than a getByText that would refuse
-           two matches. */
-        expect(card).toHaveTextContent('2026-09-02');
+        await screen.findByText(/Nothing for this number/);
+        expect(screen.getByText(/one delivery on another date/)).toBeInTheDocument();
+        /* THE SENTENCE THAT MUST NOT APPEAR. It means "that number is not
+           on this contract", and saying it about a patient we deliver to
+           sends a sorter hunting a bad read that never happened. */
+        expect(screen.queryByText(/no delivery at all/)).not.toBeInTheDocument();
+        expect(screen.queryByRole('article')).not.toBeInTheDocument();
     });
 
     /* ── AND ONE PACKAGE IS IN THEIR HAND, NOT FOUR.
@@ -228,13 +238,18 @@ describe('looking a number up', () => {
         expect(screen.getByText(/2 older deliveries/)).toBeInTheDocument();
     });
 
-    /* ── NOTHING DATED TODAY IS STILL ONE CARD, NOT ALL OF THEM.
+    /* ── NOTHING DATED TODAY IS NOW NOTHING, NOT THE NEXT BEST THING.
      *
-     * The first version fell back to the whole answer, and a bench on 15
-     * December got exactly that: 12-14, 11-17 and 11-04 together, none of
-     * them today, which is the pile this was asked to stop. The newest
-     * date stands in for today instead. */
-    it('falls back to the newest date, not to everything', async () => {
+     * This asserted the opposite twice over. First it fell back to the
+     * whole answer; then, after a bench on 15 December got 12-14, 11-17
+     * and 11-04 at once, to the newest date alone. Both were attempts to
+     * put SOMETHING in front of the sorter, and on 17 December a bench
+     * scanning on the 17th was handed the 14th by the second one.
+     *
+     * The premise was wrong, not the implementation. A sorting bench is
+     * deciding whether a package goes in today's piles, and the answer
+     * for a delivery dated the 14th is no, however recent it is. */
+    it('shows nothing at all when the number has nothing dated today', async () => {
         mockFetch({
             [LOOKUP]: {
                 today: '2026-11-25',
@@ -246,12 +261,30 @@ describe('looking a number up', () => {
         });
         scanned('Mobile: 210-555-0147');
 
-        await screen.findByText(/one older delivery/);
-        const cards = screen.getAllByRole('article');
-        expect(cards).toHaveLength(1);
-        expect(cards[0]).toHaveTextContent('2026-11-17');
-        /* NOT "Showing today\u2019s" over a card dated November. */
-        expect(screen.getByText(/Showing the most recent/)).toBeInTheDocument();
+        await screen.findByText(/Nothing for this number/);
+        expect(screen.queryByRole('article')).not.toBeInTheDocument();
+        /* THE NEWEST ONE ESPECIALLY: it is the one both previous versions
+           reached for, and the one the bench was handed on 17 December. */
+        expect(screen.queryByText('2026-11-17')).not.toBeInTheDocument();
+        expect(screen.queryByText('2026-11-04')).not.toBeInTheDocument();
+        expect(screen.getByText(/2 deliveries on other dates/)).toBeInTheDocument();
+    });
+
+    it('says today\u2019s date in the sentence, so the bench can check it', async () => {
+        /* A sorter reading "nothing for this number today" has to be able
+           to tell a correct answer from a machine whose clock is wrong --
+           and on a device that has been awake since Friday, that is not a
+           hypothetical. */
+        mockFetch({
+            [LOOKUP]: {
+                today: '2026-11-25',
+                matches: [match({ orderId: 52, serviceDate: '2026-11-17' })],
+            },
+        });
+        scanned('Mobile: 210-555-0147');
+
+        await screen.findByText(/Nothing for this number/);
+        expect(screen.getByText(/2026-11-25/)).toBeInTheDocument();
     });
 
     /* ── AND THERE IS NO WAY TO OPEN IT FROM HERE ─────────────────────
@@ -291,8 +324,8 @@ describe('looking a number up', () => {
             [LOOKUP]: {
                 today: '2026-11-25',
                 matches: [
-                    match({ orderId: 52, serviceDate: '2026-11-17' }),
-                    match({ orderId: 54, serviceDate: '2026-11-17' }),
+                    match({ orderId: 52, serviceDate: '2026-11-25' }),
+                    match({ orderId: 54, serviceDate: '2026-11-25' }),
                     match({ orderId: 53, serviceDate: '2026-11-04' }),
                 ],
             },
@@ -325,7 +358,7 @@ describe('looking a number up', () => {
                 today: '2026-12-15',
                 matches: [],
                 otherRounds: [
-                    elsewhere({ orderId: 71, serviceDate: '2026-12-14' }),
+                    elsewhere({ orderId: 71, serviceDate: '2026-12-15' }),
                     elsewhere({ orderId: 72, serviceDate: '2026-11-17' }),
                     elsewhere({ orderId: 73, serviceDate: '2026-11-04' }),
                 ],
@@ -387,20 +420,27 @@ describe('looking a number up', () => {
     });
 
 
-    it('marks anything that is not today, so it cannot go in today’s pile', async () => {
+    it('puts the date on the card, which is what the bench sorts on', async () => {
+        /* ASKED FOR BY THE BENCH ON 17 DECEMBER, and the request was a
+           better one than it looked. The date used to appear only on
+           cards that were NOT today's, beside a "not today" pill -- so it
+           was missing from exactly the cards somebody acts on, and
+           present only as part of a warning. Reading "this card has no
+           date, so it must be today's" requires knowing the rule, and the
+           sorter who does not know it reads nothing at all. */
         mockFetch({
-            [LOOKUP]: { today: '2026-11-25', matches: [match({ serviceDate: '2026-09-02' })] },
+            [LOOKUP]: { today: '2026-11-25', matches: [match({ serviceDate: '2026-11-25' })] },
         });
         scanned('Mobile: 210-555-0147');
 
         const card = (await screen.findByText('Ana Driver')).closest('article')!;
-        expect(within(card).getByText('not today')).toBeInTheDocument();
+        expect(within(card).getByText('2026-11-25')).toBeInTheDocument();
     });
 
-    it('leaves today’s own delivery unmarked', async () => {
-        /* The mark has to mean something. On the card that IS today's
-           work, a warning pill would be noise that teaches the bench to
-           ignore the pill on the one that matters. */
+    it('no longer warns "not today" on a card, because none of them is', async () => {
+        /* The pill was unreachable the moment the narrowing went in, and
+           an unreachable warning is worse than none: it is read as proof
+           that the screen checks, by somebody who will never see it fire. */
         mockFetch({
             [LOOKUP]: { today: '2026-11-25', matches: [match({ serviceDate: '2026-11-25' })] },
         });
@@ -428,6 +468,12 @@ describe('looking a number up', () => {
         await screen.findByText('Newer Patient');
         const cards = [...document.querySelectorAll('.izy-sort-card')];
         expect(cards[0]).toHaveTextContent('Newer Patient');
+        /* AND THE OTHER NUMBER'S SEPTEMBER PACKAGE IS NOT UNDERNEATH IT.
+           Two lookups are still one bench and one day: a landline that
+           answers with something old does not get to put it on the
+           screen just because the mobile answered with something today. */
+        expect(cards).toHaveLength(1);
+        expect(screen.queryByText('Older Patient')).not.toBeInTheDocument();
     });
 
     it('marks nothing when the server did not say what today is', async () => {
@@ -527,7 +573,11 @@ describe('a package on somebody else’s round', () => {
         expect(document.querySelectorAll('.izy-sort-card')).toHaveLength(1);
     });
 
-    it('marks one from another day as well, so it cannot go in today’s pile', async () => {
+    it('keeps another day off the thin list too, not merely marked', async () => {
+        /* The thin list is the one a courier sorting a heap of other
+           people's packages actually sees, so a rule that only narrowed
+           `matches` would be a rule that did nothing at the bench -- see
+           the test that counts the day across both lists. */
         mockFetch({
             [LOOKUP]: {
                 today: '2026-11-25',
@@ -537,9 +587,23 @@ describe('a package on somebody else’s round', () => {
         });
         scanned('Mobile: 210-555-0147');
 
+        await screen.findByText(/Nothing for this number/);
+        expect(screen.queryByText('Tamsin Wrenfield')).not.toBeInTheDocument();
+    });
+
+    it('states the date on the card when it is today’s', async () => {
+        mockFetch({
+            [LOOKUP]: {
+                today: '2026-11-25',
+                matches: [],
+                otherRounds: [elsewhere({ serviceDate: '2026-11-25' })],
+            },
+        });
+        scanned('Mobile: 210-555-0147');
+
         const card = (await screen.findByText('Tamsin Wrenfield')).closest('article')!;
-        expect(within(card).getByText('not today')).toBeInTheDocument();
-        expect(card).toHaveTextContent('2026-09-02');
+        expect(within(card).getByText('2026-11-25')).toBeInTheDocument();
+        expect(within(card).getByText('not your round')).toBeInTheDocument();
     });
 
     it('tells the bench when nobody is carrying it yet', async () => {
@@ -1000,6 +1064,49 @@ describe('breaking a doorstep tie with the street name', () => {
             }
             return { matches: TWO };
         },
+    });
+
+    it('does not offer another day behind the Show all button', async () => {
+        /* THE LAST WAY ONTO THIS PAGE, and it stayed open for the first
+           hour of the narrowing. The tie-breaker's set-aside cards were
+           taken straight from the server's answer, before a day had been
+           chosen, so the one control on the screen handed back exactly
+           what the rule had just excluded -- and it reads as deliberate,
+           because the sorter pressed a button to get it.
+
+           Here the street picks the delivery dated today and the one it
+           sets aside is from September. The button must offer nothing. */
+        readDigits.mockResolvedValue(DOOR);
+        readStreet.mockResolvedValue(DOOR);
+        mockFetch({
+            [LOOKUP]: (_url: string, init?: RequestInit) => {
+                const body = JSON.parse(String(init?.body ?? '{}'));
+                const mine = { ...match({ orderId: 51 }), serviceDate: '2026-11-21' };
+                const ancient = {
+                    ...match({ orderId: 52, patient: 'Test Patient Beta' }),
+                    serviceDate: '2026-09-02',
+                };
+                if (typeof body.street === 'string' && body.street !== '') {
+                    return {
+                        today: '2026-11-21',
+                        matches: [mine],
+                        narrowedBy: 'street',
+                        narrowedFrom: 2,
+                    };
+                }
+                return { today: '2026-11-21', matches: [mine, ancient] };
+            },
+        });
+        open();
+
+        await screen.findByText('Test Patient Alpha');
+        /* The street pass really ran: without it there is no set-aside
+           card at all and this test would pass by doing nothing, which
+           is how it was written the first time. */
+        expect(readStreet).toHaveBeenCalledTimes(1);
+        expect(screen.queryByText(/share this house number/)).not.toBeInTheDocument();
+        expect(screen.queryByRole('button', { name: /Show/ })).not.toBeInTheDocument();
+        expect(screen.queryByText('Test Patient Beta')).not.toBeInTheDocument();
     });
 
     it('does not read the street when the doorstep found one delivery', async () => {

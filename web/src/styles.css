@@ -2101,9 +2101,10 @@ body {
    ones that are. Dimmer and marked on its face: the two lists run one
    after the other, and the only thing between a sorter and putting last
    Tuesday's package in today's pile is knowing which they are reading. */
-.izy-sort-card.is-other-day { border-style: dashed; opacity: 0.88; }
 .izy-sort-when { margin: 0 0 8px; font-size: 0.9rem; }
-.izy-sort-card.is-other-day .izy-sort-driver { font-size: 1.4rem; }
+/* The service date, stated on every card. Not dimmed and not a warning:
+   it is the fact the bench is sorting on. */
+.izy-sort-date .izy-pill.ok { font-variant-numeric: tabular-nums; letter-spacing: 0.01em; }
 /* ── A PACKAGE WE HOLD THAT THIS PERSON IS NOT CARRYING.
    A driver sorting the heap scans thirty-four other drivers' packages
    for every one of their own, so this is the common card and not the
