@@ -545,6 +545,31 @@ export function createClientPortalRouter(
     }
 
     /** The scope, said out loud, so a viewer with none is not left guessing. */
+    /* ── WHAT TO CALL A FILE SOMEBODY DOWNLOADS, asked for on 18
+     *    December 2026 after a real export was opened.
+     *
+     * The bundle named the pharmacy on the FOLDER and the date on the
+     * file -- `University Hospital Discharge Pharmacy/2026-12-17-proofs.pdf`
+     * -- and the spreadsheet beside it named neither. The moment anything
+     * is extracted, or dragged out of the archive, or attached to a reply,
+     * the folder is gone and the file says only that it is some proofs
+     * from some date. These are matched by hand against paper waybills on
+     * a desk; a name that only works in place is not a name.
+     *
+     * THE PHARMACY ONLY WHEN THERE IS EXACTLY ONE. A range across three
+     * counters labelled with the first of them would be worse than no
+     * label, because it reads as true. */
+    const onePharmacy = (rows: Array<{ site_name?: unknown }>): string => {
+        const named = new Set(rows.map((r) => String(r.site_name ?? '')).filter((n) => n !== ''));
+        const only = [...named];
+        return named.size === 1 && only[0] !== undefined ? zipSafeName(only[0]) : '';
+    };
+    /* "2026-12-17", not "2026-12-17-to-2026-12-17". A day asked for as one
+       day should be named as one. */
+    const span = (from: string, to: string): string => (from === to ? from : `${from} to ${to}`);
+    const stem = (label: string, what: string, dates: string): string =>
+        (label === '' ? `${what} ${dates}` : `${label} - ${what} ${dates}`);
+
     const scopeNote = (sites: Array<{ name: string }>, scope: ClientScope) =>
         scope.wholeProject || sites.length > 0
             ? []
@@ -932,7 +957,10 @@ export function createClientPortalRouter(
         const buffer = Buffer.from(await wb.xlsx.writeBuffer());
         res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
         res.setHeader('Content-Length', String(buffer.length));
-        res.setHeader('Content-Disposition', `attachment; filename="deliveries-${from}-to-${to}.xlsx"`);
+        res.setHeader(
+            'Content-Disposition',
+            `attachment; filename="${stem(onePharmacy(rows), 'deliveries', span(from, to))}.xlsx"`,
+        );
         /* Patient names and addresses: no proxy and no shared browser keeps a
            copy of this. */
         res.setHeader('Cache-Control', 'no-store, private');
@@ -1300,8 +1328,13 @@ export function createClientPortalRouter(
          * not true of a per-delivery filename built from a document that
          * might fail to render. */
         const folder = new Map(sites.map((s) => [s.id, zipSafeName(s.name)]));
-        const bookPath = (siteId: number, siteName: string, serviceDate: string): string =>
-            `${folder.get(siteId) ?? zipSafeName(siteName)}/${serviceDate}-proofs.pdf`;
+        const bookPath = (siteId: number, siteName: string, serviceDate: string): string => {
+            const where = folder.get(siteId) ?? zipSafeName(siteName);
+            /* The pharmacy twice -- once as the folder, once in the name --
+               and that repetition is the point. Inside the archive the
+               folder answers it; outside, nothing else does. */
+            return `${where}/${where} ${serviceDate} proofs.pdf`;
+        };
 
         const pathOf = new Map<number, string>();
         /** (site, date) -> the deliveries that belong in that document. */
@@ -1454,7 +1487,12 @@ export function createClientPortalRouter(
         });
 
         res.setHeader('Content-Type', 'application/zip');
-        res.setHeader('Content-Disposition', `attachment; filename="deliveries-and-proof-${from}-to-${to}.zip"`);
+        const label = onePharmacy(settled);
+        const dates = span(from, to);
+        res.setHeader(
+            'Content-Disposition',
+            `attachment; filename="${stem(label, 'deliveries and proof', dates)}.zip"`,
+        );
         /* Patient names, addresses, signatures and photographs of front
            doors. Nothing between here and the browser keeps a copy. */
         res.setHeader('Cache-Control', 'no-store, private');
@@ -1464,7 +1502,7 @@ export function createClientPortalRouter(
         const zip = new ZipWriter(res);
         const failures: string[] = [];
         try {
-            await zip.add(`deliveries-${from}-to-${to}.xlsx`, sheet);
+            await zip.add(`${stem(label, 'deliveries', dates)}.xlsx`, sheet);
 
             /* ONE PHARMACY-DAY AT A TIME, and the buffering is deliberate
                where it used to be avoided.
@@ -1529,7 +1567,7 @@ export function createClientPortalRouter(
                         withPatientNames: true,
                         /* The spreadsheet in THIS zip, not the daily
                            email's manifest.csv. */
-                        companion: `deliveries-${from}-to-${to}.xlsx`,
+                        companion: `${stem(label, 'deliveries', dates)}.xlsx`,
                     },
                 );
                 await zip.add(name, book.bytes);

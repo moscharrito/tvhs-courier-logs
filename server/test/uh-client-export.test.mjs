@@ -101,7 +101,43 @@ describe('a contract manager exporting the day', () => {
         const res = await manager.get(`${CLIENT}/orders.xlsx?from=${today}&to=${today}`).buffer().parse(binary);
         expect(res.status).toBe(200);
         expect(res.headers['content-type']).toMatch(/spreadsheetml/);
-        expect(res.headers['content-disposition']).toContain(`deliveries-${today}-to-${today}.xlsx`);
+        /* ── NAMED THE SAME WAY AS THE BUNDLE, from 18 December 2026.
+           A day is named as a day rather than as a range from itself to
+           itself, and the pharmacy goes in front of it when the export
+           holds exactly one -- which is how these are told apart on a desk
+           once several have been downloaded into the same folder. */
+        expect(res.headers['content-disposition']).toContain(`deliveries ${today}.xlsx`);
+        expect(res.headers['content-disposition']).not.toContain(`${today}-to-${today}`);
+    });
+
+    it('puts the pharmacy in front when the export holds exactly one', async () => {
+        /* A clerk who exported three counters one after another had three
+           files differing only by a date that was already in all of them. */
+        const manager = await agentFor('uh.manager', 'manager-pass-1');
+        const all = await manager.get(`${CLIENT}/orders.xlsx?from=${today}&to=${today}`).buffer().parse(binary);
+        /* A pharmacy that HAS deliveries today, not merely one the account
+           can see. Picking pharmacies[0] found a counter with nothing on
+           it, the export came back empty, and an empty export names no
+           pharmacy because there is no pharmacy in it to name -- which is
+           correct behaviour and a useless test. */
+        const list = await manager.get(`${CLIENT}/orders?from=${today}&to=${today}`);
+        const first = list.body.orders?.[0];
+        expect(first, 'the fixture has a delivery today').toBeTruthy();
+        /* The list names the pharmacy but does not expose its id -- a client
+           row carries `pharmacy`, not `site_id` -- so the id comes from the
+           summary by matching on that name. */
+        const summary = await manager.get(`${CLIENT}/summary?serviceDate=${today}`);
+        const site = summary.body.pharmacies.find((x) => x.name === first.pharmacy);
+        expect(site, 'the summary knows the pharmacy the list named').toBeTruthy();
+
+        const one = await manager.get(`${CLIENT}/orders.xlsx?from=${today}&to=${today}&siteId=${site.id}`)
+            .buffer().parse(binary);
+        expect(one.status).toBe(200);
+        expect(one.headers['content-disposition']).toContain(`${site.name} - deliveries ${today}.xlsx`);
+        /* AND THE UNFILTERED ONE DOES NOT CLAIM A PHARMACY, because the
+           fixture spans more than one. A label that reads as true and is
+           not is worse than no label. */
+        expect(all.headers['content-disposition']).not.toContain(' - deliveries');
     });
 
     it('is never cached, because it is full of patient names', async () => {

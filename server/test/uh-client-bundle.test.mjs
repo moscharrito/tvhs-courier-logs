@@ -129,7 +129,26 @@ describe('the bundle a billing clerk downloads', () => {
         const res = await bundle(manager, `from=${today}&to=${today}`);
         expect(res.status).toBe(200);
         expect(res.headers['content-type']).toMatch(/zip/);
-        expect(res.headers['content-disposition']).toContain(`deliveries-and-proof-${today}-to-${today}.zip`);
+        /* ONE DAY IS NAMED AS ONE DAY. This read
+           "...-2026-12-18-to-2026-12-18.zip" until 18 December 2026, which
+           is a range only in the sense that a point is a very short line. */
+        expect(res.headers['content-disposition']).toContain(`deliveries and proof ${today}.zip`);
+        expect(res.headers['content-disposition']).not.toContain(`${today}-to-${today}`);
+    });
+
+    it('does not claim one pharmacy when the range covers several', async () => {
+        /* The counter goes in the name only when there IS one. A range
+           across three labelled with the first of them is worse than no
+           label at all, because it reads as true -- and this bundle is
+           matched by hand against paper on somebody's desk. */
+        const manager = await agentFor('uh.manager', 'manager-pass-1');
+        const res = await bundle(manager, `from=${today}&to=${today}`);
+        const pharmacies = new Set(readZip(res.body)
+            .map((e) => e.name)
+            .filter((n) => n.includes('/'))
+            .map((n) => n.slice(0, n.indexOf('/'))));
+        expect(pharmacies.size).toBeGreaterThan(1);
+        expect(res.headers['content-disposition']).toMatch(/filename="deliveries and proof /);
     });
 
     it('opens, which is the only thing a bundle has to do', async () => {
@@ -188,10 +207,15 @@ describe('the bundle a billing clerk downloads', () => {
 
         expect(pdfs.length).toBeGreaterThan(0);
         for (const name of pdfs) {
-            /* `<pharmacy>/<service date>-proofs.pdf`. The folder is the
+            /* `<pharmacy>/<pharmacy> <service date> proofs.pdf`. The folder is the
                counter and the file is the day, which is how somebody asks
                for it: "the proofs for South East on the 16th". */
-            expect(name, name).toMatch(/^.+\/\d{4}-\d{2}-\d{2}-proofs\.pdf$/);
+            /* THE PHARMACY IS IN THE FILENAME AS WELL AS THE FOLDER, from
+               18 December 2026. It was only the folder, and a folder stops
+               existing the moment somebody extracts the archive or drags
+               one document out of it into a reply -- which is what these
+               are for. The backreference asserts the two agree. */
+            expect(name, name).toMatch(/^(.+)\/\1 \d{4}-\d{2}-\d{2} proofs\.pdf$/);
         }
         /* Distinct, which is the whole point: a zip cannot hold two entries
            at one path, and a bundle that quietly lost a day to a collision
@@ -202,7 +226,7 @@ describe('the bundle a billing clerk downloads', () => {
 
         /* AND THE NAMES ARE STILL IN IT. The filename stopped carrying them
            on 17 December 2026; the page did not. */
-        const book = readZip(res.body).find((f) => f.name.endsWith('-proofs.pdf'));
+        const book = readZip(res.body).find((f) => f.name.endsWith(' proofs.pdf'));
         const text = book.data.toString('latin1');
         const names = [...text.matchAll(/\(([^)]*Bundle Patient[^)]*)\)/g)].map((m) => m[1]);
         expect(names.length, 'the document names the patients it is about').toBeGreaterThan(0);
