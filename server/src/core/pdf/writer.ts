@@ -334,6 +334,37 @@ export function imageSize(bytes: Buffer): JpegSize | null {
  * reader will refuse to open.
  */
 export function jpegSize(bytes: Buffer): JpegSize | null {
+    const info = jpegInfo(bytes);
+    return info === null ? null : { width: info.width, height: info.height };
+}
+
+/**
+ * What the frame header says, not only how big it is.
+ *
+ * ── WHY THE COMPONENT COUNT HAD TO COME OUT OF HERE. On 17 December 2026
+ * the photograph shrinker gained greyscale rungs, so that a heavy day could
+ * be compressed to fit rather than refused. Those rungs write a ONE-channel
+ * JPEG. The embed path below had always declared `/ColorSpace /DeviceRGB`,
+ * because every photograph before them came off a phone with three.
+ *
+ * A reader handed a one-channel stream it was told has three does not
+ * approximate: it gives up and the page comes out blank. In the first real
+ * export after that change, 82 of 118 proofs were blank. The data was all
+ * there -- every page had its image, the right size, the right length -- and
+ * the one number that says how to read it was wrong.
+ *
+ * `progressive` is reported for the same family of reason. DCTDecode is
+ * specified for baseline JPEG; progressive is a thing some readers do anyway
+ * and others refuse, which makes it a blank page on somebody else's desk
+ * rather than on ours. One such photograph was in that same export.
+ */
+export interface JpegInfo extends JpegSize {
+    /** 1 greyscale, 3 YCbCr/RGB, 4 CMYK. */
+    components: number;
+    progressive: boolean;
+}
+
+export function jpegInfo(bytes: Buffer): JpegInfo | null {
     if (bytes.length < 4 || bytes[0] !== 0xff || bytes[1] !== 0xd8) return null;
     let i = 2;
     while (i + 9 < bytes.length) {
@@ -348,11 +379,35 @@ export function jpegSize(bytes: Buffer): JpegSize | null {
         const isFrame = (marker >= 0xc0 && marker <= 0xcf)
             && marker !== 0xc4 && marker !== 0xc8 && marker !== 0xcc;
         if (isFrame) {
-            return { height: bytes.readUInt16BE(i + 5), width: bytes.readUInt16BE(i + 7) };
+            return {
+                height: bytes.readUInt16BE(i + 5),
+                width: bytes.readUInt16BE(i + 7),
+                components: bytes[i + 9]!,
+                /* SOF2 and its companions. */
+                progressive: marker === 0xc2 || marker === 0xc6 || marker === 0xca || marker === 0xce,
+            };
         }
         if (length < 2) return null;
         i += 2 + length;
     }
+    return null;
+}
+
+/** What a PDF must be told to make sense of that many channels. */
+function colourSpaceFor(components: number): string | null {
+    if (components === 1) return '/DeviceGray';
+    if (components === 3) return '/DeviceRGB';
+    /* FOUR IS NOT ACCEPTED, deliberately. A CMYK JPEG written by Adobe
+       carries an APP14 marker saying its values are inverted, and a PDF
+       that embeds one without a /Decode array prints a photographic
+       NEGATIVE -- visible, which is worse than absent, because a reader
+       scrolls past it believing they have seen the proof. The picture is
+       converted to three channels upstream instead; see ensureEmbeddable
+       in core/images/shrink.ts. If it ever arrives here as four, the page
+       says the format could not be shown, which is honest.
+
+       Anything else is left out for the same reason. Guessing is what
+       produced the blank ones. */
     return null;
 }
 
@@ -438,13 +493,20 @@ export function buildPdf(
      * that will not open. */
     const imageIds = new Map<string, number>();
     for (const image of images) {
-        const jpeg = jpegSize(image.bytes);
+        const jpeg = jpegInfo(image.bytes);
         if (jpeg) {
-            imageIds.set(image.name, add(
-                `<< /Type /XObject /Subtype /Image /Width ${jpeg.width} /Height ${jpeg.height} `
-                + '/ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /DCTDecode '
-                + `/Length ${image.bytes.length} >>\nstream\n${image.bytes.toString('latin1')}\nendstream`,
-            ));
+            /* THE STREAM SAYS HOW MANY CHANNELS IT HAS; believe it. This read
+               /DeviceRGB unconditionally until 18 December 2026, which was
+               true of every photograph until the shrinker started writing
+               greyscale ones, and then silently false for most of them. */
+            const space = colourSpaceFor(jpeg.components);
+            if (space !== null) {
+                imageIds.set(image.name, add(
+                    `<< /Type /XObject /Subtype /Image /Width ${jpeg.width} /Height ${jpeg.height} `
+                    + `/ColorSpace ${space} /BitsPerComponent 8 /Filter /DCTDecode `
+                    + `/Length ${image.bytes.length} >>\nstream\n${image.bytes.toString('latin1')}\nendstream`,
+                ));
+            }
             continue;
         }
 
