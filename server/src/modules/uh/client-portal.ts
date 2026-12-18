@@ -38,6 +38,9 @@ import { mayReset, oversees } from './portal-capability';
 import { presentHandling, handlingFlags } from './handling';
 import { evaluateSla, type OrderStatus } from './lifecycle';
 import { loadPodData, podFilename, renderPod } from './pod';
+import {
+    buildSheetBook, type BookOrder, type SheetKind, type SheetSource,
+} from '../../core/podEmail/sheetBook';
 import { etaFor, etasFor } from './eta';
 import { scopedReport, GROUPINGS, type Grouping } from './reports';
 import { ZipWriter, zipSafeName } from '../../core/zip/writer';
@@ -1205,18 +1208,42 @@ export function createClientPortalRouter(
             return;
         }
 
-        /* Where each document will sit, decided before anything is rendered
-           because the spreadsheet carries the paths and the spreadsheet goes
-           in first. A row whose document fails to build is corrected in
-           proof-not-available.txt at the end rather than left as a path
-           pointing at nothing -- the alternative is rendering five hundred
-           documents before writing the first byte, which is the buffering
-           this route exists to avoid. */
+        /* ── ONE DOCUMENT A PHARMACY A DAY, FROM 17 DECEMBER 2026.
+         *
+         * This used to write one PDF per delivery, foldered by pharmacy --
+         * five hundred files in an archive, which is what University Health
+         * asked us to stop sending. A day at one counter is now a single
+         * document: an index, then every sheet behind it, in the order the
+         * deliveries completed.
+         *
+         * The same renderer as the daily email, with its evidence band
+         * switched on. The per-delivery proof this replaces carried the
+         * captured signature and the chain of custody, and this export is
+         * what somebody checks an INVOICE against -- dropping them to save
+         * paper would have removed the evidence a disputed line is defended
+         * with. See DeliveryEvidence in core/podEmail/sheetBook.ts.
+         *
+         * THE PATH IS KNOWN WITHOUT RENDERING ANYTHING, which is what lets
+         * the spreadsheet go in first and still carry a working path: it is
+         * the pharmacy and the date, both of which are on the row. That was
+         * not true of a per-delivery filename built from a document that
+         * might fail to render. */
         const folder = new Map(sites.map((s) => [s.id, zipSafeName(s.name)]));
+        const bookPath = (siteId: number, siteName: string, serviceDate: string): string =>
+            `${folder.get(siteId) ?? zipSafeName(siteName)}/${serviceDate}-proofs.pdf`;
+
         const pathOf = new Map<number, string>();
+        /** (site, date) -> the deliveries that belong in that document. */
+        const groups = new Map<string, { siteId: number; siteName: string; date: string; ids: number[] }>();
         for (const r of settled) {
-            const dir = folder.get(Number(r.site_id)) ?? zipSafeName(r.site_name);
-            pathOf.set(Number(r.id), `${dir}/${podFilename(Number(r.id), r.service_date, r.recipient_name)}`);
+            const siteId = Number(r.site_id);
+            const date = String(r.service_date);
+            const key = `${siteId}|${date}`;
+            const group = groups.get(key)
+                ?? { siteId, siteName: String(r.site_name ?? ''), date, ids: [] };
+            group.ids.push(Number(r.id));
+            groups.set(key, group);
+            pathOf.set(Number(r.id), bookPath(siteId, group.siteName, date));
         }
 
         /* Every courier on the project, once. The documents name the people
@@ -1229,10 +1256,18 @@ export function createClientPortalRouter(
         });
         const courierNames = await displayNames(project.id, couriers.rows.map((r) => String(r['username'])));
 
-        /** One document, or why there is not one. Never throws: a proof that
-         *  could not be built is a line in a text file at the end of the
-         *  bundle, not a half-written zip. */
-        async function buildPod(id: number): Promise<{ id: number; pdf: Buffer | null; why: string }> {
+        interface Gathered {
+            id: number;
+            order: BookOrder | null;
+            sheets: SheetSource[];
+            why: string;
+        }
+
+        /** Everything one delivery contributes to its pharmacy's document, or
+         *  why it contributes nothing. Never throws: a delivery that could
+         *  not be read is a line in a text file at the end of the bundle,
+         *  not a half-written zip. */
+        async function gather(id: number): Promise<Gathered> {
             try {
                 const hasPhoto = await hasProofPhoto(client, project.id, id);
                 const data = await loadPodData(client, {
@@ -1243,14 +1278,81 @@ export function createClientPortalRouter(
                     courierName: (username) => courierNames.get(username)?.label ?? '',
                     photoAvailable: storage.available,
                 });
-                if (!data) return { id, pdf: null, why: 'the delivery could not be read' };
+                if (!data) return { id, order: null, sheets: [], why: 'the delivery could not be read' };
+                /* The same call the per-delivery proof made, which is the
+                   point: it already fetches the sheet, the attempt, the
+                   return and the identification, and it already puts them
+                   through core/images/shrink.ts. Nothing new reaches for the
+                   bucket. */
                 await attachPhotos(client, storage, project.id, id, data);
-                return { id, pdf: renderPod(data), why: '' };
+
+                /* The clock face a reader sees, and the instant the sheets
+                   are ordered by. Both come from deliveredAt: a failed
+                   delivery has none, which prints as nothing and sorts
+                   first, the same as the daily email.
+
+                   A TIME, NOT A TIMESTAMP. The whole document is one day at
+                   one counter and says so on every footer, so "Dec 16," on
+                   every index row is noise -- and at 8.5pt it is noise wide
+                   enough to run the Outcome column into the Courier column,
+                   which is how this was noticed. The daily email has always
+                   printed the bare clock face here. */
+                const completedAt = data.deliveredAt === null ? '' : new Date(data.deliveredAt)
+                    .toLocaleTimeString('en-US', {
+                        timeZone: data.timezone, hour: 'numeric', minute: '2-digit',
+                    });
+                const sortAt = Date.parse(data.deliveredAt ?? '') || 0;
+                const common = {
+                    orderId: id,
+                    reference: data.reference,
+                    patientName: data.deliveryName,
+                    address: data.deliveryAddress,
+                    status: data.status,
+                    completedAt,
+                    sortAt,
+                    driver: data.courier,
+                    failureReason: data.failureReason,
+                };
+
+                const sheets: SheetSource[] = [];
+                const add = (
+                    kind: SheetKind,
+                    got: { bytes?: Buffer | undefined; contentType?: string | undefined; takenAt?: string | undefined },
+                ): void => {
+                    if (!got.bytes) return;
+                    sheets.push({
+                        ...common, kind,
+                        bytes: got.bytes,
+                        contentType: got.contentType ?? '',
+                        takenAt: got.takenAt ?? '',
+                    });
+                };
+
+                /* THE PROOF PHOTOGRAPH IS ONE OF TWO THINGS and they are
+                   captioned differently -- a signed delivery sheet, or a
+                   photograph of a front door. attachPhotos reports which. */
+                add(data.photo.kind === 'doorstep' ? 'doorstep' : 'courier_form', data.photo);
+                if (data.attemptPhoto) add('exception', data.attemptPhoto);
+                if (data.returnPhoto) add('return_form', data.returnPhoto);
+
+                const order: BookOrder = {
+                    id,
+                    reference: common.reference,
+                    status: data.status,
+                    completedAt,
+                    sortAt,
+                    driver: common.driver,
+                    failureReason: common.failureReason,
+                    hasIdPhoto: Boolean(data.idPhoto?.bytes),
+                    patientName: common.patientName,
+                    address: common.address,
+                };
+                return { id, order, sheets, why: '' };
             } catch {
                 /* Same rule as pod-photos.ts: the record is worth more than
-                   the picture, and 499 documents are worth more than a
-                   refusal because one of them would not render. */
-                return { id, pdf: null, why: 'the document could not be produced' };
+                   the picture, and 499 deliveries are worth more than a
+                   refusal because one of them would not read. */
+                return { id, order: null, sheets: [], why: 'the document could not be produced' };
             }
         }
 
@@ -1289,29 +1391,84 @@ export function createClientPortalRouter(
         try {
             await zip.add(`deliveries-${from}-to-${to}.xlsx`, sheet);
 
-            /* Five in flight, written in order. `queue` holds the promises
-               already started; each one taken off starts the next, so there
-               are never more than BUNDLE_CONCURRENCY awaiting the database
-               and never a document written out of turn. */
-            const queue: Array<Promise<{ id: number; pdf: Buffer | null; why: string }>> = [];
-            let next = 0;
-            const start = () => {
-                const row = settled[next];
-                if (row === undefined) return;
-                next += 1;
-                queue.push(buildPod(Number(row.id)));
-            };
-            for (let i = 0; i < BUNDLE_CONCURRENCY; i += 1) start();
+            /* ONE PHARMACY-DAY AT A TIME, and the buffering is deliberate
+               where it used to be avoided.
+               
+               A document cannot be written until every sheet in it has been
+               fetched, so a whole day for one counter is held in memory
+               before a byte of it goes out. That is bounded by the same
+               25 MB this route refuses above, and it is the price of the
+               thing that was asked for: a hundred files streamed one by one
+               were cheap to serve and are what the client told us to stop
+               sending.
+               
+               Groups are written in a settled order -- pharmacy, then date
+               -- rather than whatever order the map happened to be built
+               in, so two exports of the same range produce the same
+               archive. */
+            const ordered = [...groups.values()].sort((a, b) => (
+                (folder.get(a.siteId) ?? a.siteName).localeCompare(folder.get(b.siteId) ?? b.siteName)
+                || a.date.localeCompare(b.date)
+            ));
 
-            while (queue.length > 0) {
-                const done = await queue.shift()!;
-                start();
-                const name = pathOf.get(done.id);
-                if (done.pdf === null || name === undefined) {
-                    failures.push(`${pathOf.get(done.id) ?? `delivery ${done.id}`} — ${done.why}`);
+            for (const group of ordered) {
+                /* Five in flight within the group. Each one taken off starts
+                   the next, so there are never more than
+                   BUNDLE_CONCURRENCY awaiting the database. */
+                const gathered: Gathered[] = [];
+                const queue: Array<Promise<Gathered>> = [];
+                let next = 0;
+                const start = () => {
+                    const id = group.ids[next];
+                    if (id === undefined) return;
+                    next += 1;
+                    queue.push(gather(id));
+                };
+                for (let i = 0; i < BUNDLE_CONCURRENCY; i += 1) start();
+                while (queue.length > 0) {
+                    const done = await queue.shift()!;
+                    start();
+                    if (done.order === null) {
+                        failures.push(`delivery ${done.id} — ${done.why}`);
+                        continue;
+                    }
+                    gathered.push(done);
+                }
+
+                const name = bookPath(group.siteId, group.siteName, group.date);
+                if (gathered.length === 0) {
+                    failures.push(`${name} — none of its deliveries could be read`);
                     continue;
                 }
-                await zip.add(name, done.pdf);
+
+                const book = buildSheetBook(
+                    gathered.flatMap((g) => g.sheets),
+                    gathered.map((g) => g.order!),
+                    {
+                        pharmacy: group.siteName,
+                        serviceDate: group.date,
+                        /* The patient on each index row. The per-delivery
+                           files this replaces led with the patient's name so
+                           the bundle could be matched against paper by hand;
+                           one file a day leaves no filename to carry it. */
+                        withPatientNames: true,
+                        /* The spreadsheet in THIS zip, not the daily
+                           email's manifest.csv. */
+                        companion: `deliveries-${from}-to-${to}.xlsx`,
+                    },
+                );
+                await zip.add(name, book.bytes);
+
+                /* A sheet the writer could not read is reported, never
+                   silently absent -- the same rule the daily email follows,
+                   and the reason this document can be trusted to be
+                   complete. */
+                for (const sk of book.skipped) {
+                    failures.push(
+                        `${name} — the ${sk.kind.replace(/_/g, ' ')} on delivery ${sk.orderId} `
+                        + `is a ${sk.contentType || 'format'} this cannot draw`,
+                    );
+                }
             }
 
             /* Only when there is something to say. An empty file named

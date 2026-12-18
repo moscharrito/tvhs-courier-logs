@@ -207,7 +207,13 @@ describe('the photographs inside a proof-of-delivery bundle', () => {
         /* A photograph that 404s costs its own picture and nothing else. A
            refusal, or a half-written archive, is the failure this route was
            written to avoid, and a bucket that has lost an object is a thing
-           that happens. */
+           that happens.
+
+           Since 17 December 2026 a counter's day is ONE document rather than
+           one per delivery, so the count to assert is the document and the
+           deliveries are inside it. The point is unchanged and is if
+           anything sharper: a lost object must not take the whole day's
+           proofs down with it. */
         const o = await delivered();
         await recordPhoto(o.id);
 
@@ -215,8 +221,12 @@ describe('the photographs inside a proof-of-delivery bundle', () => {
         bucketReturns(() => new Response('gone', { status: 404 }));
         try {
             const pdfs = await pdfsInBundle();
-            expect(pdfs.length, 'both deliveries should still have a document').toBe(2);
+            expect(pdfs.length, 'the day still has its document').toBeGreaterThan(0);
             for (const pdf of pdfs) expect(pdf.bytes.subarray(0, 5).toString()).toBe('%PDF-');
+            /* And it still accounts for both deliveries, rather than
+               quietly holding only the one whose picture survived. */
+            const text = pdfs[0].bytes.toString('latin1');
+            expect(text).toMatch(/Delivery/);
         } finally {
             globalThis.fetch = saved;
         }

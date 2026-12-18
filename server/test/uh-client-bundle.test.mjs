@@ -156,7 +156,7 @@ describe('the bundle a billing clerk downloads', () => {
         expect(new Set(pdfs.map((n) => n.split('/')[0])).size).toBe(2);
     });
 
-    it('names each document after the patient it is about', async () => {
+    it('names one document per pharmacy per day, and names the patients inside it', async () => {
         /* ── WHAT THE BUNDLE IS ACTUALLY FOR, asked for on 22 November 2026.
          *
          * It is extracted next to a stack of paper waybills and matched
@@ -168,24 +168,44 @@ describe('the bundle a billing clerk downloads', () => {
          * start; what changed is that it is legible without opening the
          * file. The PDF metadata is still without it -- see pod.test.mjs,
          * which pins both halves, because they are different exposures and
-         * they used to be one rule. */
+         * they used to be one rule.
+         *
+         * ───────── AND THEN 17 DECEMBER 2026 TOOK THE FILENAME AWAY.
+         *
+         * University Health asked for a day at one counter to be ONE
+         * document rather than a hundred, so there is no longer a file per
+         * patient to carry a patient's name. The requirement above did not
+         * stop being true: it moved inside. The document opens on an index
+         * that lists every delivery, and each sheet page is captioned with
+         * the patient and the address.
+         *
+         * This asserts the new shape AND that the names are still there to
+         * be read, because the one way to get this wrong is to deliver the
+         * single file and quietly lose the thing the file was for. */
         const manager = await agentFor('uh.manager', 'manager-pass-1');
         const res = await bundle(manager, `from=${today}&to=${today}`);
         const pdfs = readZip(res.body).map((f) => f.name).filter((n) => n.endsWith('.pdf'));
 
         expect(pdfs.length).toBeGreaterThan(0);
         for (const name of pdfs) {
-            /* `Bundle Patient <n> - proof-of-delivery-<id>-<date>.pdf`,
-               under its pharmacy's folder. The name leads so that extracting
-               a counter's folder sorts it the way the paperwork already
-               is. */
-            expect(name, name).toMatch(/\/Bundle Patient \d+ - proof-of-delivery-\d+-\d{4}-\d{2}-\d{2}\.pdf$/);
+            /* `<pharmacy>/<service date>-proofs.pdf`. The folder is the
+               counter and the file is the day, which is how somebody asks
+               for it: "the proofs for South East on the 16th". */
+            expect(name, name).toMatch(/^.+\/\d{4}-\d{2}-\d{2}-proofs\.pdf$/);
         }
-        /* And they are distinct, which is the whole point: a zip cannot
-           hold two entries at one path, and a bundle that quietly lost a
-           document to a collision would be the worst possible version of
-           this change. */
+        /* Distinct, which is the whole point: a zip cannot hold two entries
+           at one path, and a bundle that quietly lost a day to a collision
+           would be the worst possible version of this change. */
         expect(new Set(pdfs).size).toBe(pdfs.length);
+        /* One file for the day, not one per delivery. */
+        expect(pdfs.length).toBeLessThan(readZip(res.body).length);
+
+        /* AND THE NAMES ARE STILL IN IT. The filename stopped carrying them
+           on 17 December 2026; the page did not. */
+        const book = readZip(res.body).find((f) => f.name.endsWith('-proofs.pdf'));
+        const text = book.data.toString('latin1');
+        const names = [...text.matchAll(/\(([^)]*Bundle Patient[^)]*)\)/g)].map((m) => m[1]);
+        expect(names.length, 'the document names the patients it is about').toBeGreaterThan(0);
     });
 
     it('puts real documents in it, not placeholders', async () => {
