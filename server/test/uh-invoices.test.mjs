@@ -1201,6 +1201,36 @@ describe('the invoice template', () => {
         expect(text).toContain('TOTAL DUE');
     });
 
+    it('prints the same service-level figures on page 1 and in Attachment 1', async () => {
+        /* ── TWO TABLES, ONE ARRAY, AND A COUNTER THAT IS NOT RESET.
+         *
+         * The document states the service-level split twice: on page 1
+         * under the total, and again in Attachment 1 beside the rates. Both
+         * loop `byServiceType`, but only the page 1 loop adds up the Total
+         * -- the attachment reuses the running count from page 1 rather
+         * than its own. It is correct today precisely because nothing has
+         * been added between them, which is not a property that survives
+         * the next table somebody puts on page 1.
+         *
+         * 4 December 2026: an invoice was read as saying 4,044 deliveries
+         * in one of these tables against 4,204 elsewhere on the same
+         * document. It was not this -- the renderer prints one array twice
+         * -- and the figure was wrong before it arrived. Asserted anyway,
+         * because the question "can these two disagree" cost an afternoon
+         * and should cost nothing the next time it is asked. */
+        const text = textOf(render());
+        const rows = [['Ad hoc', '2'], ['Scheduled', '3,312'], ['STAT', '7']];
+        for (const [label, count] of rows) {
+            expect(text.match(new RegExp(`${label}\n${count.replace('.', '\.')}\n`, 'g')),
+                `${label} should be stated identically in both tables`).toHaveLength(2);
+        }
+        /* And both Totals, which is the figure a reader adds up to check --
+           three times on the document since 4 December 2026, because the
+           By outcome table on page 1 now totals the same 3,321 so the two
+           tables can be read against each other. */
+        expect(text.match(/3,321/g), 'the delivery total, three times').toHaveLength(3);
+    });
+
     it('writes the zones and service levels the way the contract does', async () => {
         /* The rows come back as `zone 1` and `adhoc`, which is right for a
            column name and wrong on a document going to a hospital. */
@@ -1316,36 +1346,74 @@ describe('the invoice template', () => {
          * ITEM, so the $5,886.00 beside it is 654 x $9.00. Somebody
          * checking the row did 308 x something, got the wrong answer, and
          * asked whether the invoice was right.
+         *
+         * ── AND THE DELIVERY COUNT CAME BACK BESIDE IT, 4 December 2026.
+         * Dropping it, and leaving the Total without a quantity, was the
+         * right correction and only half of one. The next reader added the
+         * two quantity cells anyway -- 3,944 deliveries + 223 items on a
+         * real invoice -- read the 4,167 as the Scheduled figure in the
+         * table below, and arrived at a grand total of 4,204 against the
+         * 4,044 the document states. There was nothing on the page to
+         * stop it, because the cell that would have was empty.
+         *
+         * So the undelivered row states both: the items, first, because
+         * the cell is right-aligned and the amount beside it multiplies
+         * them, and the deliveries in brackets after. The Total counts
+         * deliveries, which is the only unit the two rows share, and it is
+         * the same figure By service level totals below.
          */
         const text = textOf(render()).replace(/\s+/g, ' ');
 
         expect(text).toContain('By outcome');
         expect(text).toMatch(/Delivered 3,013 deliveries \$54,704\.00/);
-        /* 654 x $9.00 = $5,886.00, and the 654 is the figure on the line. */
-        expect(text).toMatch(/Undelivered, at \$9\.00 per item 654 items \$5,886\.00/);
-        /* THE DELIVERY COUNT IS NOT IN THIS COLUMN ANY MORE. 308 was the
-           number of failed deliveries and it is a real figure, but beside
-           an amount built from items it is the wrong one, and it is the
-           one a reader reached for. */
-        expect(text).not.toMatch(/Undelivered[^$]*\b308\b/);
-        /* And THIS table's total carries no quantity: 3,013 deliveries
-           plus 654 items is not a number. $54,704.00 + $5,886.00 =
-           $60,590.00.
+        /* 654 x $9.00 = $5,886.00, and the 654 leads the cell, because it
+           is the figure the amount beside it is built from. */
+        expect(text).toMatch(/Undelivered, at \$9\.00 per item 654 items \(308 deliveries\) \$5,886\.00/);
+        /* AND THE COLUMN ADDS UP. 3,013 + 308 = 3,321, stated, so a reader
+           checking the quantities has an answer to check against instead
+           of a blank cell to fill in. $54,704.00 + $5,886.00 = $60,590.00.
 
-           Scoped to the span between the two table headings, because the
-           first attempt asserted "Total 3,321" was absent from the whole
-           page and failed -- on the By service level table below, which
-           totals deliveries and is entitled to. That is the delivery count
-           still being on the document, which is the thing that made it
-           safe to drop here. */
+           Scoped to the span between the two table headings, because By
+           service level below totals the same 3,321 -- which is the whole
+           point of stating it here, and would make a page-wide assertion
+           meaningless. */
         const outcomeTable = text.slice(text.indexOf('By outcome'), text.indexOf('By service level'));
-        expect(outcomeTable).toMatch(/Total \$60,590\.00/);
-        expect(outcomeTable).not.toMatch(/Total 3,321/);
-        /* And it is still on the page, once, where it means something. */
+        expect(outcomeTable).toMatch(/Total 3,321 deliveries \$60,590\.00/);
+        /* The two tables agree, which is the property the reading of 4,204
+           assumed was absent. */
         expect(text).toMatch(/By service level[\s\S]*Total 3,321/);
+        /* And the sum nobody can use is NOT on the page: 3,013 + 654. */
+        expect(outcomeTable).not.toContain('3,667');
         /* And the prose it replaced is gone, rather than sitting beside it
            saying the same thing in a quieter voice. */
         expect(text).not.toContain('Included above');
+    });
+
+    it('says the item count is not a figure to add', async () => {
+        /* The note under the table is where a reader who added the two
+           quantity cells would have been stopped, and on 4 December 2026
+           it did not say anything that would have stopped them. */
+        const text = textOf(render()).replace(/\s+/g, ' ');
+        expect(text).toMatch(/Total above counts deliveries/);
+        expect(text).toMatch(/agrees with By service level below/);
+        expect(text).toMatch(/not a figure to add/);
+    });
+
+    it('leaves the brackets off when nothing was undelivered', async () => {
+        /* "0 items (0 deliveries)" on a fortnight where every delivery
+           arrived is three figures of noise. */
+        const text = textOf(render({
+            byOutcome: {
+                delivered: { count: 3321, cents: 6059000 },
+                undelivered: { count: 0, items: 0, cents: 0 },
+            },
+            dryRuns: { count: 0, items: 0, cents: 0 },
+        })).replace(/\s+/g, ' ');
+        const outcomeTable = text.slice(text.indexOf('By outcome'), text.indexOf('By service level'));
+        expect(outcomeTable).toMatch(/0 items \$0\.00/);
+        expect(outcomeTable).not.toContain('(0 deliveries)');
+        /* And the Total still states the count, which is now all of it. */
+        expect(outcomeTable).toMatch(/Total 3,321 deliveries/);
     });
 
     it('says what an undelivered delivery is, beside the figure for it', async () => {
