@@ -115,6 +115,9 @@ export interface PodData {
     photo: {
         available: boolean; note: string; bytes?: Buffer | undefined;
         contentType?: string | undefined; takenAt?: string | undefined;
+        /** 'courier_form' or 'doorstep'. Optional because this document does
+         *  not use it; see where attachPhotos sets it. */
+        kind?: string | undefined;
     };
     /** Identification, where the pharmacy stamped the form ID Required. */
     idPhoto?: { bytes?: Buffer | undefined; contentType?: string | undefined; takenAt?: string | undefined } | undefined;

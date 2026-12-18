@@ -45,6 +45,10 @@ export const ATTEMPT_KIND = ['exception'] as const;
 
 export interface StoredPhoto {
     id: number;
+    /** Which kind the row actually was, where the caller asked for more than
+     *  one. Absent from the collection-form lookup, which joins through
+     *  custody_events and does not need it. */
+    kind?: string;
     key: string;
     contentType: string;
     /** When the photograph reached us, from `files.created_at`.
@@ -74,7 +78,7 @@ export async function storedPhoto(
 ): Promise<StoredPhoto | null> {
     const list = kinds.map(() => '?').join(',');
     const rs = await client.execute({
-        sql: `SELECT id, s3_key, content_type, created_at FROM files
+        sql: `SELECT id, kind, s3_key, content_type, created_at FROM files
               WHERE project_id = ? AND order_id = ? AND kind IN (${list}) AND status = 'stored'
               ORDER BY id DESC LIMIT 1`,
         args: [projectId, orderId, ...kinds],
@@ -82,7 +86,7 @@ export async function storedPhoto(
     const row = rs.rows[0];
     return row
         ? {
-            id: Number(row['id']), key: String(row['s3_key']),
+            id: Number(row['id']), kind: String(row['kind']), key: String(row['s3_key']),
             contentType: String(row['content_type']), takenAt: String(row['created_at'] ?? ''),
         }
         : null;
@@ -390,6 +394,12 @@ export async function attachPhotos(
                from the fetch rather than the row: a PNG that was re-encoded
                on the way here is a JPEG now. */
             data.photo.contentType = got.contentType;
+            /* WHICH KIND IT WAS. PROOF_KINDS holds two very different things
+               -- a signed delivery sheet and a photograph of a front door --
+               and a caller assembling one combined document has to caption
+               them differently. This document never needed to know, because
+               it prints one photograph under one heading. */
+            data.photo.kind = proof.kind ?? '';
             data.photo.takenAt = proof.takenAt;
         }
 

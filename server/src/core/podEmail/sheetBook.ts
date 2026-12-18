@@ -94,7 +94,22 @@ const CONTENT_WIDTH = PAGE.width - MARGIN * 2;
 
 /** The uploaded kinds that are a sheet. See the header for the exclusions. */
 export const SHEET_KINDS = ['courier_form', 'exception', 'return_form', 'stamped_receipt'] as const;
-export type SheetKind = (typeof SHEET_KINDS)[number];
+
+/* AND THE DOORSTEP, WHICH IS NOT A SHEET AND IS STILL EVIDENCE.
+ *
+ * The daily email carries sheets alone, and bookBuilder.ts filters to
+ * SHEET_KINDS so a door photograph never reaches it. The client portal's
+ * export is a different document: it replaced a per-delivery proof that DID
+ * print the doorstep, and a delivery whose only evidence is a photograph of
+ * the door would otherwise appear in the index with nothing behind it.
+ *
+ * So the renderer knows the kind and the callers decide. It is listed last
+ * because a signed sheet outranks a photograph of a porch wherever both
+ * exist. */
+export const BOOK_KINDS = [...SHEET_KINDS, 'doorstep'] as const;
+/* Widened to BOOK_KINDS on 17 December 2026. bookBuilder.ts still filters
+   the daily email to SHEET_KINDS, so nothing the email sends changed. */
+export type SheetKind = (typeof BOOK_KINDS)[number];
 
 /* What each page is called. Named for the DOCUMENT rather than the outcome,
    which is the lesson pod.ts records at its own photoPage calls: a caption
@@ -104,6 +119,7 @@ const HEADING: Record<SheetKind, string> = {
     exception: 'Signed sheet for the attempt',
     return_form: 'Signed sheet for the return',
     stamped_receipt: 'Stamped receipt, controlled item',
+    doorstep: 'Photograph at the door',
 };
 
 export interface SheetSource {
@@ -151,6 +167,10 @@ export interface BookOrder {
     failureReason: string;
     /** Whether an identification photograph exists, never the photograph. */
     hasIdPhoto: boolean;
+    /** The patient and where it went, for the index. Printed only when
+     *  BookMeta.withPatientNames is set -- see the note on the index row. */
+    patientName?: string | undefined;
+    address?: string | undefined;
 }
 
 export interface BookMeta {
@@ -161,6 +181,26 @@ export interface BookMeta {
     /** Set only when a day had to be split for size; 1-based. */
     part?: number;
     parts?: number;
+    /** Name the patient and the address on each index row. The client
+     *  portal's export sets this; the daily email does not.
+     *
+     *  The export also carried the captured signature and the chain of
+     *  custody for about an hour on 17 December 2026, under the heading
+     *  "SIGNED FOR, AND THE CHAIN OF CUSTODY". It was taken out again the
+     *  same day: the delivery sheet is a signed piece of paper, so a second
+     *  signature beside a photograph of the first one proved nothing the
+     *  page did not already show. The index row is what remains, and it is
+     *  there for a different reason -- see the note where it is drawn. */
+    withPatientNames?: boolean | undefined;
+    /** The spreadsheet that travels with this document, by name.
+     *
+     *  The daily email attaches manifest.csv and the document said so
+     *  outright. The client portal's export carries an .xlsx instead and
+     *  that sentence became a direction to a file that is not in the zip --
+     *  which is worse than saying nothing, because somebody goes looking.
+     *  Defaults to the email's, which is what every caller before 17
+     *  December 2026 meant. */
+    companion?: string | undefined;
 }
 
 /** A sheet that exists but could not be put in the document. */
@@ -188,6 +228,7 @@ const KIND_ORDER: Record<SheetKind, number> = {
     stamped_receipt: 1,
     exception: 2,
     return_form: 3,
+    doorstep: 4,
 };
 
 /** A date as the document writes it: 16 December 2026. */
@@ -236,6 +277,15 @@ export function buildSheetBook(
     /** Sheet index -> the order it belongs to, for the index page. */
     const placed: { orderId: number; kind: SheetKind }[] = [];
 
+    /* EVERY SIZE READ BEFORE ANYTHING IS DRAWN.
+     *
+     * Not for speed -- reading a JPEG header twice costs nothing. The band
+     * below has to go under a delivery's LAST sheet, and a sheet in a format
+     * this cannot draw is not it. Deciding "last" from a list that still
+     * contained sheets which never appear would put the band under a page
+     * that does not exist, which is to say it would drop the signature of
+     * every delivery whose final sheet happened to be a webp. */
+    const prepared: Array<{ sheet: SheetSource; size: { width: number; height: number } }> = [];
     for (const sheet of ordered) {
         const size = imageSize(sheet.bytes);
         if (size === null || size.width <= 0 || size.height <= 0) {
@@ -247,7 +297,10 @@ export function buildSheetBook(
             skipped.push({ orderId: sheet.orderId, kind: sheet.kind, contentType: sheet.contentType });
             continue;
         }
+        prepared.push({ sheet, size });
+    }
 
+    for (const { sheet, size } of prepared) {
         const name = `S${placed.length}`;
         const page = new Page();
         let y = PAGE.height - MARGIN;
@@ -425,7 +478,8 @@ function renderFront(
             `No sheet was uploaded for ${ordersWithoutSheet.length} of these deliveries:`
             + ` ${ordersWithoutSheet.join(', ')}.`
             + ` ${ordersWithoutSheet.length === 1 ? 'It is' : 'They are'} listed in the index below`
-            + ' and in manifest.csv, and the delivery record itself is in the portal.',
+            + ` and in ${meta.companion ?? 'manifest.csv'}, and the delivery record itself is`
+            + ' in the portal.',
         );
     }
     if (skipped.length > 0) {
@@ -481,10 +535,18 @@ function renderFront(
         const at = firstPage.get(o.id);
         page.text(String(o.id), MARGIN, y, { size: 8.5, grey: 0.1 });
         page.text(clip(o.reference, 110), MARGIN + 70, y, { size: 8.5, grey: 0.25 });
+        /* CLIPPED TO THE COLUMN, both of them. The outcome ran into the
+           courier the first time a caller passed a fuller timestamp than
+           the daily email does -- the text simply kept going, because
+           nothing here was stopping it. A column that can be overrun will
+           be, by the next caller with a longer string. */
         page.text(
-            o.status === 'delivered' ? `delivered ${o.completedAt}`
-                : o.status === 'failed' ? `undelivered ${o.completedAt}`
-                    : o.status,
+            clip(
+                o.status === 'delivered' ? `delivered ${o.completedAt}`
+                    : o.status === 'failed' ? `undelivered ${o.completedAt}`
+                        : o.status,
+                94,
+            ),
             MARGIN + 190, y, { size: 8.5, grey: 0.25 },
         );
         page.text(clip(o.driver, 120), MARGIN + 290, y, { size: 8.5, grey: 0.25 });
@@ -493,6 +555,37 @@ function renderFront(
         });
         page.textRight(at === undefined ? '-' : String(at), PAGE.width - MARGIN, y, { size: 8.5, grey: 0.25 });
         y -= 11.5;
+
+        /* ── WHO IT WAS FOR, ON THE INDEX ROW ITSELF.
+         *
+         * On 22 November 2026 the per-delivery documents were renamed to
+         * lead with the patient, because the bundle is extracted next to a
+         * stack of paper waybills and matched against them BY HAND: the
+         * order number is on the screen and not on the paper in any form
+         * somebody reads.
+         *
+         * Replacing those files with one document a day would have thrown
+         * that away -- there is no filename left to carry a name. The sheet
+         * PAGES are captioned with the patient, but a delivery with no sheet
+         * has no page, and those are exactly the rows somebody is hunting
+         * for. So the name goes on the index row, which every delivery has
+         * whether or not anything was photographed.
+         *
+         * A second line rather than a seventh column: six are already on
+         * this width, and a name squeezed into 60 points is a name nobody
+         * can read.
+         *
+         * The daily email leaves it off. It goes to the pharmacy that
+         * already has the list, and its own header note explains at length
+         * where in this document a patient is named and where deliberately
+         * not. The export goes to somebody holding paper. */
+        if (meta.withPatientNames === true) {
+            const who = [o.patientName?.trim(), o.address?.trim()].filter(Boolean).join('  -  ');
+            if (who !== '') {
+                page.text(clip(who, CONTENT_WIDTH - 10), MARGIN + 12, y, { size: 7.5, grey: 0.45 });
+                y -= 10.5;
+            }
+        }
     }
 
     if (sheetPages === 0) {
