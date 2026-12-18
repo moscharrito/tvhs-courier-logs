@@ -21,6 +21,7 @@ import { slaLabel, billedZone, type OrderRow, type Sla } from './Orders';
 import { CardAnchor, Chip, Context, Panel, Screen, ScreenHeader, Sheet } from '../../app/Glass';
 import { displayName, handleUnder } from '../../lib/people';
 import { CourierPhone } from '../../lib/CourierPhone';
+import { DeleteOrderControl, describeRemoval, type Removed } from './DeleteOrder';
 
 interface Package { id: number; description: string; quantity: number; signatureRequired: boolean; outcome: string }
 
@@ -242,7 +243,14 @@ export function OrderDetail() {
      *
      * Their run is where they came from and where they want to be. */
     const { projects } = useAuth();
-    const isCourier = projects.find((p) => p.code === code)?.role === 'courier';
+    const role = projects.find((p) => p.code === code)?.role;
+    const isCourier = role === 'courier';
+    /* ── DISPATCH, matching the server. 694fad1 on 7 November widened
+       deleting an order to `lead` deliberately: the order most in need of
+       removing is the one dispatch has just mistyped. The scope is what
+       limits it -- a lead deletes on the counters their membership names
+       and nowhere else -- and the server enforces that, not this. */
+    const canDelete = role === 'admin' || role === 'lead';
     const backTo = isCourier ? `/projects/${code}/my-run` : `/projects/${code}/orders`;
     const backLabel = isCourier ? 'Back to today' : 'Orders';
     const [order, setOrder] = useState<Detail | null>(null);
@@ -256,6 +264,24 @@ export function OrderDetail() {
         }
     }, [code, orderId]);
     useEffect(() => { void load(); }, [load]);
+
+    const [removed, setRemoved] = useState<string | null>(null);
+    const [removeFailed, setRemoveFailed] = useState<string | null>(null);
+    /* The same sentence the board gives, from the same builder: what went
+       WITH the order is not a constant and only the response knows it. Two
+       screens describing a deletion differently is how somebody comes to
+       believe the photographs survived on one of them. */
+    const remove = useCallback(async () => {
+        setRemoveFailed(null);
+        try {
+            const gone = await api<Removed>(`/api/projects/${code}/uh/orders/${orderId}`, {
+                method: 'DELETE', json: {},
+            });
+            setRemoved(describeRemoval(gone));
+        } catch (err) {
+            setRemoveFailed(err instanceof ApiError ? err.message : 'Could not delete that order.');
+        }
+    }, [code, orderId]);
 
     /* Above every early return. Hooks run in the same order on every render
        or React loses track of which state belongs to which call, and this
@@ -756,6 +782,43 @@ export function OrderDetail() {
             {order.allowed.includes('unassigned')
                 && (order.status === 'failed' || order.status === 'delivered') && (
                 <ReturnToPool code={code} order={order} onDone={load} />
+            )}
+            {/* ── AND THE LAST RESORT, from 18 December 2026.
+                
+                DELETE /orders/:id has always accepted a delivered or failed
+                order -- it reports what went with it rather than refusing.
+                The only control for it was on a BOARD POOL CARD, and a
+                delivered order is not in the pool, so there was no way to
+                reach it from a screen. A driver who marked the wrong stop
+                delivered left a row nobody could remove.
+                
+                RETURNING IT TO THE POOL IS THE ANSWER ALMOST EVERY TIME and
+                is offered above, which is why this sits below it: that one
+                is reversible, keeps the order, and puts the stop back out
+                with another driver. This one ends the record -- the
+                photographs go from the bucket and an invoice is left short
+                a line -- and is for a row that should never have existed,
+                not a mistake about which driver did what. */}
+            {canDelete && removed === null && (
+                <p>
+                    <DeleteOrderControl
+                        orderId={order.id}
+                        recipientName={order.recipientName ?? ''}
+                        status={order.status}
+                        onDelete={remove}
+                    />
+                    {removeFailed !== null && (
+                        <span className="izy-alert error" role="alert">{removeFailed}</span>
+                    )}
+                </p>
+            )}
+            {/* THE ORDER IS GONE, so this page is about nothing. It says what
+                went and sends them back to the list rather than re-reading a
+                row that no longer exists. */}
+            {removed !== null && (
+                <p className="izy-alert ok" role="status">
+                    {removed} <Link to={backTo}>{backLabel}</Link>
+                </p>
             )}
             {page}
         </>
