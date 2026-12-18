@@ -40,6 +40,14 @@
  * it was last week.
  */
 
+
+/* The two readers the PDF writer itself uses to decide what it can draw.
+   Asking them here means "can this be embedded" has ONE answer in the
+   codebase rather than one per caller. core/pdf does not import core/images,
+   so this direction is the only one and there is no cycle. */
+import { jpegInfo } from '../pdf/writer';
+import { decodePng } from '../pdf/png';
+
 /** The long edge a sheet is reduced to, and the quality it is written at.
  *
  *  1,600 px across a form is about 200 dpi on the page: a signature and a
@@ -189,6 +197,123 @@ export async function shrinkSheet(
 
 /** The smallest a sheet is ever reduced to. See the note in shrinkSheet. */
 export const SHEET_FLOOR_EDGE = 1200;
+
+/* ═══════════════════════════════════════════ making it embeddable at all
+ *
+ * ── WHY THIS EXISTS, 18 December 2026.
+ *
+ * A day's proofs came back with 82 of 118 photographs BLANK. Every byte was
+ * present and the right length; the PDF declared `/DeviceRGB` over a
+ * one-channel greyscale stream, and a strict reader handed one channel
+ * after being told there are three does not approximate -- it gives up.
+ *
+ * Fixing that one declaration would have fixed that one day. It would not
+ * have touched the others, and the instruction was to factor in EVERY
+ * scenario rather than the three examples that happened to be shareable. So
+ * the decision moved here, to the ONE point both document routes fetch
+ * through, and the rule is a guarantee rather than a patch: WHAT LEAVES
+ * THIS FUNCTION IS SOMETHING THE WRITER CAN EMBED.
+ *
+ * What was reaching the writer and could not be drawn:
+ *
+ *   1. GREYSCALE JPEG -- the compression rungs added the day before write
+ *      one channel. 82 pages. The reported fault.
+ *   2. WEBP UNDER THE SIZE FLOOR -- the upload path accepts webp and the
+ *      shrinker converts it, but only when the file was big enough to be
+ *      worth shrinking. A small one sailed through as webp, which PDF has
+ *      no filter for, and was dropped.
+ *   3. HEIC -- accepted on upload, and the shrinker never could open it.
+ *      Every iPhone sheet stored that way was a document with no picture.
+ *   4. PROGRESSIVE JPEG -- DCTDecode is specified for BASELINE. Some
+ *      readers draw progressive anyway and others refuse, so it is a page
+ *      that looks right here and is blank on the client's desk.
+ *   5. CMYK JPEG -- four channels, off a scanner rather than a phone.
+ *   6. EXIF ORIENTATION ON A FILE TOO SMALL TO SHRINK -- `.rotate()` is
+ *      applied when a picture is re-encoded and the pass-through skipped
+ *      it. PDF has no idea EXIF exists, so the sheet printed sideways.
+ *      Visible, but not readable, which was the point of sending it.
+ *
+ * NONE OF THESE FAILED LOUDLY. The document said a photograph existed and
+ * then showed white -- worse than refusing to build, and worse than saying
+ * the format cannot be shown, because a reader believes it.
+ */
+
+/** A picture the PDF writer is known to be able to draw. */
+export interface Embeddable {
+    bytes: Buffer;
+    contentType: string;
+    /** False only when nothing could make it embeddable. The caller then
+     *  says so on the page instead of printing an empty frame. */
+    embeddable: boolean;
+}
+
+/** Without the library this is as much as can be told, and it is enough to
+ *  avoid calling something fine when it plainly is not. */
+function plainlyEmbeddable(bytes: Buffer, contentType: string): boolean {
+    if (contentType === 'image/jpeg') {
+        const info = jpegInfo(bytes);
+        return info !== null && !info.progressive && (info.components === 1 || info.components === 3);
+    }
+    if (contentType === 'image/png') return decodePng(bytes) !== null;
+    return false;
+}
+
+/**
+ * Hand back something the PDF writer can embed, converting if it must.
+ *
+ * Cheap in the ordinary case: a baseline three-channel JPEG off a phone is
+ * recognised and returned untouched, with no decode and no second copy of a
+ * patient's doorstep passing through a transform. Anything else is decoded
+ * once and written out as a baseline JPEG, upright.
+ *
+ * NEVER THROWS, for the reason at the top of modules/uh/pod-photos.ts: a
+ * proof missing its photograph is worth printing, and a 500 in place of one
+ * is not.
+ */
+export async function ensureEmbeddable(bytes: Buffer, contentType: string): Promise<Embeddable> {
+    const mod = sharpModule();
+    if (!mod) {
+        /* The same answer the shrinker gives with no library: do what can
+           be done and be honest about the rest. */
+        return { bytes, contentType, embeddable: plainlyEmbeddable(bytes, contentType) };
+    }
+
+    try {
+        const meta = await mod(bytes, { failOn: 'none' }).metadata();
+        /* Already exactly what the writer wants. The orientation test is
+           the one that catches a small photograph: it is never re-encoded,
+           so this is the only place its EXIF flag is ever read. */
+        const fine = contentType === 'image/jpeg'
+            && meta.format === 'jpeg'
+            && meta.isProgressive !== true
+            && (meta.channels === 1 || meta.channels === 3)
+            && (meta.orientation ?? 1) === 1;
+        if (fine) return { bytes, contentType, embeddable: true };
+
+        /* A PNG the decoder can read is carried losslessly rather than
+           turned into a JPEG: it is usually a screenshot or a scan, where
+           re-compressing text is exactly the wrong thing to do. */
+        if (contentType === 'image/png' && decodePng(bytes) !== null) {
+            return { bytes, contentType, embeddable: true };
+        }
+
+        const out = await mod(bytes, { failOn: 'none' })
+            .rotate()
+            /* Baseline, because that is what DCTDecode promises. sharp
+               writes baseline unless asked otherwise; saying so here stops
+               somebody later turning progressive on for the web and taking
+               the documents down with it. */
+            .jpeg({ quality: SHEET_QUALITY, progressive: false })
+            .toBuffer();
+        return { bytes: out, contentType: 'image/jpeg', embeddable: true };
+    } catch {
+        /* HEIC with no codec compiled in lands here, and so does a
+           truncated upload. The page then says the format could not be
+           shown, which is true and is not a blank frame. */
+        return { bytes, contentType, embeddable: plainlyEmbeddable(bytes, contentType) };
+    }
+}
+
 
 /** The ladder walked when a target is given, easiest first. */
 const HARDER: ReadonlyArray<{ edge: number; quality: number; grey: boolean }> = [

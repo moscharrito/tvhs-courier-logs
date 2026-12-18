@@ -11,7 +11,7 @@
  * they are not what we expected. */
 
 import { describe, it, expect } from 'vitest';
-import { buildPdf, jpegSize, Page } from '../src/core/pdf/writer.ts';
+import { buildPdf, jpegSize, jpegInfo, Page } from '../src/core/pdf/writer.ts';
 
 /* A one-pixel JPEG. Enough to have a real start-of-frame marker to read. */
 const JPEG = Buffer.from(
@@ -20,6 +20,11 @@ const JPEG = Buffer.from(
     + 'AAAAAAAAAAAACf/EABQQAQAAAAAAAAAAAAAAAAAAAAD/2gAIAQEAAD8AKp//2Q==', 'base64');
 
 const asText = (pdf) => pdf.toString('latin1');
+
+/* Optional, exactly as it is in production: the shrinker is skipped when it
+   will not load, and so are the tests that need a real encoder's output. */
+let sharp = null;
+try { sharp = (await import('sharp')).default; } catch { /* not installed */ }
 
 describe('reading a JPEG', () => {
     it('finds the size in the start-of-frame marker', () => {
@@ -43,6 +48,61 @@ describe('reading a JPEG', () => {
         /* A zero length would step nowhere and spin. */
         const bad = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00]);
         expect(jpegSize(bad)).toBeNull();
+    });
+});
+
+describe('the colourspace it is declared with', () => {
+    /* ── THE BUG THIS EXISTS FOR, 18 December 2026.
+     *
+     * The embed path declared `/ColorSpace /DeviceRGB` for every JPEG. That
+     * was true of every photograph for eighteen months, because they all
+     * came off a phone with three channels.
+     *
+     * On 17 December the shrinker gained greyscale rungs so a heavy day
+     * could be compressed to fit rather than refused, and those write ONE
+     * channel. A reader handed one channel after being told there are three
+     * does not approximate -- it gives up, and the page comes out blank.
+     * 82 of the 118 proofs in the first real export after that change were
+     * blank. Every byte was present and correct; the one number saying how
+     * to read them was wrong.
+     *
+     * Built with sharp rather than pasted as base64 so the fixture is a real
+     * encoder's output, which is what the live path will hand it. */
+    const pixels = () => ({
+        create: { width: 8, height: 8, channels: 3, background: { r: 120, g: 90, b: 40 } },
+    });
+
+    it.runIf(sharp)('says DeviceGray for a one-channel JPEG', async () => {
+        const grey = await sharp(pixels()).greyscale().toColourspace('b-w').jpeg().toBuffer();
+        expect(jpegInfo(grey).components, 'the fixture really is one channel').toBe(1);
+
+        const page = new Page();
+        page.image('Ph0', 54, 400, 200, 150);
+        const pdf = buildPdf([page], { title: 'Proof' }, new Date(), [{ name: 'Ph0', bytes: grey }])
+            .toString('latin1');
+        expect(pdf).toContain('/ColorSpace /DeviceGray');
+        expect(pdf).not.toContain('/ColorSpace /DeviceRGB');
+    });
+
+    it.runIf(sharp)('still says DeviceRGB for a three-channel one', async () => {
+        const colour = await sharp(pixels()).jpeg().toBuffer();
+        expect(jpegInfo(colour).components).toBe(3);
+
+        const page = new Page();
+        page.image('Ph0', 54, 400, 200, 150);
+        const pdf = buildPdf([page], { title: 'Proof' }, new Date(), [{ name: 'Ph0', bytes: colour }])
+            .toString('latin1');
+        expect(pdf).toContain('/ColorSpace /DeviceRGB');
+    });
+
+    it.runIf(sharp)('reads progressive off the frame marker', async () => {
+        /* Not embedded differently -- DCTDecode is specified for baseline,
+           so the shrinker re-encodes these instead. This asserts only that
+           the reader can tell, which is what that decision rests on. */
+        const prog = await sharp(pixels()).jpeg({ progressive: true }).toBuffer();
+        const base = await sharp(pixels()).jpeg({ progressive: false }).toBuffer();
+        expect(jpegInfo(prog).progressive).toBe(true);
+        expect(jpegInfo(base).progressive).toBe(false);
     });
 });
 

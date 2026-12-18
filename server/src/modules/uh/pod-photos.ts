@@ -25,7 +25,7 @@
 import type { Client } from '@libsql/client';
 import type { FileStorage } from '../../core/files/storage';
 import type { PodData } from './pod';
-import { shrinkSheet } from '../../core/images/shrink';
+import { shrinkSheet, ensureEmbeddable } from '../../core/images/shrink';
 
 /** What proves a handover, newest first. The signed paper form replaced the
  *  drawn signature; a doorstep picture proves a drop where nobody answered. */
@@ -360,7 +360,19 @@ export async function fetchPhotoForDocument(
        25 MB by the photographs it is about to fetch. Undefined everywhere
        else, which is the single-encode path the daily email uses. */
     const small = await shrinkSheet(bytes, contentType, targetBytes === undefined ? {} : { targetBytes });
-    return { bytes: small.bytes, contentType: small.contentType };
+    /* ── AND THEN MADE EMBEDDABLE, from 18 December 2026.
+     *
+     * Shrinking and being drawable are different questions, and only the
+     * first was being asked. A picture small enough to skip the shrinker
+     * skipped everything: a webp stayed webp, a sideways photograph stayed
+     * sideways, and a greyscale JPEG went into a PDF that said it was RGB.
+     * 82 of 118 proofs in one day's export were blank.
+     *
+     * This is the single point both document routes fetch through -- see
+     * the note at the top of this file about the copy that drifted -- so
+     * the guarantee belongs here and not in either caller. */
+    const ready = await ensureEmbeddable(small.bytes, small.contentType);
+    return { bytes: ready.bytes, contentType: ready.contentType };
 }
 
 /** Whether a proof photograph exists, asked before the document is built,
