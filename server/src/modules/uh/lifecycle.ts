@@ -125,10 +125,35 @@ export const EVENT_RULES: Record<CustodyEventType, EventRule> = {
          * reads the status and a `ready` order is provisional -- which is
          * the point of doing it, and is why the reason is demanded below.
          *
-         * NOT FROM `picked_up`. Nobody asked for it and it is the one
-         * state where the medication is in a van rather than at a counter
-         * or a door, so returning it to the pool would describe a handover
-         * that has to happen in the physical world first.
+         * FROM `picked_up` TOO, from 18 December 2026 -- and the paragraph
+         * this replaces is worth keeping in view, because it was wrong for
+         * a reason that is easy to repeat. It said: not from picked_up,
+         * that is the one state where the medication is in a van. True on
+         * the day it was written, 2 December. But since 3 NOVEMBER the
+         * server has written `picked_up` ITSELF the moment a courier first
+         * acts on a delivery (order-events.ts): drivers do not record a
+         * collection at all. So `picked_up` stopped meaning "the package is
+         * in the van" a month before that sentence was written, and came
+         * to mean "a driver has opened this stop" -- which is nearly every
+         * assigned stop on the board by mid-morning.
+         *
+         * The effect was that the one button dispatch has for a driver who
+         * goes off shift mid-run answered, for almost every card, "Cannot
+         * record unassigned while the order is picked_up". The screen said
+         * Assigned; the row said picked_up; the rule read the row. Reported
+         * three times on 18 December before the cause was seen.
+         *
+         * THE PHYSICAL CONCERN IS REAL AND IS NOT THE RULE'S TO ENFORCE.
+         * Whether the medication is at the counter or in a van is something
+         * the person pressing the button knows and the database does not.
+         * The pull-back clears the pickup columns (below) so the row is
+         * true again -- "nobody has collected this" -- and the next driver
+         * collects it from wherever it actually is. The custody chain keeps
+         * the first pickup; nothing is lost.
+         *
+         * NO REASON IS DEMANDED HERE. That rule (further down) protects a
+         * driver's PAY and an invoice line, and both attach to a finished
+         * stop. A stop in progress has neither.
          *
          * ROLES SPELLED OUT RATHER THAN `STAFF`. That constant still reads
          * ['admin', 'ops_manager', 'dispatcher'] and both of those last
@@ -139,7 +164,7 @@ export const EVENT_RULES: Record<CustodyEventType, EventRule> = {
          * and never consults this list, which is why nobody noticed. This
          * one event is named correctly here; the constant is still wrong
          * and is not this change's to quietly widen. */
-        from: ['assigned', 'failed', 'delivered'], to: 'ready',
+        from: ['assigned', 'picked_up', 'failed', 'delivered'], to: 'ready',
         roles: ['admin', 'lead'], requires: [],
         describes: 'Taken back off a courier and returned to the pool.',
     },
@@ -629,13 +654,24 @@ export function applyEvent(
              * at it. A stop whose medication went back to the counter is
              * also exactly the one that can safely go out again, because
              * the next driver collects it from that counter. */
+            /* THE PICKUP COLUMNS GO FOR A STOP IN PROGRESS AS WELL, from 18
+               December 2026, for the same reason as above: a `ready` row
+               still carrying a pickup time and a collector's name describes
+               a collection the status says has not happened. The next
+               `picked_up` event rewrites all of them, including the STAT
+               pickup clock -- which is why `pickup_due_at` is cleared with
+               them rather than left to say "one hour from a pickup that
+               was set aside". */
+            if (order.status === 'picked_up' || order.status === 'failed' || order.status === 'delivered') {
+                set['arrived_at'] = null;
+                set['pickup_at'] = null;
+                set['picked_up_by'] = '';
+                set['pickup_due_at'] = null;
+            }
             if (order.status === 'failed' || order.status === 'delivered') {
                 set['delivered_at'] = null;
                 set['received_by'] = '';
                 set['failure_reason'] = '';
-                set['arrived_at'] = null;
-                set['pickup_at'] = null;
-                set['picked_up_by'] = '';
             }
             break;
         case 'picked_up': {

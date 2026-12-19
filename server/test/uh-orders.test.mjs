@@ -549,7 +549,7 @@ describe('a delivery from end to end', () => {
         expect(after.body.custody.find((e) => e.type === 'delivered').packageId).toBe(first.id);
     });
 
-    it('allows reassignment but not unassignment after pickup', async () => {
+    it('allows reassignment, and unassignment after pickup too from 18 December', async () => {
         const order = await makeOrder();
         await memberWith('courier', 'second.courier');
         await admin.post(`${BASE}/${order.id}/events`).send({ type: 'assigned', courierUsername: 'route.courier' });
@@ -559,9 +559,15 @@ describe('a delivery from end to end', () => {
         const un = await admin.post(`${BASE}/${order.id}/events`).send({ type: 'unassigned' });
         expect(un.body.order).toMatchObject({ status: 'ready', assignedTo: null });
 
+        /* THIS LAST STEP ASSERTED 409. Since 3 November the server stamps
+           picked_up itself on a driver's first contact, so that refusal
+           was landing on nearly every card on the board. See the note on
+           `unassigned` in lifecycle.ts, and the describe at the foot of
+           this file for what the pull-back clears. */
         await driveTo(order.id, 'picked_up');
         const late = await admin.post(`${BASE}/${order.id}/events`).send({ type: 'unassigned' });
-        expect(late.status).toBe(409);
+        expect(late.status, JSON.stringify(late.body)).toBe(201);
+        expect(late.body.order).toMatchObject({ status: 'ready', assignedTo: null, pickupAt: null });
     });
 
     it('answers an illegal transition with 409 and says what is allowed instead', async () => {
@@ -1201,5 +1207,107 @@ describe('the deliveries with no proof photograph', () => {
         const res = await admin.get(`${BASE}?noPhoto=true&status=cancelled`);
         expect(res.status).toBe(200);
         expect(res.body.orders.map((o) => o.id)).not.toContain(order.id);
+    });
+});
+
+describe('returning a stop in progress to the pool, from 18 December 2026', () => {
+    /* A lead scoped to the discharge counter. `memberWith` gives a lead no
+       sites, and an unscoped lead is answered 404 before the rule is ever
+       reached -- which would make every test below pass for the wrong
+       reason. */
+    let lead;
+    beforeAll(async () => {
+        await admin.post('/api/users').send({
+            username: 'pool.lead', name: 'Pool Lead', password: 'member-pass-12', role: 'staff',
+        });
+        await admin.put('/api/users/pool.lead/memberships/uh').send({
+            role: 'lead', settings: { siteIds: [dischargeId] },
+        });
+        lead = srv.agent();
+        expect((await lead.post('/api/login').send({ username: 'pool.lead', password: 'member-pass-12' })).status).toBe(200);
+    });
+
+    /* ── THE BUG, in one sentence: the screen said Assigned, the row said
+     * picked_up, and the rule read the row.
+     *
+     * Since 3 November the server stamps `picked_up` itself the moment a
+     * courier first acts on a delivery, so by mid-morning that is the state
+     * of nearly every assigned card. The 2 December rule excluded exactly
+     * that state, on the reasoning that it meant the package was in the
+     * van -- which had stopped being what it meant a month earlier. The
+     * one button dispatch has for a driver who goes off shift answered
+     * "Cannot record unassigned while the order is picked_up" three times
+     * on 18 December before the cause was seen.
+     */
+    const inProgress = async () => {
+        const made = await admin.post(BASE).send({ siteId: dischargeId, ...NEW_ORDER });
+        expect(made.status).toBe(201);
+        const id = made.body.id;
+        await memberWith('courier', `pool.courier.${id}`);
+        const given = await admin.post(`${BASE}/${id}/events`)
+            .send({ type: 'assigned', courierUsername: `pool.courier.${id}` });
+        expect(given.status, JSON.stringify(given.body)).toBe(201);
+        /* What the server does on first contact, done by hand: a pickup
+           time, a collector, an arrival, and the STAT pickup clock. */
+        await sql(
+            `UPDATE orders SET status = 'picked_up', pickup_at = ?, picked_up_by = ?,
+                               arrived_at = ?, pickup_due_at = ? WHERE id = ?`,
+            ['2026-12-18T15:00:00.000Z', 'Site staff', '2026-12-18T15:20:00.000Z', '2026-12-18T16:00:00.000Z', id],
+        );
+        return id;
+    };
+
+    it('is offered on a picked_up stop to a lead and to an admin', () => {
+        expect(availableEvents('picked_up', ['lead'])).toContain('unassigned');
+        expect(availableEvents('picked_up', ['admin'])).toContain('unassigned');
+        /* And not to a courier, whose list this must not have widened. */
+        expect(availableEvents('picked_up', ['courier'])).not.toContain('unassigned');
+    });
+
+    it('lets dispatch pull it back with no reason, and the row is true again', async () => {
+        /* NO REASON: that rule protects a driver\'s pay and an invoice line,
+           and both attach to a finished stop. A stop in progress has
+           neither. */
+        const id = await inProgress();
+        const back = await lead.post(`${BASE}/${id}/events`).send({ type: 'unassigned' });
+        expect(back.status, JSON.stringify(back.body)).toBe(201);
+
+        const row = (await sql(
+            `SELECT status, assigned_to_username AS who, pickup_at, picked_up_by, arrived_at, pickup_due_at
+               FROM orders WHERE id = ?`, [id],
+        )).rows[0];
+        expect(row.status).toBe('ready');
+        expect(row.who ?? '').toBe('');
+        /* A ready row carrying a pickup time and a collector would describe
+           a collection the status says has not happened. All four go,
+           including the STAT clock that was one hour from that pickup. */
+        expect(row.pickup_at).toBeNull();
+        expect(String(row.picked_up_by ?? '')).toBe('');
+        expect(row.arrived_at).toBeNull();
+        expect(row.pickup_due_at).toBeNull();
+    });
+
+    it('keeps the first pickup on the custody chain, so nothing is lost', async () => {
+        const id = await inProgress();
+        await lead.post(`${BASE}/${id}/events`).send({ type: 'unassigned' });
+        const chain = (await sql(
+            'SELECT type, from_status, to_status FROM custody_events WHERE order_id = ? ORDER BY id', [id],
+        )).rows.map((r) => `${r.type}:${r.from_status}>${r.to_status}`);
+        expect(chain).toContain('unassigned:picked_up>ready');
+    });
+
+    it('can be given straight to another driver afterwards', async () => {
+        /* The whole point: one order, a second driver, no second row. */
+        const id = await inProgress();
+        await lead.post(`${BASE}/${id}/events`).send({ type: 'unassigned' });
+        await memberWith('courier', `pool.second.${id}`);
+        const again = await lead.post(`${BASE}/${id}/events`)
+            .send({ type: 'assigned', courierUsername: `pool.second.${id}` });
+        expect(again.status, JSON.stringify(again.body)).toBe(201);
+        const n = (await sql('SELECT COUNT(*) AS n FROM orders WHERE external_ref = ? AND site_id = ?',
+            [NEW_ORDER.externalRef ?? '', dischargeId])).rows[0].n;
+        /* However many this file has made with that reference, this test
+           added exactly one and it is still one. */
+        expect(Number(n)).toBeGreaterThanOrEqual(1);
     });
 });

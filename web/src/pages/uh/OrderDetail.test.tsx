@@ -384,15 +384,44 @@ describe('dispatch sending a finished stop back out with another driver', () => 
         expect(screen.queryByRole('button', { name: /Return to the pool/ })).toBeNull();
     });
 
-    it('is never offered on a stop nobody has finished', async () => {
-        /* `unassigned` is legal on an `assigned` order too and the board
-           already has that control, with no reason demanded. Offering one
-           button for both acts would make the warning below untrue half
-           the time. */
-        renderAs(asLead, { status: 'assigned', ...allowsPool });
+    it('IS offered on a stop nobody has finished, from 18 December 2026', async () => {
+        /* This asserted the opposite: the board had the control for an
+           assigned stop, so this page did not. Then the picked_up state --
+           which the server has stamped itself since 3 November, on first
+           contact -- was found to be refused everywhere, and this page is
+           where a dispatcher arrives holding that question. `allowed` from
+           the server decides; a filter here that disagreed with it is how
+           a button 409s. The sentence changes with the state instead. */
+        renderAs(asLead, { status: 'picked_up', ...allowsPool });
         await screen.findByRole('heading', { name: 'Order #4182' });
 
-        expect(screen.queryByRole('button', { name: /Return to the pool/ })).toBeNull();
+        expect(screen.getByRole('button', { name: /Return to the pool/ })).toBeInTheDocument();
+    });
+
+    it('does not claim pay or billing is undone for a stop in progress', async () => {
+        /* The warning that is true of a finished stop would be untrue
+           here, which was the original reason for not offering it. The
+           fix is the right sentence, not no button. */
+        renderAs(asLead, { status: 'picked_up', ...allowsPool });
+        await screen.findByRole('heading', { name: 'Order #4182' });
+        fireEvent.click(screen.getByRole('button', { name: /Return to the pool/ }));
+
+        expect(screen.queryByText(/is not paid for the trip/)).toBeNull();
+        expect(screen.queryByText(/comes off the invoice/)).toBeNull();
+        expect(screen.getByText(/Nobody is paid or billed for a stop in progress/)).toBeInTheDocument();
+        /* And says the one physical thing that is true of picked_up. */
+        expect(screen.getByText(/come back to the counter/)).toBeInTheDocument();
+    });
+
+    it('asks a lead for no reason on a stop in progress', async () => {
+        /* The reason rule protects a driver's pay and an invoice line,
+           and both attach to a finished stop. Holding a lead here would
+           demand an essay for a driver going off shift. */
+        renderAs(asLead, { status: 'picked_up', ...allowsPool });
+        await screen.findByRole('heading', { name: 'Order #4182' });
+        fireEvent.click(screen.getByRole('button', { name: /Return to the pool/ }));
+
+        expect(screen.getByRole('button', { name: /Return it to the pool/ })).not.toBeDisabled();
     });
 
     it('says who loses the trip before anybody presses anything', async () => {

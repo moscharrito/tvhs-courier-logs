@@ -416,19 +416,29 @@ describe('moving an order between lanes', () => {
         expect((await admin.get(`${RUNS}/${from.id}`)).body.stops.map((s) => s.orderId)).toEqual([order.id]);
     });
 
-    it('will not move a package the courier is already carrying, and changes nothing', async () => {
+    it('moves a picked-up stop to another run, and the pickup goes with the old run, from 18 December 2026', async () => {
+        /* Until 18 December this test said the opposite: a picked_up stop
+           could not be moved. Since 3 November the server stamps picked_up
+           itself on a driver's first contact, so by mid-morning nearly every
+           card is picked_up underneath "Assigned" and the refusal met
+           dispatch on almost any move. A move is return-to-pool followed by
+           assign, and return-to-pool now accepts picked_up (lifecycle.ts),
+           so this follows; refusing it here would only send dispatch through
+           two clicks to meet the same end. Whether the package is physically
+           in a van is the dispatcher's to know. */
         const order = await makeOrder();
         const from = await makeRun({ orderIds: [order.id] });
         await admin.post(`${ORDERS}/${order.id}/events`).send({ type: 'picked_up', signedName: 'Tech' });
         const to = await makeRun({ courierUsername: 'bo.courier' });
 
         const res = await admin.post(`${RUNS}/${to.id}/stops`).send({ orderIds: [order.id], allowMove: true });
-        expect(res.status).toBe(409);
-        expect(res.body.rejected[0].error).toMatch(/cannot be moved/);
-        // Nothing half-done: still on the old run, still picked up.
-        expect((await admin.get(`${RUNS}/${from.id}`)).body.stops.map((s) => s.orderId)).toEqual([order.id]);
-        expect((await admin.get(`${ORDERS}/${order.id}`)).body.status).toBe('picked_up');
-        expect((await admin.get(`${RUNS}/${to.id}`)).body.stops).toEqual([]);
+        expect(res.status, JSON.stringify(res.body)).toBe(200);
+        expect(res.body.rejected).toEqual([]);
+        expect(res.body.stops.map((s) => s.orderId)).toEqual([order.id]);
+        // Off the old run, on the new one, assigned afresh with the old pickup cleared.
+        expect((await admin.get(`${RUNS}/${from.id}`)).body.stops).toEqual([]);
+        const after = (await admin.get(`${ORDERS}/${order.id}`)).body;
+        expect(after).toMatchObject({ status: 'assigned', assignedTo: 'bo.courier', pickupAt: null });
     });
 
     it('closes the gap on the run it left', async () => {

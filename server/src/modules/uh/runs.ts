@@ -378,8 +378,10 @@ export function createRunsRouter(
                 };
             }
             /* Moving: unassign from the old run first. If that transition is
-             * refused (the courier already has the package) nothing is
-             * changed, and the order stays where it is. */
+             * refused nothing is changed, and the order stays where it is.
+             * Since 18 December a picked_up stop moves too: the server stamps
+             * picked_up on first contact, so refusing it met dispatch on
+             * nearly every card. See the unassigned rule in lifecycle.ts. */
             try {
                 await recordOrderEvent(client, {
                     projectId, order, actor: actorOf(req),
@@ -547,14 +549,25 @@ export function createRunsRouter(
         const rs = await client.execute({ sql: 'SELECT * FROM orders WHERE project_id = ? AND id = ?', args: [projectId, orderId] });
         const order = Object.fromEntries(Object.entries(rs.rows[0]!)) as unknown as OrderStateRow & { status: string };
 
-        /* Unassigning is refused once the courier has the package: taking the
-         * stop off the board would not take it out of the van. The order has
-         * to be delivered, failed, or returned first. */
+        /* THE SENTENCE THAT STOOD HERE said unassigning is refused once the
+         * courier has the package. It described the lifecycle rule as it
+         * was on 2 December; the rule changed on 18 December and the reason
+         * is written above `unassigned` in lifecycle.ts -- in short, the
+         * server has stamped `picked_up` itself since 3 November, so the
+         * refusal was landing on nearly every card. lifecycle.ts decides;
+         * this comment no longer pretends to.
+         *
+         * THE ADMIN EXEMPTION FROM THE REASON RULE IS PASSED HERE TOO. It
+         * was threaded through POST /orders/:id/events the same day and
+         * this is the OTHER door to the same event -- the board's button --
+         * so without it an administrator was exempt on one screen and
+         * asked on the other. */
         try {
             await recordOrderEvent(client, {
                 projectId, order, actor: actorOf(req),
                 settings: resolveSettings(req.project!.settings),
                 event: { type: 'unassigned', at: new Date() },
+                reasonNotRequired: roleOf(req) === 'admin',
             });
         } catch (err) {
             if (err instanceof TransitionError) {
