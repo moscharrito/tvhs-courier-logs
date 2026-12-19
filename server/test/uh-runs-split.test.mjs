@@ -738,11 +738,11 @@ describe('the texts a round sends when it is built', () => {
                late in the day carries one past midnight, and a patient
                was texted "arriving by 3:48 AM". No time of any kind
                reaches a patient from this message now. */
-            expect(body, body).toContain('arriving in 2-4 hours');
+            expect(body, body).toContain('is bringing it today');
             expect(body, body).not.toMatch(/\d{1,2}:\d{2} (AM|PM)/);
             /* The sender's own name leads. Not a regex on one word: the
                default company is three of them. */
-            expect(body, body).toContain('has a delivery for you today');
+            expect(body, body).toContain('has your med Order');
             /* ── A NUMBER, NOT A PROMISE TO CALL, SINCE 26 NOVEMBER 2026.
                Both would not fit under 160 characters and the number is
                the half a patient can act on. It is the dispatch line
@@ -750,7 +750,7 @@ describe('the texts a round sends when it is built', () => {
                is also true of all 41 on the live contract. And since 28
                November it says what ringing it is for. */
             expect(body, body).toMatch(
-                /is bringing it, call or text to reschedule: \(210\) 555-0100/,
+                /is bringing it today, call or text to give driver special instructions: \(210\) 555-0100/,
             );
             expect(body, body).not.toContain('will call about');
             /* No opt-out line since 22 November. STOP still works -- Twilio
@@ -801,7 +801,7 @@ describe('the texts a round sends when it is built', () => {
         const rows = await queued();
         expect(rows.length).toBe(before + 2);
         for (const r of rows.slice(-2)) {
-            expect(String(r.body)).toContain('arriving in 2-4 hours');
+            expect(String(r.body)).toContain('is bringing it today');
         }
     });
 

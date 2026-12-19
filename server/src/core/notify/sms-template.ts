@@ -171,9 +171,17 @@ export const STAGES = {
            rather than a bare number: the one thing a patient reading this
            may actually need to do is move the delivery, and a number with
            no verb on it gets rung to ask what the text was about. */
+        /* ── REWORDED 18 DECEMBER 2026 AT THE CLIENT'S REQUEST, verbatim.
+           "today" with no span: the 2-4 hour promise is gone and nothing
+           that reads as a clock remains, so every test that forbids a time
+           in this message still holds. "med" is not on the forbidden list
+           (medication and medicine are, as whole words) and so passes the
+           filter; it is still a word about what the parcel is, on a lock
+           screen, and that was pointed out when the wording was given.
+           131 characters with the sample values, one segment. */
         template:
-            '{company} has a delivery for you today, arriving in 2-4 hours. '
-            + '{driver} is bringing it, call or text to reschedule: {driverPhone}',
+            '{company} has your med Order. '
+            + '{driver} is bringing it today, call or text to give driver special instructions: {driverPhone}',
     },
     picked_up: {
         label: 'On the way',
@@ -215,10 +223,13 @@ export const STAGES = {
            somebody actually needs: they waited in, and nobody came. */
         enabledByDefault: true,
         /* AND THE ONE WHERE A NUMBER IS WORTH MOST. The driver may still be
-           three streets away; "we will be in touch" means tomorrow. */
+           three streets away; "we will be in touch" means tomorrow.
+           "Text", not "Call", since 19 December 2026 at the client's
+           request: a driver at the wheel can read a text at the next stop
+           and cannot take a call. */
         template:
             '{company}: {driver} tried to deliver today and could not complete it. '
-            + 'Call {driverPhone} to arrange another time.',
+            + 'Text {driverPhone} to arrange another time.',
     },
     returned: {
         label: 'Returned to sender',

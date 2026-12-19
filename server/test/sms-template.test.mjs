@@ -15,7 +15,7 @@ import {
 import { DELIVERY_TODAY, noticeFor } from '../src/modules/uh/patient-sms.ts';
 
 describe('the default wording', () => {
-    it('names the driver, promises a span, and says what the number is for', () => {
+    it('names the driver, says today, and says what the number is for', () => {
         /* ── THE WINDOW WENT ON 22 NOVEMBER, THE DEADLINE ON 28 NOVEMBER,
          * AND THE SECOND ONE UNDID PART OF THE FIRST.
          *
@@ -30,7 +30,7 @@ describe('the default wording', () => {
          * puts it after midnight -- a true sentence about a service-level
          * target and an alarming one on a lock screen. A span the business
          * owns replaced it. */
-        expect(DELIVERY_TODAY).toContain('arriving in 2-4 hours');
+        expect(DELIVERY_TODAY).toContain('is bringing it today');
         expect(DELIVERY_TODAY).not.toContain('arriving by');
         /* ── AND THE NUMBER REPLACED THE PROMISE TO CALL, 26 November 2026.
            Both would not fit under 160 characters, and of the two, a number
@@ -38,7 +38,7 @@ describe('the default wording', () => {
            it also says what ringing it achieves -- a bare number gets rung
            to ask what the text was about. */
         expect(DELIVERY_TODAY).toMatch(
-            /Alex is bringing it, call or text to reschedule: \(210\) 555-0143/,
+            /Alex is bringing it today, call or text to give driver special instructions: \(210\) 555-0143/,
         );
         expect(DELIVERY_TODAY).not.toMatch(/will call about/);
         /* And the window is gone rather than merely unused: a template that
@@ -75,7 +75,7 @@ describe('the default wording', () => {
         expect(spec.template).toContain('{driver}');
         /* The span is a literal, so there is no clock behind it to be
            wrong: nothing reads a sequence, a due_at or the time of day. */
-        expect(spec.template).toContain('arriving in 2-4 hours');
+        expect(spec.template).toContain('is bringing it today');
         expect(spec.template).not.toMatch(/\{(time|window|callMinutes)\}/);
     });
 

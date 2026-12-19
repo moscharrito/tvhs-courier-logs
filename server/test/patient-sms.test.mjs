@@ -188,8 +188,8 @@ describe('what a patient is told', () => {
            172 and had been paying that since September with nothing on any
            screen saying so. */
         expect(DELIVERY_TODAY).toBe(
-            'Izy Global Services has a delivery for you today, arriving in 2-4 hours. '
-            + 'Alex is bringing it, call or text to reschedule: (210) 555-0143',
+            'Izy Global Services has your med Order. '
+            + 'Alex is bringing it today, call or text to give driver special instructions: (210) 555-0143',
         );
         expect(DELIVERY_TODAY.length).toBeLessThanOrEqual(160);
     });
@@ -629,7 +629,7 @@ describe('a text at each stage', () => {
         expect(out.sent).toBe(2);
         const bodies = texter.sent.map((t) => String(t.body));
         expect(bodies.some((b) => /your delivery was completed/.test(b))).toBe(true);
-        expect(bodies.some((b) => /has a delivery for you today/.test(b))).toBe(true);
+        expect(bodies.some((b) => /has your med Order/.test(b))).toBe(true);
     });
 });
 
@@ -1127,7 +1127,7 @@ describe('the skips that used to be invisible', () => {
         /* And nothing that looks like a time reached the patient -- the
            guard against rendering `new Date('')` as "Invalid Date". */
         const [row] = await rows('SELECT body FROM patient_messages WHERE order_id = ?', [o.id]);
-        expect(String(row.body), String(row.body)).toContain('arriving in 2-4 hours');
+        expect(String(row.body), String(row.body)).toContain('is bringing it today');
         expect(String(row.body), String(row.body)).not.toContain('Invalid Date');
     });
 
@@ -1182,7 +1182,7 @@ describe('the skips that used to be invisible', () => {
         /* A SPAN, AND NO CLOCK ANYWHERE IN IT. The wording quoted the
            order's due_at until 28 November, which read "arriving by 3:48
            AM" on a STAT released late in the day. */
-        expect(body, body).toContain('arriving in 2-4 hours');
+        expect(body, body).toContain('is bringing it today');
         expect(body, body).not.toMatch(/\d{1,2}:\d{2} (AM|PM)/);
     });
 });
