@@ -48,6 +48,10 @@ export interface RecordOptions {
      *  reads. Optional so existing callers and tests keep working; without it
      *  the notice is written in UTC rather than not written at all. */
     timezone?: string;
+    /** Passed through to applyEvent. The CALLER decides this -- see the note
+     *  on ApplyOptions. This module still does no authorisation; it does not
+     *  look at a role to work this out, it is handed the answer. */
+    reasonNotRequired?: boolean;
 }
 
 /** Insert one custody row. Never updates: the table forbids it. */
@@ -260,6 +264,7 @@ export async function recordOrderEvent(client: Client, opts: RecordOptions): Pro
         },
         event,
         settings,
+        { reasonNotRequired: opts.reasonNotRequired === true },
     );
 
     const sets = Object.keys(applied.set);

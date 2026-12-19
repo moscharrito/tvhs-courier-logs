@@ -115,6 +115,27 @@ async function ordersFor(recipient) {
     }));
 }
 
+/* Made on demand: only the two reason tests need one, and creating a user
+   per test file that does not use it is a cost on every run. */
+let _lead = null;
+const leadAgent = async () => {
+    if (_lead) return _lead;
+    await admin.post('/api/users').send({
+        username: 'ret.lead', name: 'Ret Lead', password: 'ret-lead-pass-1', role: 'driver',
+    });
+    /* SCOPED TO THE SITE THESE ORDERS ARE ON, or the route answers 404
+       before it ever reaches the reason rule -- which would make the test
+       below pass for the wrong reason. */
+    await admin.put('/api/users/ret.lead/memberships/uh').send({
+        role: 'lead', settings: { siteIds: [siteId] },
+    });
+    const a = srv.agent();
+    const ok = await a.post('/api/login').send({ username: 'ret.lead', password: 'ret-lead-pass-1' });
+    expect(ok.status, ok.text).toBe(200);
+    _lead = a;
+    return a;
+};
+
 const chainOf = async (id) => (await srv.core.client.execute({
     sql: 'SELECT type, from_status, to_status FROM custody_events WHERE order_id = ? ORDER BY id',
     args: [id],
@@ -465,9 +486,15 @@ describe('dispatch putting a finished stop back in the pool', () => {
         expect(await chainOf(id)).toContain('attempted:picked_up>failed');
     });
 
-    it('refuses to undo finished work without saying why', async () => {
+    it('refuses to undo finished work without saying why, for a lead', async () => {
+        /* ── THE QUESTION IS STILL ASKED, OF DISPATCH. What it protects is
+           not the paperwork: undoing a recorded delivery takes the pay off
+           the driver who recorded it, and the custody chain is left reading
+           "delivered, then put back in the pool" for whoever opens it in
+           six months. A lead explains. */
+        const lead = await leadAgent();
         const id = await failedAtTheDoor();
-        const bare = await admin.post(`${UH}/orders/${id}/events`).send({ type: 'unassigned' });
+        const bare = await lead.post(`${UH}/orders/${id}/events`).send({ type: 'unassigned' });
         expect(bare.status).toBe(409);
         expect(bare.body.code).toBe('transition.reasonRequired');
 
@@ -477,6 +504,28 @@ describe('dispatch putting a finished stop back in the pool', () => {
         })).rows[0];
         expect(row.status).toBe('failed');
         expect(row.who).toBe('dee.courier');
+    });
+
+    it('lets an ADMINISTRATOR undo it with no reason at all', async () => {
+        /* At the owner's direction, 18 December 2026. An owner correcting
+           their own board at nine at night is not made to write an essay
+           about it.
+        
+           WHAT STILL SURVIVES is the audit row naming who did it, which is
+           the thread back to a person even when the sentence is missing.
+           The custody chain will read "failed, then ready" with nothing
+           beside it, and that is the accepted cost of the decision. */
+        const id = await failedAtTheDoor();
+        const bare = await admin.post(`${UH}/orders/${id}/events`).send({ type: 'unassigned' });
+        /* 201: recording an event CREATES a custody row. */
+        expect(bare.status, JSON.stringify(bare.body)).toBe(201);
+
+        const row = (await srv.core.client.execute({
+            sql: 'SELECT status, assigned_to_username AS who FROM orders WHERE id = ?', args: [id],
+        })).rows[0];
+        expect(row.status).toBe('ready');
+        /* The pay goes with the stop: it is off the driver who failed it. */
+        expect(row.who ?? '').toBe('');
     });
 
     it('takes back a DELIVERED stop too, which is what it is for', async () => {

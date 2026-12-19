@@ -666,3 +666,44 @@ describe('deleting a stop that should never have existed', () => {
         expect(screen.queryByRole('button', { name: /Delete order 4182/i })).toBeNull();
     });
 });
+
+describe('who has to say why a finished stop goes back', () => {
+    /* At the owner's direction, 18 December 2026. The field stays for
+     * everybody -- a sentence is still worth writing and the custody chain
+     * reads better with one -- but it no longer stands between an owner and
+     * their own board. The SERVER decides this; the screen only stops
+     * demanding what the route would have accepted. */
+    const allowsPool = { allowed: ['unassigned'] };
+
+    it('still holds a lead until they explain it', async () => {
+        /* What the question protects is not paperwork: undoing a recorded
+           delivery takes the pay off the driver who recorded it. */
+        renderAs(asLead, { status: 'delivered', ...allowsPool });
+        await screen.findByRole('heading', { name: 'Order #4182' });
+        fireEvent.click(screen.getByRole('button', { name: /Return to the pool/ }));
+
+        expect(screen.getByRole('button', { name: /Return it to the pool/ })).toBeDisabled();
+    });
+
+    it('lets an administrator go with the box empty', async () => {
+        renderAs(asAdmin, { status: 'delivered', ...allowsPool });
+        await screen.findByRole('heading', { name: 'Order #4182' });
+        fireEvent.click(screen.getByRole('button', { name: /Return to the pool/ }));
+
+        expect(screen.getByRole('button', { name: /Return it to the pool/ })).not.toBeDisabled();
+        /* Still offered, and marked as optional rather than removed. */
+        expect(screen.getByText(/Why is it going back\? \(optional\)/)).toBeInTheDocument();
+    });
+
+    it('still warns an administrator what it costs the driver', async () => {
+        /* The pay consequence is the thing least likely to be expected and
+           is not what the reason box was protecting. Dropping the question
+           must not drop the warning. */
+        renderAs(asAdmin, { status: 'delivered', ...allowsPool });
+        await screen.findByRole('heading', { name: 'Order #4182' });
+        fireEvent.click(screen.getByRole('button', { name: /Return to the pool/ }));
+
+        expect(screen.getByText(/is not paid for the trip/)).toBeInTheDocument();
+        expect(screen.getByText(/comes off the invoice/)).toBeInTheDocument();
+    });
+});

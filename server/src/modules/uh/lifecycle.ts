@@ -437,7 +437,17 @@ export function availableEvents(status: OrderStatus, roles: readonly string[]): 
  * out-of-date client, and silently doing nothing would leave a courier
  * believing a delivery was recorded.
  */
-export function applyEvent(order: OrderState, event: EventInput, settings: ProjectSettings): Applied {
+export interface ApplyOptions {
+    /** The caller has already decided this actor need not explain undoing a
+     *  recorded delivery. Decided at the ROUTE, which knows the role; this
+     *  module is not told who anybody is, and order-events.ts deliberately
+     *  does no authorisation either. */
+    reasonNotRequired?: boolean;
+}
+
+export function applyEvent(
+    order: OrderState, event: EventInput, settings: ProjectSettings, opts: ApplyOptions = {},
+): Applied {
     const rule = EVENT_RULES[event.type];
 
     if (!rule.from.includes(order.status)) {
@@ -551,8 +561,22 @@ export function applyEvent(order: OrderState, event: EventInput, settings: Proje
      * then put back in the pool. Whoever reads that chain in six months
      * has to find out why from the chain itself, because the person who
      * did it will not remember. */
+    /* ── AN ADMINISTRATOR IS EXEMPT, at the owner's direction on 18
+     * December 2026. The paragraph above is still why this exists and
+     * still true of everybody else: the custody chain will read
+     * "delivered, then put back in the pool" with nothing beside it, and
+     * whoever reads it in six months cannot ask. What survives is the
+     * audit row naming WHO did it, which is the thread back to a person
+     * even when the sentence is missing.
+     *
+     * The judgement here is that an owner correcting their own board at
+     * nine at night should not be made to write an essay about it. A lead
+     * still explains, because the point of asking them was never the
+     * paperwork -- it is that undoing a delivery takes the pay off the
+     * driver who recorded it. */
     if (event.type === 'unassigned'
         && (order.status === 'failed' || order.status === 'delivered')
+        && !opts.reasonNotRequired
         && (event.reason ?? '').trim() === '') {
         throw new TransitionError(
             `This stop is already recorded as ${order.status}. Returning it to the pool `
