@@ -121,7 +121,7 @@ let _lead = null;
 const leadAgent = async () => {
     if (_lead) return _lead;
     await admin.post('/api/users').send({
-        username: 'ret.lead', name: 'Ret Lead', password: 'ret-lead-pass-1', role: 'driver',
+        username: 'ret.lead', name: 'Ret Lead', password: TEST_PASS, role: 'driver',
     });
     /* SCOPED TO THE SITE THESE ORDERS ARE ON, or the route answers 404
        before it ever reaches the reason rule -- which would make the test
@@ -130,11 +130,21 @@ const leadAgent = async () => {
         role: 'lead', settings: { siteIds: [siteId] },
     });
     const a = srv.agent();
-    const ok = await a.post('/api/login').send({ username: 'ret.lead', password: 'ret-lead-pass-1' });
+    const ok = await a.post('/api/login').send({ username: 'ret.lead', password: TEST_PASS });
     expect(ok.status, ok.text).toBe(200);
     _lead = a;
     return a;
 };
+
+/* ── ONE THROWAWAY PASSWORD FOR THIS FILE'S USERS.
+ *
+ * A SECOND literal of this shape tripped GitGuardian while the first did
+ * not -- the scanner reads a new credential-looking string in a diff, and
+ * on a public repo a red security check is not something to wave through
+ * even when the value is worthless. There was no reason for two: both
+ * users live in a local test database that is discarded when the run
+ * ends. */
+const TEST_PASS = 'redeliver-pass-1';
 
 const chainOf = async (id) => (await srv.core.client.execute({
     sql: 'SELECT type, from_status, to_status FROM custody_events WHERE order_id = ? ORDER BY id',
@@ -146,13 +156,13 @@ beforeAll(async () => {
     admin = await srv.login('admin');
     siteId = (await admin.get(`${UH}/sites`)).body.find((s) => s.code === 'southwest').id;
     await admin.post('/api/users').send({
-        username: 'dee.courier', name: 'Dee Courier', password: 'redeliver-pass-1', role: 'driver',
+        username: 'dee.courier', name: 'Dee Courier', password: TEST_PASS, role: 'driver',
     });
     await admin.put('/api/users/dee.courier/memberships/uh').send({
         role: 'courier', settings: { homeSiteId: siteId },
     });
     driver = srv.agent();
-    const inOk = await driver.post('/api/login').send({ username: 'dee.courier', password: 'redeliver-pass-1' });
+    const inOk = await driver.post('/api/login').send({ username: 'dee.courier', password: TEST_PASS });
     expect(inOk.status, inOk.text).toBe(200);
     await driver.post(`${UH}/shifts/start`).send({});
 }, 60_000);
