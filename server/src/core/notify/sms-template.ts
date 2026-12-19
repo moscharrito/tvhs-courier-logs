@@ -223,10 +223,13 @@ export const STAGES = {
            somebody actually needs: they waited in, and nobody came. */
         enabledByDefault: true,
         /* AND THE ONE WHERE A NUMBER IS WORTH MOST. The driver may still be
-           three streets away; "we will be in touch" means tomorrow. */
+           three streets away; "we will be in touch" means tomorrow.
+           "Text", not "Call", since 19 December 2026 at the client's
+           request: a driver at the wheel can read a text at the next stop
+           and cannot take a call. */
         template:
             '{company}: {driver} tried to deliver today and could not complete it. '
-            + 'Call {driverPhone} to arrange another time.',
+            + 'Text {driverPhone} to arrange another time.',
     },
     returned: {
         label: 'Returned to sender',
