@@ -134,10 +134,14 @@ const EVENT_LABEL: Record<string, string> = {
  * delivered stop pulled back stops being billable, which is usually the
  * whole reason for doing it.
  */
-function ReturnToPool({ code, order, onDone }: {
+function ReturnToPool({ code, order, onDone, mustSayWhy }: {
     code: string;
     order: { id: number; status: string; assignedToName?: string | null; assignedTo: string | null };
     onDone: () => void | Promise<void>;
+    /** False for an administrator, from 18 December 2026. The server is the
+     *  one that decides; this only keeps the screen from demanding what the
+     *  route would have accepted. */
+    mustSayWhy: boolean;
 }) {
     const [open, setOpen] = useState(false);
     const [reason, setReason] = useState('');
@@ -189,7 +193,7 @@ function ReturnToPool({ code, order, onDone }: {
                 {' '}The attempt stays on the custody record either way.
             </p>
             <label className="izy-field">
-                <span>Why is it going back?</span>
+                <span>{mustSayWhy ? 'Why is it going back?' : 'Why is it going back? (optional)'}</span>
                 <input
                     type="text"
                     value={reason}
@@ -207,8 +211,13 @@ function ReturnToPool({ code, order, onDone }: {
                     /* THE SERVER REFUSES AN EMPTY REASON and this refuses to
                        send one, which is one rule written twice on purpose:
                        the server's copy is the one that counts and this one
-                       exists so the answer arrives before the round trip. */
-                    disabled={busy || reason.trim() === ''}
+                       exists so the answer arrives before the round trip.
+                    
+                       NOT FOR AN ADMINISTRATOR, from 18 December 2026. The
+                       field stays -- a sentence is still worth writing, and
+                       the custody chain reads better with one -- but it no
+                       longer stands between an owner and their own board. */
+                    disabled={busy || (mustSayWhy && reason.trim() === '')}
                     onClick={() => { void send(); }}
                 >
                     {busy ? 'Returning…' : 'Return it to the pool'}
@@ -780,7 +789,7 @@ export function OrderDetail() {
                 server decides whether the second is drawn at all. */}
             {order.allowed.includes('unassigned')
                 && (order.status === 'failed' || order.status === 'delivered') && (
-                <ReturnToPool code={code} order={order} onDone={load} />
+                <ReturnToPool code={code} order={order} onDone={load} mustSayWhy={role !== 'admin'} />
             )}
             {/* ── AND THE LAST RESORT, from 18 December 2026.
                 

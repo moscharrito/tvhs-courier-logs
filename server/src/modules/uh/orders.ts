@@ -786,6 +786,14 @@ export function createOrdersRouter(
                 order,
                 actor: req.session.user?.username ?? '',
                 settings,
+                /* ── THE ROUTE DECIDES THIS, because it is the only layer
+                   here that knows the role: lifecycle.ts is not told who
+                   anybody is and order-events.ts deliberately does no
+                   authorisation. An administrator undoing a recorded
+                   delivery is not made to explain it (18 December 2026);
+                   a lead still is, because what that question protects is
+                   the driver whose pay goes with the stop. */
+                reasonNotRequired: role === 'admin',
                 event: {
                     type: body.type, at,
                     ...(body.courierUsername !== undefined ? { courierUsername: body.courierUsername } : {}),
