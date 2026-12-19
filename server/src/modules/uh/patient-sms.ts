@@ -230,8 +230,9 @@ export interface QueueResult {
     /**
      * No due_at, so there was no honest "arriving by" to quote.
      *
-     * READS ZERO WITH THE WORDING SHIPPED ON 28 NOVEMBER 2026, which says
-     * "arriving in 2-4 hours" and asks the order for no deadline at all.
+     * READS ZERO WITH THE WORDING SHIPPED ON 28 NOVEMBER 2026 and with the
+     * 18 December rewording ("{driver} is bringing it today"): neither asks
+     * the order for a deadline at all.
      * The skip is kept and is conditional on the template rather than
      * deleted, because {by} is still an editable placeholder: a project
      * that puts it back gets the silence back with it, instead of texting
