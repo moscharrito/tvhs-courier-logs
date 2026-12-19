@@ -430,9 +430,44 @@ describe('the size of a bundle, rather than the count', () => {
         expect(body.storedBytes).toBeGreaterThan(512 * 1024 * 1024);
         expect(body.maxBytes).toBe(25 * 1024 * 1024);
         expect(body.error).toMatch(/[\d.]+ GB of photographs before compression/);
-        /* The number a reader needs in order to decide what to ask for
-           instead. A refusal that only says no sends them to us. */
-        expect(body.error).toMatch(/one pharmacy at a time|shorter range/i);
+        /* ── PER DAY, FROM 19 DECEMBER 2026. The ceiling names the day
+           that is too heavy, and no longer suggests a shorter range,
+           which would not help: the day is the unit. What helps is said. */
+        expect(body.serviceDate).toBe(today);
+        expect(body.error).toMatch(/one delivery at a time/);
+        expect(body.error).not.toMatch(/shorter range/);
+    });
+
+    it('judges each day on its own, so a long range goes through as one document a day', async () => {
+        /* ── ASKED FOR ON 19 DECEMBER 2026: two weeks, three, a month
+           should go through, as one PDF a day, each sized so a mailbox
+           accepts it on its own.
+
+           Two days of 300 MB each. Under the fetch ceiling individually,
+           over it together -- which is exactly the range the whole-range
+           arithmetic refused and the per-day arithmetic lets through. The
+           dates are far from today so nothing else in this describe sees
+           these rows. */
+        const a = await delivered();
+        const b = await delivered();
+        await srv.core.client.execute({ sql: 'UPDATE orders SET service_date = ? WHERE id = ?', args: ['2026-06-02', a.id] });
+        await srv.core.client.execute({ sql: 'UPDATE orders SET service_date = ? WHERE id = ?', args: ['2026-06-03', b.id] });
+        await weighs(a.id, 300 * 1024 * 1024);
+        await weighs(b.id, 300 * 1024 * 1024);
+        try {
+            const manager = await agentFor('uh.manager', 'manager-pass-1');
+            const res = await bundle(manager, 'from=2026-06-02&to=2026-06-03');
+            expect(res.status, res.body.toString().slice(0, 300)).toBe(200);
+            const books = readZip(res.body).filter((f) => f.name.endsWith(' proofs.pdf')).map((f) => f.name);
+            expect(books).toHaveLength(2);
+            expect(books.some((n) => n.includes('2026-06-02'))).toBe(true);
+            expect(books.some((n) => n.includes('2026-06-03'))).toBe(true);
+        } finally {
+            await srv.core.client.execute({
+                sql: 'DELETE FROM files WHERE project_id = ? AND order_id IN (?, ?)',
+                args: [projectId, a.id, b.id],
+            });
+        }
     });
 
     it('builds a range whose share per photograph is tiny, rather than refusing', async () => {
