@@ -173,7 +173,12 @@ describe('adding a stop assigns the order', () => {
         await admin.post(`${RUNS}/${run.id}/stops`).send({ orderIds: [order.id] });
         await admin.post(`${ORDERS}/${order.id}/events`).send({ type: 'picked_up', signedName: 'Tech' });
         await admin.post(`${ORDERS}/${order.id}/events`).send({ type: 'delivered', signedName: 'Someone' });
-        await admin.delete(`${RUNS}/${run.id}/stops/${order.id}`);  // refused: see below
+        /* A `delete` of the stop stood here, annotated "refused". From 18
+           December an administrator's pull-back of a delivered stop is NOT
+           refused -- it needs no reason -- so it would have put the order
+           back to `ready`, the add below would have succeeded, and this
+           test would have failed for a reason that had nothing to do with
+           what it tests. The order stays delivered; that is the point. */
 
         const fresh = await makeRun({ courierUsername: 'bo.courier' });
         const res = await admin.post(`${RUNS}/${fresh.id}/stops`).send({ orderIds: [order.id] });
@@ -211,18 +216,45 @@ describe('removing a stop unassigns the order', () => {
         expect((await admin.get(`${ORDERS}/${order.id}`)).body.assignedTo).toBeNull();
     });
 
-    it('refuses once the courier has the package, because the board is not the van', async () => {
+    it('returns it to the pool even once the courier has the package, from 18 December', async () => {
+        /* THIS ASSERTED A 409 "because the board is not the van". Since 3
+           November the server stamps picked_up itself on a driver's first
+           contact, so the refusal landed on nearly every card by
+           mid-morning -- the one button dispatch has for a driver going
+           off shift did not work. lifecycle.ts carries the reasoning;
+           whether the package is at the counter or in the van is known to
+           the person pressing the button and not to the row. */
         const order = await makeOrder();
         const run = await makeRun();
         await admin.post(`${RUNS}/${run.id}/stops`).send({ orderIds: [order.id] });
         await admin.post(`${ORDERS}/${order.id}/events`).send({ type: 'picked_up', signedName: 'Tech' });
 
         const res = await admin.delete(`${RUNS}/${run.id}/stops/${order.id}`);
-        expect(res.status).toBe(409);
-        expect(res.body.code).toBe('transition.illegal');
-        // The stop is still there: nothing was half-done.
-        expect((await admin.get(`${RUNS}/${run.id}`)).body.stops.map((s) => s.orderId)).toEqual([order.id]);
-        expect(await statusOf(order.id)).toBe('picked_up');
+        expect(res.status, JSON.stringify(res.body)).toBe(200);
+        expect(res.body.stops).toEqual([]);
+        expect(await statusOf(order.id)).toBe('ready');
+        /* The pickup is still on the chain -- nothing is lost -- and the
+           row no longer claims it: pickup_at is cleared with the status. */
+        expect(await custodyOf(order.id)).toEqual(['created', 'assigned', 'picked_up', 'unassigned']);
+        expect((await admin.get(`${ORDERS}/${order.id}`)).body).toMatchObject({ assignedTo: null, pickupAt: null });
+    });
+
+    it('lets an administrator pull back a DELIVERED stop from the board with no reason', async () => {
+        /* The reason exemption was threaded through POST /orders/:id/events
+           on 18 December. This is the other door to the same event, and
+           without the same line in runs.ts an administrator was exempt on
+           one screen and asked on the other. */
+        const order = await makeOrder();
+        const run = await makeRun();
+        await admin.post(`${RUNS}/${run.id}/stops`).send({ orderIds: [order.id] });
+        await admin.post(`${ORDERS}/${order.id}/events`).send({ type: 'picked_up', signedName: 'Tech' });
+        await admin.post(`${ORDERS}/${order.id}/events`).send({ type: 'delivered', signedName: 'Someone' });
+        expect(await statusOf(order.id)).toBe('delivered');
+
+        const res = await admin.delete(`${RUNS}/${run.id}/stops/${order.id}`);
+        expect(res.status, JSON.stringify(res.body)).toBe(200);
+        expect(await statusOf(order.id)).toBe('ready');
+        expect(await custodyOf(order.id)).toContain('unassigned');
     });
 
     it('404s an order that is not on the run', async () => {

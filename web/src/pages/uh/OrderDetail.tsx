@@ -153,6 +153,7 @@ function ReturnToPool({ code, order, onDone, mustSayWhy }: {
        state with the courier's account since deleted and a sentence
        reading "off " with a hole in it is worse than one without. */
     const driver = order.assignedToName || order.assignedTo || '';
+    const finished = order.status === 'delivered' || order.status === 'failed';
 
     if (!open) {
         return (
@@ -184,14 +185,28 @@ function ReturnToPool({ code, order, onDone, mustSayWhy }: {
 
     return (
         <div className="izy-card" role="group" aria-label="Return this stop to the pool">
-            <p className="izy-muted">
-                This stop is recorded as <b>{order.status}</b>
-                {driver !== '' && <> by {driver}</>}. Returning it to the pool undoes that
-                and puts it back on the board for another driver to take.
-                {driver !== '' && <> {driver} is not paid for the trip; whoever completes it is.</>}
-                {order.status === 'delivered' && ' It also comes off the invoice to University Health.'}
-                {' '}The attempt stays on the custody record either way.
-            </p>
+            {finished ? (
+                <p className="izy-muted">
+                    This stop is recorded as <b>{order.status}</b>
+                    {driver !== '' && <> by {driver}</>}. Returning it to the pool undoes that
+                    and puts it back on the board for another driver to take.
+                    {driver !== '' && <> {driver} is not paid for the trip; whoever completes it is.</>}
+                    {order.status === 'delivered' && ' It also comes off the invoice to University Health.'}
+                    {' '}The attempt stays on the custody record either way.
+                </p>
+            ) : (
+                <p className="izy-muted">
+                    {/* NOT "picked up", because since 3 November that status is
+                        stamped by the server when a driver first opens the
+                        stop; it does not say the package is in the van. */}
+                    This stop is on <b>{driver !== '' ? `${driver}'s` : 'a driver’s'}</b> run.
+                    Returning it to the pool takes it off that run and puts it back on the
+                    board for another driver to take. Nobody is paid or billed for a stop
+                    in progress, so nothing is undone.
+                    {order.status === 'picked_up'
+                        && ' If the medication is already in the van, it has to come back to the counter before the next driver can collect it.'}
+                </p>
+            )}
             <label className="izy-field">
                 <span>{mustSayWhy ? 'Why is it going back?' : 'Why is it going back? (optional)'}</span>
                 <input
@@ -787,9 +802,19 @@ export function OrderDetail() {
                 own header. Both are offered here because this page is
                 where dispatch arrives holding the question, and only the
                 server decides whether the second is drawn at all. */}
-            {order.allowed.includes('unassigned')
-                && (order.status === 'failed' || order.status === 'delivered') && (
-                <ReturnToPool code={code} order={order} onDone={load} mustSayWhy={role !== 'admin'} />
+            {/* DRAWN WHENEVER THE SERVER SAYS IT MAY BE, from 18 December 2026,
+                not only on a finished stop. `allowed` comes from the transition
+                table and that table now includes a stop in progress; a filter
+                here that disagreed with it is how a button 409s. The reason is
+                demanded only where the server demands it -- a finished stop,
+                from anyone but an administrator. */}
+            {order.allowed.includes('unassigned') && (
+                <ReturnToPool
+                    code={code}
+                    order={order}
+                    onDone={load}
+                    mustSayWhy={role !== 'admin' && (order.status === 'failed' || order.status === 'delivered')}
+                />
             )}
             {/* ── AND THE LAST RESORT, from 18 December 2026.
                 
