@@ -194,10 +194,11 @@ export interface BookMeta {
     withPatientNames?: boolean | undefined;
     /** The spreadsheet that travels with this document, by name.
      *
-     *  The daily email attaches manifest.csv and the document said so
-     *  outright. The client portal's export carries an .xlsx instead and
-     *  that sentence became a direction to a file that is not in the zip --
-     *  which is worse than saying nothing, because somebody goes looking.
+     *  The daily email attached manifest.csv until 19 December 2026 and the
+     *  document said so outright. The client portal's export carries an
+     *  .xlsx instead and that sentence became a direction to a file that is
+     *  not in the zip -- which is worse than saying nothing, because
+     *  somebody goes looking. Absent, no companion is named at all.
      *  Defaults to the email's, which is what every caller before 17
      *  December 2026 meant. */
     companion?: string | undefined;
@@ -478,7 +479,7 @@ function renderFront(
             `No sheet was uploaded for ${ordersWithoutSheet.length} of these deliveries:`
             + ` ${ordersWithoutSheet.join(', ')}.`
             + ` ${ordersWithoutSheet.length === 1 ? 'It is' : 'They are'} listed in the index below`
-            + ` and in ${meta.companion ?? 'manifest.csv'}, and the delivery record itself is`
+            + `${meta.companion ? ` and in ${meta.companion}` : ''}, and the delivery record itself is`
             + ' in the portal.',
         );
     }

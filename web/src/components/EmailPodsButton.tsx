@@ -113,7 +113,7 @@ export function EmailPodsButton({ code, serviceDate, siteId, pharmacy, orderCoun
                                 <p>
                                     The signed sheets for {orderCount} delivered or undelivered{' '}
                                     {orderCount === 1 ? 'delivery' : 'deliveries'} will be bound into one PDF, one sheet to
-                                    a page with an index at the front, and sent with a manifest from
+                                    a page with an index at the front, and sent from
                                     contracts@izyglobalservices.com to the configured University Health recipients.
                                     Identification photographs are not included. A day too large for one email goes as
                                     several.

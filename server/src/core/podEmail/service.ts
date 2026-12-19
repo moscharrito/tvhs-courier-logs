@@ -6,7 +6,7 @@
  * that survives the port; see drizzle/0076_pod_email.sql for the shape the
  * two tables actually have. */
 
-import { buildPodBooks, manifestCsv } from './bookBuilder';
+import { buildPodBooks } from './bookBuilder';
 import { maxPartBytesFromEnv } from './types';
 import type { PodEmailDeps } from './types';
 
@@ -113,8 +113,8 @@ export async function sendPodEmail(deps: PodEmailDeps, input: SendPodEmailInput)
             + `${part.orderIds.length === 1 ? 'delivery' : 'deliveries'}${ofThese} and carries `
             + `${part.sheetCount} ${part.sheetCount === 1 ? 'sheet' : 'sheets'} across `
             + `${part.pageCount} ${part.pageCount === 1 ? 'page' : 'pages'}. `
-            + 'manifest.csv lists the same deliveries as a spreadsheet. Undelivered deliveries were '
-            + 'attempted and returned to the pharmacy, and their sheets are included.',
+            + 'Undelivered deliveries were attempted and returned to the pharmacy, and their sheets '
+            + 'are included.',
             '',
             'Where a delivery was marked ID Required, the identification is held with the delivery '
             + 'record and is available through the portal rather than by email.',
@@ -133,16 +133,13 @@ export async function sendPodEmail(deps: PodEmailDeps, input: SendPodEmailInput)
         try {
             ({ messageId } = await deps.sendMail({
                 from: sender, to, subject, text,
+                /* ONE ATTACHMENT. A manifest.csv travelled beside the PDF
+                   until 19 December 2026, listing the same deliveries as a
+                   spreadsheet; the first live email showed it was a second
+                   file nobody had asked for, and it was taken out. The index
+                   at the front of the document lists every delivery. */
                 attachments: [
                     { filename, content: part.buffer, contentType: 'application/pdf' },
-                    {
-                        filename: `${slug}_${serviceDate}_manifest${suffix}.csv`,
-                        content: Buffer.from(manifestCsv(
-                            orders.filter((o) => part.orderIds.includes(o.id)),
-                            sheetsPer,
-                        ), 'utf-8'),
-                        contentType: 'text/csv; charset=utf-8',
-                    },
                 ],
             }));
         } catch (e) {
