@@ -162,6 +162,41 @@ export function podEmailErrors() {
             res.status(503).json({ error: err.message, code: err.code });
             return;
         }
+        /* ── AND AN UNRECOGNISED FAULT NAMES ITSELF, from 18 December 2026.
+         *
+         * Everything above answers with its own words. Anything else fell
+         * through to the generic handler, which returns null for any
+         * status at or above 500 (core/http/errors.ts) and adds `detail`
+         * only outside production -- so on Render the reason went to the
+         * log and the screen got "Internal server error".
+         *
+         * That is the right default for a public API and the wrong one
+         * here. By the time this fires the whole day has been fetched,
+         * compressed and bound; the person waiting is the ONE ADMINISTRATOR
+         * who may press the button, and what they need is the name of the
+         * fault, not a sentence that fits every fault equally.
+         *
+         * WHY IT IS SAFE TO SAY HERE. The route is admin-only, so this is
+         * not a message to the public. An exception's class and message
+         * carry no patient data -- the rows never reach one -- and the
+         * mailbox password is scrubbed where the only text we did not
+         * write gets quoted (smtpFailure in core/podEmail/smtpSender.ts).
+         * NO STACK: it is the part that leaks paths and internals, it is
+         * already in the log with the request id, and it does not fit in a
+         * dialog box.
+         *
+         * The log line is unchanged and still has everything. This only
+         * stops the screen being the one place the answer is missing. */
+        if (err instanceof Error) {
+            const e = err as Error & { code?: string };
+            const code = typeof e.code === 'string' && e.code !== '' ? ` [${e.code}]` : '';
+            res.status(500).json({
+                error: `Sending the proofs failed: ${e.name}${code}: ${e.message}`.slice(0, 400),
+                code: 'podEmail.failed',
+                requestId: (_req as Request & { id?: string }).id,
+            });
+            return;
+        }
         next(err);
     };
 }
