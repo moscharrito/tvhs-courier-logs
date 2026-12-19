@@ -77,6 +77,20 @@ services:
       - key: NODE_ENV
         value: production
 
+      # ── glibc malloc arenas, capped. Set 19 December 2026.
+      #
+      # sharp/libvips decodes phone photographs -- 12 to 48 megapixels,
+      # 36 to 144 MB of pixels each -- and frees them again, and glibc's
+      # default of one malloc arena per core keeps the freed pages
+      # fragmented across arenas instead of returning them. The resident
+      # size climbs with every picture and never comes down, which on a
+      # 512 MB starter instance ends in the process being killed in the
+      # middle of a month of proofs. Two arenas is the setting sharp's own
+      # documentation recommends for this; jemalloc would be better and is
+      # a larger change to the image.
+      - key: MALLOC_ARENA_MAX
+        value: "2"
+
       - key: APP_TIMEZONE
         value: America/Chicago
       - key: SESSION_SECRET

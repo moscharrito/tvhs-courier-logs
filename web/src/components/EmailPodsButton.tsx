@@ -37,7 +37,30 @@ interface Props {
      *  button: there is nothing to send, and finding that out from a 404 is
      *  worse than being told. */
     orderCount: number;
+    /** How long to wait before each retry of a day the server did not
+     *  answer. Tests pass zeros; nothing else should set it. */
+    retryDelaysMs?: number[] | undefined;
 }
+
+/* ── A DAY THE SERVER DID NOT ANSWER IS TRIED AGAIN, FROM 19 DECEMBER 2026.
+ *
+ * The first month sent through the range: day one went, and every day
+ * after it came back "Request failed (502)" -- a bare proxy answer with no
+ * JSON, which is what Render returns while the process is down. /health
+ * showed the process had restarted in the middle of the loop. Whatever
+ * restarted it, twenty days should not have been lost to a restart that
+ * takes under a minute, so a 502, 503, 504 or a dropped connection waits
+ * and tries the same day again, four attempts across a minute, before it
+ * is written down as not sent. A JSON refusal is an answer and is not
+ * retried. */
+const RETRY_DELAYS_MS = [10_000, 20_000, 30_000];
+const sleep = (ms: number) => new Promise<void>((r) => { setTimeout(r, ms); });
+/* "Did not answer" is a dropped connection, or a gateway status with NO
+   message behind it -- the proxy's page, which api() reports as "Request
+   failed (N)". The application's own 503 ("not configured") carries a
+   sentence and is an answer: trying it again would only repeat it. */
+const didNotAnswer = (e: unknown): boolean => !(e instanceof ApiError)
+    || ((e.status === 502 || e.status === 503 || e.status === 504) && /^Request failed \(\d+\)$/.test(e.message));
 
 interface Send { sent_at: string; sent_by: string; part: number; parts: number; message_id: string | null; error: string | null }
 interface PartResult { part: number; parts: number; messageId: string | null; bytes: number; orders: number; files: number; pages: number; oversize: boolean; error: string | null }
@@ -65,7 +88,7 @@ export function daysBetween(from: string, to: string): string[] {
     return out;
 }
 
-export function EmailPodsButton({ code, serviceDate, to, siteId, pharmacy, orderCount }: Props) {
+export function EmailPodsButton({ code, serviceDate, to, siteId, pharmacy, orderCount, retryDelaysMs = RETRY_DELAYS_MS }: Props) {
     const allSites = siteId === undefined;
     const days = daysBetween(serviceDate, to ?? serviceDate);
     const range = days.length > 1;
@@ -97,8 +120,17 @@ export function EmailPodsButton({ code, serviceDate, to, siteId, pharmacy, order
 
     const post = async (day: string, force: boolean): Promise<Outcome[]> => {
         const body = allSites ? { serviceDate: day, allSites: true, force } : { siteId, serviceDate: day, force };
-        const out = await api<SiteResult | { serviceDate: string; sites: Outcome[] }>(base, { method: 'POST', json: body });
-        return 'sites' in out ? out.sites : [out];
+        for (let attempt = 0; ; attempt += 1) {
+            try {
+                const out = await api<SiteResult | { serviceDate: string; sites: Outcome[] }>(base, { method: 'POST', json: body });
+                return 'sites' in out ? out.sites : [out];
+            } catch (e) {
+                const wait = retryDelaysMs[attempt];
+                if (wait === undefined || !didNotAnswer(e)) throw e;
+                setProgress(`The server did not answer for ${day}; trying again in ${Math.round(wait / 1000)} s (attempt ${attempt + 2} of ${retryDelaysMs.length + 1})`);
+                await sleep(wait);
+            }
+        }
     };
 
     const sendOne = async (force: boolean) => {
