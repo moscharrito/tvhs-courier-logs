@@ -68,10 +68,32 @@ export function createPodEmailDeps(o: PodEmailDepsOptions): PodEmailDeps {
                this: the document is the evidence behind the invoice line, so
                the two have to select the same set or a month-end query
                finds proofs for deliveries it is not billing. See the status
-               filter in modules/uh/invoices.ts. */
+               filter in modules/uh/invoices.ts.
+
+               ── THIS QUERY HAD NEVER RUN, 18 December 2026.
+
+               It named `o.reference` and `o.address_line2`, and the orders
+               table has neither: the reference is `external_ref`, and there
+               is no second address line (`reference` is a column on
+               invoice_lines, which is where it was copied from). Every
+               press of "Email PODs to UH" since the feature shipped failed
+               here, in under ten seconds, before a single photograph was
+               fetched -- and reported "Internal server error", because the
+               generic handler hides any message at or above 500. Three
+               rounds of guessing went by before #14 made the fault name
+               itself and the first press afterwards read: no such column:
+               o.reference.
+
+               HOW 3,474 PASSING TESTS SAT ON TOP OF IT: this file was the
+               one piece of the module with no test, by design -- "nothing
+               here makes a decision; it fetches" -- and every service test
+               handed in a stub `db`. SQL a stub answers is SQL that is never
+               parsed. test/pod-email-deps.test.mjs now runs both statements
+               against the real schema, which is the only check that can
+               catch a column name. */
             const rs = await client.execute({
-                sql: `SELECT o.id, o.status, o.recipient_name, o.reference, o.delivered_at,
-                             o.failure_reason, o.address_line, o.address_line2, o.city, o.zip,
+                sql: `SELECT o.id, o.status, o.recipient_name, o.external_ref AS reference, o.delivered_at,
+                             o.failure_reason, o.address_line, o.city, o.zip,
                              COALESCE(u.name, o.assigned_to_username, '') AS driver_name
                         FROM orders o
                         LEFT JOIN users u ON u.username = o.assigned_to_username
@@ -117,10 +139,13 @@ export function createPodEmailDeps(o: PodEmailDepsOptions): PodEmailDeps {
                     id,
                     status: String(r['status']) as 'delivered' | 'failed',
                     recipientName: String(r['recipient_name'] ?? ''),
-                    /* Joined exactly as modules/uh/pod.ts joins it, so the
-                       two documents about one delivery cannot disagree
-                       about where it went. */
-                    deliveryAddress: [r['address_line'], r['address_line2'], r['city'], r['zip']]
+                    /* Joined as modules/uh/pod.ts joins it, so the two
+                       documents about one delivery cannot disagree about
+                       where it went. pod.ts also reads an `address_line2`
+                       that does not exist; through `SELECT o.*` that is an
+                       undefined that filter(Boolean) drops, so it never
+                       failed there and never will here either. */
+                    deliveryAddress: [r['address_line'], r['city'], r['zip']]
                         .filter(Boolean).map(String).join(', '),
                     reference: String(r['reference'] ?? ''),
                     deliveredAt: deliveredAt && !Number.isNaN(deliveredAt.getTime()) ? deliveredAt : null,
