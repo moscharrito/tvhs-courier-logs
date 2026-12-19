@@ -215,6 +215,33 @@ describe('EmailPodsButton', () => {
         expect(forced).toEqual(['2026-12-15']);
     });
 
+    it('tries a day again when the server did not answer, and only then calls it not sent', async () => {
+        /* THE FIRST MONTH. Day one went; the process restarted; nineteen
+           days came back "Request failed (502)" in a few seconds. A bare
+           502 is the proxy, not the application, and a restart is under a
+           minute: the day waits and goes again. A JSON refusal is an
+           answer and is not retried. */
+        const attempts: Record<string, number> = {};
+        mockFetch({
+            [`POST ${POD}`]: (_url: string, init?: RequestInit) => {
+                const day = JSON.parse(String(init?.body)).serviceDate;
+                attempts[day] = (attempts[day] ?? 0) + 1;
+                if (day === '2026-12-15' && attempts[day] < 3) return { status: 502, body: '<html>Bad gateway</html>' };
+                if (day === '2026-12-16') return { status: 502, body: '' };
+                return ok;
+            },
+        });
+        render(<EmailPodsButton {...one({ serviceDate: '2026-12-14', to: '2026-12-16', orderCount: 36, retryDelaysMs: [0, 0, 0] })} />);
+        fireEvent.click(await screen.findByRole('button', { name: 'Email PODs to UH' }));
+        fireEvent.click(screen.getByRole('button', { name: 'Send' }));
+
+        await waitFor(() => expect(screen.getAllByText(/1 of 1 email sent/)).toHaveLength(2));
+        /* The 15th went on its third attempt; the 16th used all four and is
+           reported, not hidden. */
+        expect(attempts).toEqual({ '2026-12-14': 1, '2026-12-15': 3, '2026-12-16': 4 });
+        expect(screen.getByText(/Not sent — Request failed \(502\)/)).toBeInTheDocument();
+    });
+
     it('asks nothing about a last send when it is the whole day', () => {
         const { calls } = mockFetch({ [`POST ${POD}`]: ok });
         render(<EmailPodsButton code="uh" serviceDate="2026-12-14" orderCount={40} />);

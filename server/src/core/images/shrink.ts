@@ -87,6 +87,15 @@ function sharpModule(): SharpModule | null {
         /* One worker. This process is also answering the board, and an
            export is not worth both cores. */
         mod.concurrency(1);
+        /* ── NO OPERATION CACHE, FROM 19 DECEMBER 2026.
+           libvips keeps recently decoded images around (50 MB and twenty
+           files by default) against the chance the same picture is asked
+           for again. Nothing here asks twice: every photograph is decoded
+           once, shrunk, and gone. On a 512 MB instance that cache is a
+           tenth of the memory held for no reader, during exactly the work
+           -- a month of proofs, one day after another -- that restarted
+           the process on the first attempt. */
+        mod.cache(false);
         loaded = mod;
     } catch (e) {
         loadError = String(e instanceof Error ? e.message : e).split('\n')[0] ?? '';
