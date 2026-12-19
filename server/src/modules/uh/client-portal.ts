@@ -1081,11 +1081,19 @@ export function createClientPortalRouter(
      * that way.
      *
      * 25 MB is what an ordinary mailbox accepts and what a browser
-     * downloads without anyone watching a progress bar. A range that does
-     * not fit is refused BEFORE the first byte, with its real size and the
-     * suggestion to narrow it -- which is the same bargain as before, at a
-     * figure that means something. */
-    const BUNDLE_MAX_BYTES = 25 * 1024 * 1024;
+     * downloads without anyone watching a progress bar.
+     *
+     * ── PER DOCUMENT, NOT PER ARCHIVE, FROM 19 DECEMBER 2026.
+     *
+     * For two days the 25 MB was the budget for the whole range: a month
+     * at one pharmacy gave every photograph in it a share of one mailbox,
+     * and with the encoder's floor underneath that the archive arrived
+     * both huge and illegible. Asked for on 19 December: a long range --
+     * two weeks, three, a month -- should go through, as one document a
+     * day, each sized so that a mailbox accepts it ON ITS OWN. So each
+     * pharmacy-day is budgeted as if it were the only thing being built,
+     * and the archive is the sum of them. */
+    const DOCUMENT_MAX_BYTES = 25 * 1024 * 1024;
     /** The non-photograph part of one document: text, vectors, the signature. */
     const DOCUMENT_BASE_BYTES = 6 * 1024;
     /* What the photographs will weigh once core/images/shrink.ts has been
@@ -1201,112 +1209,6 @@ export function createClientPortalRouter(
             return;
         }
 
-        /* THE SIZE, BEFORE ANYTHING IS BUILT. Asked in batches because the
-           settled list can hold thousands of ids and a parameter list has a
-           ceiling; the sum is the same either way.
-
-           A photograph whose row lost its byte count contributes nothing
-           here, and that used to be defended by the budget sitting a full
-           gigabyte under what the format can carry. IT NO LONGER IS: the
-           budget is 25 MB as of 17 December 2026 and there is no headroom
-           left to absorb a row that under-reports. No stored row in
-           production has a zero byte count -- it is written when an upload
-           is presigned and corrected when it is confirmed -- so the hole is
-           empty rather than closed, and that is the whole of the defence.
-
-           The sum counts every stored file on a delivery, while the
-           document embeds only the NEWEST of each kind (see storedPhoto).
-           Measured against November's files that makes this about 1.28x
-           the truth, which refuses some ranges that would have fitted and
-           is the direction to be wrong in. */
-        const settledIds = settled.map((r) => Number(r.id));
-        let photoBytes = 0;
-        let photoCount = 0;
-        for (let i = 0; i < settledIds.length; i += 400) {
-            const batch = settledIds.slice(i, i + 400);
-            const rs = await client.execute({
-                sql: `SELECT COALESCE(SUM(bytes), 0) AS n, COUNT(*) AS c FROM files
-                      WHERE project_id = ? AND status = 'stored'
-                        AND order_id IN (${batch.map(() => '?').join(',')})`,
-                args: [project.id, ...batch],
-            });
-            photoBytes += Number(rs.rows[0]?.['n'] ?? 0);
-            photoCount += Number(rs.rows[0]?.['c'] ?? 0);
-        }
-
-        /* ── WHAT ONE PHOTOGRAPH MAY WEIGH, which is the limit divided by
-         *    the photographs rather than a ratio guessed in advance.
-         *
-         * Asked for on 17 December 2026, after a single pharmacy's day --
-         * 119 documents -- was refused at an estimated 51 MB. The refusal
-         * was right and the way it got there was not: EXPECTED_SHRINK was
-         * 0.6, a figure measured against a synthetic fixture that turned
-         * out to be mostly flat white and to compress five times better
-         * than a photograph of a real sheet. Worse, the browser now
-         * downscales on upload, so how much is left to take off depends on
-         * whether a picture was taken before or after that shipped.
-         *
-         * So nothing is predicted. Each photograph is given a share of the
-         * budget and core/images/shrink.ts encodes it down until it fits,
-         * measuring as it goes. The arithmetic that used to decide whether
-         * to refuse now decides how hard to compress.
-         *
-         * 0.88 leaves room for the PDF structure around the pictures and
-         * for a delivery that carries two photographs rather than one. */
-        const perPhoto = photoCount === 0 ? 0 : Math.floor(
-            (BUNDLE_MAX_BYTES * 0.88 - settled.length * DOCUMENT_BASE_BYTES) / photoCount,
-        );
-
-        /* ── AND IT STILL REFUSES, just much later than it did.
-         *
-         * The floor is in shrink.ts: 1,200 px and grey, about 140 dpi
-         * across a letter sheet. Below that the sheet stops being evidence
-         * somebody can read a signature off, and a bundle that fits
-         * because the proof is illegible has not solved anything. When the
-         * share falls under what that floor produces, this says so instead
-         * of shipping mush. */
-        const estimate = photoCount === 0
-            ? settled.length * DOCUMENT_BASE_BYTES
-            : Math.min(photoBytes, photoCount * perPhoto) + settled.length * DOCUMENT_BASE_BYTES;
-        if (photoBytes > RAW_MAX_BYTES) {
-            const gb = (n: number) => `${(n / (1024 * 1024 * 1024)).toFixed(1)} GB`;
-            refuse(req, res, {
-                error: `That range holds ${gb(photoBytes)} of photographs before compression. They `
-                    + 'have to be fetched and re-encoded one at a time, which would take longer than '
-                    + 'this request can wait -- try a shorter range, or one pharmacy at a time. The '
-                    + 'Excel export has no such limit.',
-                code: 'client.bundleTooLarge',
-                deliveries: rows.length,
-                documents: settled.length,
-                storedBytes: photoBytes,
-                maxBytes: BUNDLE_MAX_BYTES,
-            });
-            return;
-        }
-        /* ── NO REFUSAL ON LEGIBILITY. ASKED FOR ON 18 DECEMBER 2026.
-         *
-         * This refused when a range's share per photograph fell under
-         * 120 KB, on the grounds that a proof nobody can read a signature
-         * off has not proved anything. A 354-delivery range was turned
-         * away at 58 KB a picture.
-         *
-         * THAT 120 KB WAS A GUESS AND IS NOW GONE. It was never measured
-         * -- it said so where it was declared -- and the company's answer
-         * was the right one: ship the file and let somebody LOOK at the
-         * photographs, rather than have the server decide in advance what
-         * a person would have found readable.
-         *
-         * WHAT STOPS IT GOING TOO FAR IS STILL THERE, and it is in the
-         * encoder rather than here: core/images/shrink.ts bottoms out at
-         * 1,200 px and q50 and will not go below it however small the
-         * share. So the quality has a hard floor and the SIZE is what
-         * gives -- a range like that arrives well over 25 MB. That is the
-         * trade this endpoint now makes, and it is the one that was
-         * asked for: a large file somebody can check beats no file.
-         *
-         * The fetch ceiling above is untouched. It is about the minutes
-         * spent pulling originals out of the bucket, which no decision
-         * about quality changes. */
         /* ── ONE DOCUMENT A PHARMACY A DAY, FROM 17 DECEMBER 2026.
          *
          * This used to write one PDF per delivery, foldered by pharmacy --
@@ -1350,6 +1252,101 @@ export function createClientPortalRouter(
             pathOf.set(Number(r.id), bookPath(siteId, group.siteName, date));
         }
 
+        /* ── THE SIZE, PER DOCUMENT, BEFORE ANYTHING IS BUILT.
+         *
+         * Read, not predicted: files.bytes per delivery, asked in batches
+         * because a parameter list has a ceiling, then summed into the
+         * document the delivery belongs to. The sum counts every stored
+         * file on a delivery while the document embeds only the NEWEST of
+         * each kind (see storedPhoto); against November's files that is
+         * about 1.28x the truth, which is the direction to be wrong in. A
+         * photograph whose row lost its byte count contributes nothing,
+         * and no stored row in production has a zero byte count -- it is
+         * written when an upload is presigned and corrected when it is
+         * confirmed. */
+        const weight = new Map<number, { bytes: number; count: number }>();
+        const settledIds = settled.map((r) => Number(r.id));
+        for (let i = 0; i < settledIds.length; i += 400) {
+            const batch = settledIds.slice(i, i + 400);
+            const rs = await client.execute({
+                sql: `SELECT order_id, COALESCE(SUM(bytes), 0) AS n, COUNT(*) AS c FROM files
+                      WHERE project_id = ? AND status = 'stored'
+                        AND order_id IN (${batch.map(() => '?').join(',')})
+                      GROUP BY order_id`,
+                args: [project.id, ...batch],
+            });
+            for (const row of rs.rows) {
+                weight.set(Number(row['order_id']), { bytes: Number(row['n']), count: Number(row['c']) });
+            }
+        }
+
+        /* ── WHAT ONE PHOTOGRAPH MAY WEIGH, which is its document's limit
+         *    divided by that document's photographs rather than a ratio
+         *    guessed in advance.
+         *
+         * Asked for on 17 December 2026, after a single pharmacy's day --
+         * 119 documents -- was refused at an estimated 51 MB. The refusal
+         * was right and the way it got there was not: a compression ratio
+         * measured against a synthetic fixture that was mostly flat white.
+         * So nothing is predicted. Each photograph is given a share of its
+         * document's budget and core/images/shrink.ts encodes it down
+         * until it fits, measuring as it goes.
+         *
+         * 0.88 leaves room for the PDF structure around the pictures and
+         * for a delivery that carries two photographs rather than one.
+         *
+         * NO REFUSAL ON LEGIBILITY, since 18 December. The encoder bottoms
+         * out at 1,200 px and q50 and will not go below it however small
+         * the share, so quality has a hard floor and the SIZE is what
+         * gives: a day so heavy that its share falls under the floor
+         * arrives over 25 MB. That is the trade that was asked for -- a
+         * large file somebody can check beats no file -- and per document
+         * it now takes a very heavy DAY to make, not a long range. */
+        const shareOf = new Map<string, number>();
+        let heaviest = { bytes: 0, siteName: '', date: '' };
+        for (const [key, group] of groups) {
+            let bytes = 0;
+            let count = 0;
+            for (const id of group.ids) {
+                const w = weight.get(id);
+                if (w) { bytes += w.bytes; count += w.count; }
+            }
+            shareOf.set(key, count === 0 ? 0 : Math.floor(
+                (DOCUMENT_MAX_BYTES * 0.88 - group.ids.length * DOCUMENT_BASE_BYTES) / count,
+            ));
+            if (bytes > heaviest.bytes) heaviest = { bytes, siteName: group.siteName, date: group.date };
+        }
+
+        /* ── AND IT STILL REFUSES ON WHAT MUST BE FETCHED -- per document.
+         *
+         * The ceiling is about the minutes spent pulling originals out of
+         * the bucket, which no decision about quality changes. It used to
+         * be measured across the range, which is what made a month refuse;
+         * a day at one pharmacy is what has to be held in memory before a
+         * byte of its document goes out, so a day is what it bounds now.
+         * The length of the range is bounded by the document count above.
+         *
+         * A SHORTER RANGE DOES NOT HELP with this refusal and the message
+         * no longer suggests it: the day is the unit, and the day is what
+         * is too heavy. What does help is said instead. */
+        if (heaviest.bytes > RAW_MAX_BYTES) {
+            const gb = (n: number) => `${(n / (1024 * 1024 * 1024)).toFixed(1)} GB`;
+            refuse(req, res, {
+                error: `${heaviest.siteName} on ${heaviest.date} holds ${gb(heaviest.bytes)} of photographs before `
+                    + 'compression. They have to be fetched and re-encoded one at a time, which would take '
+                    + 'longer than this request can wait, so that day cannot be bundled. Its proofs are still '
+                    + 'available one delivery at a time in the portal, and the Excel export has no such limit.',
+                code: 'client.bundleTooLarge',
+                deliveries: rows.length,
+                documents: settled.length,
+                storedBytes: heaviest.bytes,
+                maxBytes: DOCUMENT_MAX_BYTES,
+                pharmacy: heaviest.siteName,
+                serviceDate: heaviest.date,
+            });
+            return;
+        }
+
         /* Every courier on the project, once. The documents name the people
            on their own timelines, and asking per document would be five
            hundred copies of the same query. */
@@ -1371,7 +1368,7 @@ export function createClientPortalRouter(
          *  why it contributes nothing. Never throws: a delivery that could
          *  not be read is a line in a text file at the end of the bundle,
          *  not a half-written zip. */
-        async function gather(id: number): Promise<Gathered> {
+        async function gather(id: number, perPhoto: number): Promise<Gathered> {
             try {
                 const hasPhoto = await hasProofPhoto(client, project.id, id);
                 const data = await loadPodData(client, {
@@ -1388,10 +1385,9 @@ export function createClientPortalRouter(
                    return and the identification, and it already puts them
                    through core/images/shrink.ts. Nothing new reaches for the
                    bucket. */
-                /* THE BUDGET REACHES THE ENCODER HERE, and this line is
-                   the whole of the change at the call site: every
-                   photograph in this bundle is compressed until it fits
-                   its share rather than to a fixed quality. */
+                /* THE BUDGET REACHES THE ENCODER HERE: every photograph
+                   is compressed until it fits its share of ITS document
+                   rather than to a fixed quality. */
                 await attachPhotos(client, storage, project.id, id, data, perPhoto || undefined);
 
                 /* The clock face a reader sees, and the instant the sheets
@@ -1509,11 +1505,13 @@ export function createClientPortalRouter(
                
                A document cannot be written until every sheet in it has been
                fetched, so a whole day for one counter is held in memory
-               before a byte of it goes out. That is bounded by the same
-               25 MB this route refuses above, and it is the price of the
-               thing that was asked for: a hundred files streamed one by one
-               were cheap to serve and are what the client told us to stop
-               sending.
+               before a byte of it goes out. That is bounded per day by the
+               fetch ceiling above and the 25 MB each document is encoded
+               down to, and it is the price of the thing that was asked
+               for: a hundred files streamed one by one were cheap to serve
+               and are what the client told us to stop sending. A month is
+               many such days written one after another, each a mailbox's
+               worth on its own.
                
                Groups are written in a settled order -- pharmacy, then date
                -- rather than whatever order the map happened to be built
@@ -1525,6 +1523,7 @@ export function createClientPortalRouter(
             ));
 
             for (const group of ordered) {
+                const share = shareOf.get(`${group.siteId}|${group.date}`) ?? 0;
                 /* Five in flight within the group. Each one taken off starts
                    the next, so there are never more than
                    BUNDLE_CONCURRENCY awaiting the database. */
@@ -1535,7 +1534,7 @@ export function createClientPortalRouter(
                     const id = group.ids[next];
                     if (id === undefined) return;
                     next += 1;
-                    queue.push(gather(id));
+                    queue.push(gather(id, share));
                 };
                 for (let i = 0; i < BUNDLE_CONCURRENCY; i += 1) start();
                 while (queue.length > 0) {
