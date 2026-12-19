@@ -430,7 +430,12 @@ export function Board() {
      *
      * A courier never sees the board at all; a pharmacy may raise an order
      * and read its own back, and destroying one is not theirs to do. */
-    const canDelete = project?.role === 'admin' || project?.role === 'lead';
+    /* ── ADMIN ONLY, at the owner's direction on 18 December 2026. The
+       full history, and why this does not undo 7 November, is in the
+       block above the route in modules/uh/orders.ts. Dispatch keeps
+       `unassigned`: returning a stop to the pool is the answer to a
+       mistake about which driver did what. */
+    const canDelete = project?.role === 'admin';
 
     /** Destroy one waiting order. There is no undo and no cancel here.
      *
@@ -444,11 +449,11 @@ export function Board() {
      * assign does: deleting the last order on a planned run empties the
      * run, and the board should show what is there rather than what this
      * screen believes is left. */
-    const remove = async (order: BoardOrder) => {
+    const remove = async (order: BoardOrder, reason: string) => {
         setBusy(true);
         setMsg(null);
         try {
-            const gone = await api<Removed>(`${base}/orders/${order.id}`, { method: 'DELETE', json: {} });
+            const gone = await api<Removed>(`${base}/orders/${order.id}`, { method: 'DELETE', json: { reason } });
             setMsg({ kind: 'ok', text: describeRemoval(gone) });
             await load();
         } catch (err) {
@@ -1055,7 +1060,7 @@ function PoolGroup({ group, projectCode, busy, laneOptions, onDragStart, assign,
     onDragStart: (id: number | null) => void;
     assign: (orderId: number, target: string) => void | Promise<void>;
     canDelete: boolean;
-    remove: (order: BoardOrder) => void | Promise<void>;
+    remove: (order: BoardOrder, reason: string) => void | Promise<void>;
 }) {
     /* SIX, NOT THE USUAL EIGHT. Nine counters are nine of these stacked down
        one column, so the page size here multiplies by nine rather than
@@ -1118,7 +1123,7 @@ function PoolGroup({ group, projectCode, busy, laneOptions, onDragStart, assign,
                                         recipientName={o.recipientName}
                                         status={o.status}
                                         disabled={busy}
-                                        onDelete={() => remove(o)}
+                                        onDelete={(reason) => remove(o, reason)}
                                     />
                                 </div>
                             )}

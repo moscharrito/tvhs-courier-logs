@@ -882,16 +882,48 @@ describe('a manual order taken by dispatch', () => {
         expect((await courier.post(BASE).send({ siteId: dischargeId, ...NEW_ORDER })).status).toBe(403);
     });
 
-    it('may delete the one it just mistyped', async () => {
-        /* The order most in need of removing is the one dispatch typed
-           wrong thirty seconds ago. Making them ring an administrator to
-           undo their own typo is how a wrong STAT stays on a board. */
+    it('may NOT delete the one it just mistyped, from 18 December 2026', async () => {
+        /* ── THIS ASSERTED THE OPPOSITE, and the reasoning that put it here
+           was sound: the order most in need of removing is the one dispatch
+           typed wrong thirty seconds ago, and making them ring an
+           administrator to undo their own typo is how a wrong STAT stays on
+           a board. That is 694fad1, 7 November.
+        
+           What changed is what deleting REACHES. Then, it was a tool for a
+           waiting row -- the only control was on a board pool card, and a
+           driven order answered 409 for want of a typed reason the screen
+           never collected. Both were fixed on 18 December, so the same
+           button now destroys a delivered stop, its photographs and its
+           invoice line from any screen it is on. The owner was asked and
+           moved it back to admin.
+        
+           DISPATCH IS NOT LEFT WITHOUT A REMEDY: `unassigned` returns a
+           stop to the pool and is still theirs. The typo case is now a
+           cancel, or a word with an administrator. */
         const made = await dispatch.post(BASE).send({ siteId: dischargeId, ...NEW_ORDER });
         expect(made.status).toBe(201);
 
-        const gone = await dispatch.delete(`${BASE}/${made.body.id}`);
+        const gone = await dispatch.delete(`${BASE}/${made.body.id}`).send({ reason: 'typed it wrong' });
+        expect(gone.status, JSON.stringify(gone.body)).toBe(403);
+
+        const rows = await sql('SELECT COUNT(*) AS n FROM orders WHERE id = ?', [made.body.id]);
+        expect(Number(rows.rows[0].n), 'it must still be there').toBe(1);
+    });
+
+    it('lets an admin delete a stop a driver has already delivered', async () => {
+        /* THE CASE THE OWNER ASKED FOR. A driver marks the wrong stop
+           delivered; the row has to go, and no status may stand in the way
+           of that. The reason is what the server demands instead, and the
+           audit row is what survives. */
+        const made = await admin.post(BASE).send({ siteId: dischargeId, ...NEW_ORDER });
+        await admin.post(`${BASE}/${made.body.id}/events`)
+            .send({ type: 'assigned', courierUsername: 'stat.courier.x' })
+            .catch(() => {});
+        await sql('UPDATE orders SET status = ? WHERE id = ?', ['delivered', made.body.id]);
+
+        const gone = await admin.delete(`${BASE}/${made.body.id}`)
+            .send({ reason: 'marked delivered by mistake, never left the counter' });
         expect(gone.status, JSON.stringify(gone.body)).toBe(200);
-        expect(gone.body.permanent).toBe(true);
 
         const rows = await sql('SELECT COUNT(*) AS n FROM orders WHERE id = ?', [made.body.id]);
         expect(Number(rows.rows[0].n)).toBe(0);
@@ -903,7 +935,11 @@ describe('a manual order taken by dispatch', () => {
            guessing ids. loadOr404 does this for every route here. */
         const made = await admin.post(BASE).send({ siteId: otherSiteId, ...NEW_ORDER });
         expect(made.status).toBe(201);
-        expect((await oneCounter.delete(`${BASE}/${made.body.id}`)).status).toBe(404);
+        /* 403 NOW, NOT 404. The scope rule below is unchanged and still
+           right; it simply no longer decides this, because a lead does not
+           reach the route at all from 18 December. The 404 reasoning is
+           kept here because it governs every other route in this file. */
+        expect((await oneCounter.delete(`${BASE}/${made.body.id}`)).status).toBe(403);
 
         const rows = await sql('SELECT COUNT(*) AS n FROM orders WHERE id = ?', [made.body.id]);
         expect(Number(rows.rows[0].n), 'it must still be there').toBe(1);
@@ -916,15 +952,15 @@ describe('a manual order taken by dispatch', () => {
     });
 
     it('records who deleted it, which is all that survives', async () => {
-        const made = await dispatch.post(BASE).send({ siteId: dischargeId, ...NEW_ORDER });
-        await dispatch.delete(`${BASE}/${made.body.id}`).send({ reason: 'typed twice' });
+        const made = await admin.post(BASE).send({ siteId: dischargeId, ...NEW_ORDER });
+        await admin.delete(`${BASE}/${made.body.id}`).send({ reason: 'typed twice' });
         const rows = await sql(
             `SELECT username, detail FROM audit_events
               WHERE action = 'order.delete' AND entity = 'order' AND entity_id = ?`,
             [String(made.body.id)],
         );
         expect(rows.rows.length).toBe(1);
-        expect(String(rows.rows[0].username)).toBe('stat.dispatch');
+        expect(String(rows.rows[0].username)).toBe('admin');
         expect(String(rows.rows[0].detail)).toContain('typed twice');
         /* Said plainly in the trail, because somebody reading it a year from
            now needs to know this was not a cancellation. */

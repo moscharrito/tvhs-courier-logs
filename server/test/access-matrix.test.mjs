@@ -517,7 +517,13 @@ const MATRIX = [
        to undo their own typo is how a wrong STAT stays on a board. Scoped by
        loadOr404, which answers 404 for a lead reaching outside their own
        counters. */
-    ['DELETE', `${UH}/orders/999999`, UH_DISPATCH, 'a mistaken STAT or ad hoc order, removed completely; no undo'],
+    /* ADMIN, at the owner's direction on 18 December 2026. 694fad1 had
+       widened this to dispatch on 7 November, when deleting reached only a
+       waiting row -- the control was on a pool card and a driven order
+       answered 409 for want of a typed reason. Both were fixed the same
+       day, so it now destroys a delivered stop, its photographs and its
+       invoice line from any screen. Dispatch keeps `unassigned`. */
+    ['DELETE', `${UH}/orders/999999`, UH_STAFF, 'any status, including one a driver has worked; no undo'],
     ['POST', `${UH}/orders/999999/out-of-area`, UH_STAFF, 'a courier cannot authorise their own long drive'],
     ['GET', `${UH}/orders/999999/pod.pdf`, UH_LEAD_READ, ''],
     /* Our copy of the signed part 3. Same readers as the document it is a

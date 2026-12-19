@@ -245,12 +245,11 @@ export function OrderDetail() {
     const { projects } = useAuth();
     const role = projects.find((p) => p.code === code)?.role;
     const isCourier = role === 'courier';
-    /* ── DISPATCH, matching the server. 694fad1 on 7 November widened
-       deleting an order to `lead` deliberately: the order most in need of
-       removing is the one dispatch has just mistyped. The scope is what
-       limits it -- a lead deletes on the counters their membership names
-       and nowhere else -- and the server enforces that, not this. */
-    const canDelete = role === 'admin' || role === 'lead';
+    /* ── ADMIN ONLY, at the owner's direction on 18 December 2026. See
+       the block above the route in modules/uh/orders.ts for why, and for
+       why dispatch keeping `unassigned` is what stops this undoing the
+       remedy 7 November gave them. */
+    const canDelete = role === 'admin';
     const backTo = isCourier ? `/projects/${code}/my-run` : `/projects/${code}/orders`;
     const backLabel = isCourier ? 'Back to today' : 'Orders';
     const [order, setOrder] = useState<Detail | null>(null);
@@ -271,11 +270,11 @@ export function OrderDetail() {
        WITH the order is not a constant and only the response knows it. Two
        screens describing a deletion differently is how somebody comes to
        believe the photographs survived on one of them. */
-    const remove = useCallback(async () => {
+    const remove = useCallback(async (reason: string) => {
         setRemoveFailed(null);
         try {
             const gone = await api<Removed>(`/api/projects/${code}/uh/orders/${orderId}`, {
-                method: 'DELETE', json: {},
+                method: 'DELETE', json: { reason },
             });
             setRemoved(describeRemoval(gone));
         } catch (err) {
