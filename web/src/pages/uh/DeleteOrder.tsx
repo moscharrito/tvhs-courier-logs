@@ -68,14 +68,33 @@ export function describeRemoval(gone: Removed): string {
  * caller already knows which order this is, and handing it back an id it
  * supplied invites a second source of truth about which row is going.
  */
+/* ── THE SERVER ASKS WHY, AND UNTIL NOW NOTHING ASKED THE PERSON.
+ *
+ * modules/uh/order-delete.ts holds WORKED_STATUSES: an order a driver has
+ * picked up, delivered or failed cannot be deleted without a typed reason
+ * of at least DELETE_REASON_MIN characters. Both callers sent `{}`, so
+ * deleting any of them answered 409 -- which is every order anybody
+ * actually wants removed. A wrongly delivered stop could not be deleted
+ * from a screen at all.
+ *
+ * The numbers are duplicated rather than imported because this is the
+ * browser and that module is server-side. The test below pins them to the
+ * server's copy so the two cannot drift silently. */
+const DRIVEN = ['picked_up', 'delivered', 'failed'];
+export const REASON_MIN = 10;
+export const needsReason = (status: string): boolean => DRIVEN.includes(status);
+
 export function DeleteOrderControl({ orderId, recipientName, status, disabled, onDelete }: {
     orderId: number;
     recipientName: string;
     status: string;
     disabled?: boolean;
-    onDelete: () => void | Promise<void>;
+    onDelete: (reason: string) => void | Promise<void>;
 }) {
     const [confirming, setConfirming] = useState(false);
+    const [reason, setReason] = useState('');
+    const mustSayWhy = needsReason(status);
+    const short = reason.trim().length < REASON_MIN;
 
     if (!confirming) {
         return (
@@ -112,8 +131,28 @@ export function DeleteOrderControl({ orderId, recipientName, status, disabled, o
                     : ' '}
                 permanently? There is no undo.
             </span>
+            {/* ASKED BEFORE THE BUTTON, not after a refusal. The server
+                would answer 409 and the person would have to read a status
+                code to learn that a sentence was wanted. */}
+            {mustSayWhy && (
+                <label className="izy-confirm-delete-why">
+                    <span className="izy-muted">Why is it being deleted? The audit row keeps this, and it is all that survives.</span>
+                    <textarea
+                        aria-label={`Why order ${orderId} is being deleted`}
+                        rows={2}
+                        value={reason}
+                        disabled={disabled}
+                        onChange={(e) => setReason(e.target.value)}
+                    />
+                </label>
+            )}
             <span className="izy-confirm-delete-do">
-                <button className="izy-btn danger" type="button" disabled={disabled} onClick={() => { void onDelete(); }}>
+                <button
+                    className="izy-btn danger"
+                    type="button"
+                    disabled={disabled || (mustSayWhy && short)}
+                    onClick={() => { void onDelete(reason.trim()); }}
+                >
                     Delete permanently
                 </button>
                 <button className="izy-btn secondary" type="button" disabled={disabled} onClick={() => setConfirming(false)}>

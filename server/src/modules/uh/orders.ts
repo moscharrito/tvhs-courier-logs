@@ -1749,20 +1749,31 @@ export function createOrdersRouter(
      * front of somebody, than here with a rule that guesses which deletions
      * are the mistaken ones.
      *
-     * DISPATCH, NOT ADMIN ALONE. This paragraph read "admin only, like
-     * deleting a list" until 18 December 2026, and had been wrong since
-     * 694fad1 on 7 November -- which widened the guard to `lead` on the
-     * reasoning that the order most in need of removing is the one
-     * dispatch has just mistyped, and that making them ring an
-     * administrator to undo their own typo is how a wrong STAT stays on a
-     * board. The guard moved and the prose did not, so this file argued
-     * against its own behaviour for six weeks.
+     * ── ADMIN ONLY, at the owner's direction on 18 December 2026.
      *
-     * THE SCOPE IS WHAT CARRIES THE WEIGHT, not the role: a lead deletes
-     * on the counters their membership names and nowhere else, and the
-     * refusal is 404 rather than 403 because a 403 confirms the order
-     * exists -- the one thing a lead at another site should not be able to
-     * learn by guessing ids. See the scope test in test/uh-order-delete.
+     * This has moved twice and the history is worth keeping straight.
+     * 694fad1 widened it to `lead` on 7 November, because "dispatch had to
+     * ring an administrator to undo its own typo" -- a real cost, and the
+     * reason that change was right at the time. The prose here still said
+     * "admin only" and went on saying it for six weeks.
+     *
+     * What changed is what deleting now REACHES. Until today it was in
+     * practice a tool for a waiting row: the only control was on a board
+     * pool card, and a driven order needed a typed reason the screen never
+     * collected, so it answered 409 every time. Both of those are fixed in
+     * this same change -- the control is on the order page and the reason
+     * is asked for -- and that turns a narrow tool into one that can
+     * destroy a delivered stop, its photographs and its invoice line from
+     * any screen it appears on.
+     *
+     * A door that small stays with the owner. Asked and answered directly:
+     * delete is admin's, for any status.
+     *
+     * DISPATCH IS NOT LEFT WITHOUT A REMEDY, which is what made 7 November
+     * right and keeps this from undoing it. `unassigned` returns a stop to
+     * the pool, it is still a lead's, and it is the answer to a mistake
+     * about which driver did what. Deleting is for the row that should
+     * never have existed, and that is a different question.
      *
      * A pharmacy may raise an order and read its own back; destroying one
      * is not theirs to do, and nor is it a courier's.
@@ -1776,7 +1787,7 @@ export function createOrdersRouter(
     /* `dispatch`, and the scope comes free: loadOr404 below answers 404 for
        a lead reaching outside their pharmacies, so a dispatcher can only
        ever delete an order on a counter they are named on. */
-    router.delete('/:id', dispatch, wrap(async (req, res) => {
+    router.delete('/:id', staff, wrap(async (req, res) => {
         const order = await loadOr404(req, res);
         if (!order) return;
 

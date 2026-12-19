@@ -581,11 +581,13 @@ describe('deleting a stop that should never have existed', () => {
      * driver who marked the wrong stop delivered left a row nobody could
      * remove.
      *
-     * DISPATCH, not admin alone, and the roles are NOT this change's to
-     * narrow. orders.ts read "admin only" in prose while 694fad1 had
-     * widened the guard to `lead` on 7 November -- the prose was the stale
-     * half. A lead is limited by SCOPE instead: their own counters, and a
-     * 404 rather than a 403 elsewhere so ids cannot be probed.
+     * ADMIN ONLY, at the owner's direction on 18 December 2026. 694fad1
+     * had widened this to dispatch on 7 November, when deleting reached
+     * only a waiting row. Both limits went the same day -- the control is
+     * on this page now, and the reason the server demands is finally
+     * asked for -- so the button destroys a delivered stop from any screen
+     * it is on. Dispatch keeps `unassigned`, which is the remedy that made
+     * 7 November right and is still theirs.
      */
     const delivered = { status: 'delivered', allowed: ['note'] };
 
@@ -596,16 +598,15 @@ describe('deleting a stop that should never have existed', () => {
         expect(screen.getByRole('button', { name: /delete/i })).toBeInTheDocument();
     });
 
-    it('offers a lead the same control, as the board already does', async () => {
-        /* 694fad1 on 7 November widened this to dispatch on the reasoning
-           that the order most in need of removing is the one dispatch has
-           just mistyped. The SCOPE is what limits a lead -- their own
-           counters, with a 404 elsewhere so ids cannot be probed -- and
-           the server holds that, not this screen. */
+    it('does NOT offer it to a lead, who the server refuses from 18 December', async () => {
+        /* Drawing it for a lead would produce a 403 somebody has to
+           interpret. Dispatch keeps `unassigned` -- the control above this
+           one -- which is the answer to a mistake about which driver did
+           what; deleting is for the row that should never have existed. */
         renderAs(asLead, delivered);
         await screen.findByRole('heading', { name: 'Order #4182' });
 
-        expect(screen.getByRole('button', { name: /delete/i })).toBeInTheDocument();
+        expect(screen.queryByRole('button', { name: /delete/i })).toBeNull();
     });
 
     it('never offers it to a courier', async () => {
@@ -652,6 +653,11 @@ describe('deleting a stop that should never have existed', () => {
            something already delivered is the case this control exists for
            and the one worth saying out loud. */
         expect(screen.getByText(/already delivered/)).toBeInTheDocument();
+        /* AND IT ASKS WHY, because the server refuses a driven order
+           without one. See DeleteOrder.test.tsx. */
+        fireEvent.change(screen.getByRole('textbox', { name: /Why order 4182/i }), {
+            target: { value: 'marked delivered by mistake, never left the counter' },
+        });
         fireEvent.click(await screen.findByRole('button', { name: /Delete permanently/i }));
 
         const said = await screen.findByRole('status');

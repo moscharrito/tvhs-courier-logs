@@ -37,7 +37,7 @@
 
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
 import { startServer } from './helpers/server.mjs';
-import { CHILDREN_BY_ORDER } from '../src/modules/uh/order-delete.ts';
+import { CHILDREN_BY_ORDER, WORKED_STATUSES, DELETE_REASON_MIN } from '../src/modules/uh/order-delete.ts';
 
 const UH = '/api/projects/uh/uh';
 const ORDERS = `${UH}/orders`;
@@ -171,19 +171,27 @@ describe('deleting one order', () => {
         expect((await admin.get(`${ORDERS}/${order.id}`)).status).toBe(200);
     });
 
-    it('lets a lead delete at their own pharmacy, and nowhere else', async () => {
-        /* THIS USED TO ASSERT THE OPPOSITE, on the reasoning that destroying
-           an order was no more a lead's to do than destroying a list. Both
-           halves of that moved on 7 November: `lead` is the contract's
-           dispatcher, it withdraws lists, and the order most in need of
-           removing is the one dispatch just mistyped. Making them ring an
-           administrator to undo their own typo is how a wrong STAT stays on
-           a board.
+    it('refuses a lead everywhere, including their own pharmacy', async () => {
+        /* ── THIS HAS NOW ASSERTED BOTH, and the history is worth keeping.
         
-           What did not move is the scope. A dispatcher deletes on counters
-           their membership names and nowhere else, and the refusal is 404
-           rather than 403 because a 403 confirms the order exists -- the one
-           thing a lead at another site should not learn by guessing ids. */
+           It first said a lead may not delete. 694fad1 flipped it on 7
+           November: `lead` is the contract's dispatcher, it withdraws
+           lists, and the order most in need of removing is the one
+           dispatch just mistyped -- making them ring an administrator to
+           undo their own typo is how a wrong STAT stays on a board. That
+           was right for what deleting could reach THEN: a waiting row, from
+           a board pool card, with a driven order answering 409 for want of
+           a typed reason no screen collected.
+        
+           On 18 December both of those were fixed -- the control went on
+           the order page and the reason is asked for -- so the same button
+           destroys a delivered stop, its photographs and its invoice line.
+           The owner was asked and moved it back to admin.
+        
+           THE SCOPE RULE BELOW IS UNCHANGED AND STILL RIGHT. It simply no
+           longer decides this one, which is why both refusals here are now
+           403: a lead does not reach the route to be scoped by it. The 404
+           reasoning still governs every route a lead CAN reach. */
         await admin.post('/api/users').send({
             username: 'del.lead', name: 'Del Lead', password: 'del-lead-pass-1', role: 'driver',
         });
@@ -194,12 +202,12 @@ describe('deleting one order', () => {
         await lead.post('/api/login').send({ username: 'del.lead', password: 'del-lead-pass-1' });
 
         const theirs = await makeOrder();
-        expect((await lead.delete(`${ORDERS}/${theirs.id}`).send({})).status).toBe(200);
-        expect((await admin.get(`${ORDERS}/${theirs.id}`)).status).toBe(404);
+        expect((await lead.delete(`${ORDERS}/${theirs.id}`).send({})).status).toBe(403);
+        // Still there: a refusal that deleted it anyway would be the worst case.
+        expect((await admin.get(`${ORDERS}/${theirs.id}`)).status).toBe(200);
 
         const elsewhere = await makeOrder({ siteId: siteId('discharge') });
-        expect((await lead.delete(`${ORDERS}/${elsewhere.id}`).send({})).status).toBe(404);
-        // Still there: a refusal that deleted it anyway would be the worst case.
+        expect((await lead.delete(`${ORDERS}/${elsewhere.id}`).send({})).status).toBe(403);
         expect((await admin.get(`${ORDERS}/${elsewhere.id}`)).status).toBe(200);
     });
 
@@ -368,5 +376,40 @@ describe('everything that points at an order', () => {
             args: [order.id],
         });
         expect(Number(left.rows[0].n)).toBe(0);
+    });
+});
+
+describe('the browser copy of the reason rule', () => {
+    /* ── WHY A TEST READS A .tsx FILE.
+     *
+     * WORKED_STATUSES and DELETE_REASON_MIN are enforced here and
+     * duplicated in web/src/pages/uh/DeleteOrder.tsx, because that is the
+     * browser and this module is server-side. A copy that drifts does not
+     * fail loudly: the screen sends a reason the server refuses, and the
+     * symptom is a 409 with no visible cause -- which is exactly the bug
+     * this pairing was written to end, where both callers sent `{}` and
+     * every delete of a driven order was refused.
+     *
+     * Importing the other direction was tried and is worse: pulling this
+     * module into the web build dragged the whole server tree into a tsc
+     * that has no Express augmentations. Reading the text keeps the check
+     * without the coupling. */
+    const webFile = new URL('../../web/src/pages/uh/DeleteOrder.tsx', import.meta.url);
+
+    it('names exactly the statuses this module demands a reason for', async () => {
+        const { readFile } = await import('node:fs/promises');
+        const src = await readFile(webFile, 'utf8');
+        const listed = /const DRIVEN = \[([^\]]*)\]/.exec(src);
+        expect(listed, 'DRIVEN not found in DeleteOrder.tsx').not.toBeNull();
+        const inBrowser = [...listed[1].matchAll(/'([a-z_]+)'/g)].map((m) => m[1]).sort();
+        expect(inBrowser).toEqual([...WORKED_STATUSES].sort());
+    });
+
+    it('uses the same minimum length', async () => {
+        const { readFile } = await import('node:fs/promises');
+        const src = await readFile(webFile, 'utf8');
+        const min = /REASON_MIN = (\d+)/.exec(src);
+        expect(min, 'REASON_MIN not found in DeleteOrder.tsx').not.toBeNull();
+        expect(Number(min[1])).toBe(DELETE_REASON_MIN);
     });
 });
