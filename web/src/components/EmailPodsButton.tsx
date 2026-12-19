@@ -4,22 +4,38 @@
  * that worked that date. Both post to the same endpoint; `allSites` is the
  * only difference, and the modal reads the per-site results back.
  *
+ * ── A RANGE, FROM 19 DECEMBER 2026, AS ONE EMAIL A DAY.
+ *
+ * The button used to vanish the moment the two date boxes differed, because
+ * the endpoint is one pharmacy on one date and an attachment covering a
+ * range would be a file whose name is a lie. That is still true of the
+ * endpoint and the attachment, and the answer asked for is the other one:
+ * the range goes as a sequence of single days, each its own email with its
+ * own PDF, so the mail accommodates it however long the range is. The loop
+ * is here rather than on the server because each day is then a request of
+ * ordinary length, and a month is thirty of them with the screen reporting
+ * each -- not one request that a proxy gives up on at the twentieth day.
+ *
  * NO UI LIBRARY. izy-modal, izy-modal-back and izy-btn are the application's
  * own, the same ones ClusterDialog uses, so this inherits the responsive
  * behaviour the board already has rather than bringing its own.
  */
 
 import { useEffect, useState } from 'react';
-import { api } from '../lib/api';
+import { api, ApiError } from '../lib/api';
 
 interface Props {
     code: string;
+    /** The day, or the first day of a range. */
     serviceDate: string;
+    /** The last day of a range. Absent, or equal to serviceDate, is one day. */
+    to?: string | undefined;
     /** Absent means every pharmacy that has a finished delivery that day. */
     siteId?: number | undefined;
     pharmacy?: string | undefined;
-    /** Delivered plus failed. Zero disables the button: there is nothing
-     *  to send, and finding that out from a 404 is worse than being told. */
+    /** Delivered plus failed, over the whole range. Zero disables the
+     *  button: there is nothing to send, and finding that out from a 404 is
+     *  worse than being told. */
     orderCount: number;
 }
 
@@ -30,11 +46,29 @@ interface SiteResult { siteId: number; pharmacy: string; recipients: string[]; o
 interface SiteFailure { siteId: number; error: string; status: number }
 type Outcome = SiteResult | SiteFailure;
 
+/** What one day of the range came to. `note` is a day that sent nothing
+ *  and was not a failure: nothing finished on it, or it had already gone. */
+interface DayResult { day: string; outcomes: Outcome[]; note?: string }
+
 const failed = (o: Outcome): o is SiteFailure => 'error' in o && !('results' in o);
 const mb = (n: number) => `${(n / (1024 * 1024)).toFixed(1)} MB`;
 
-export function EmailPodsButton({ code, serviceDate, siteId, pharmacy, orderCount }: Props) {
+/** Every calendar day from `from` to `to` inclusive, as YYYY-MM-DD. Done in
+ *  UTC on purpose: the strings are dates, not instants, and local midnight
+ *  arithmetic skips or doubles a day across a clock change. */
+export function daysBetween(from: string, to: string): string[] {
+    const start = Date.parse(`${from}T00:00:00Z`);
+    const end = Date.parse(`${to}T00:00:00Z`);
+    if (Number.isNaN(start) || Number.isNaN(end) || end < start) return from === '' ? [] : [from];
+    const out: string[] = [];
+    for (let t = start; t <= end; t += 86_400_000) out.push(new Date(t).toISOString().slice(0, 10));
+    return out;
+}
+
+export function EmailPodsButton({ code, serviceDate, to, siteId, pharmacy, orderCount }: Props) {
     const allSites = siteId === undefined;
+    const days = daysBetween(serviceDate, to ?? serviceDate);
+    const range = days.length > 1;
     const base = `/api/projects/${code}/uh/pod-email`;
     const [open, setOpen] = useState(false);
     const [busy, setBusy] = useState(false);
@@ -45,23 +79,32 @@ export function EmailPodsButton({ code, serviceDate, siteId, pharmacy, orderCoun
        send anyway instead of making somebody press the same button twice
        and hope. */
     const [confirm, setConfirm] = useState('');
-    const [done, setDone] = useState<Outcome[] | null>(null);
+    /* On a range, the days that asked the question. "Send anyway" sends
+       those and only those; the days that went are kept in `partial`. */
+    const [pending, setPending] = useState<string[]>([]);
+    const [partial, setPartial] = useState<DayResult[]>([]);
+    const [progress, setProgress] = useState('');
+    const [done, setDone] = useState<DayResult[] | null>(null);
 
     useEffect(() => {
-        if (allSites || serviceDate === '') { setLast(null); return; }
+        if (allSites || range || serviceDate === '') { setLast(null); return; }
         let live = true;
         api<{ sends: Send[] }>(`${base}/status?siteId=${siteId}&serviceDate=${serviceDate}`)
             .then((j) => { if (live) setLast(j.sends[0] ?? null); })
             .catch(() => { if (live) setLast(null); });
         return () => { live = false; };
-    }, [base, siteId, serviceDate, allSites]);
+    }, [base, siteId, serviceDate, allSites, range]);
 
-    const send = async (force: boolean) => {
+    const post = async (day: string, force: boolean): Promise<Outcome[]> => {
+        const body = allSites ? { serviceDate: day, allSites: true, force } : { siteId, serviceDate: day, force };
+        const out = await api<SiteResult | { serviceDate: string; sites: Outcome[] }>(base, { method: 'POST', json: body });
+        return 'sites' in out ? out.sites : [out];
+    };
+
+    const sendOne = async (force: boolean) => {
         setBusy(true); setErr(''); setConfirm('');
         try {
-            const body = allSites ? { serviceDate, allSites: true, force } : { siteId, serviceDate, force };
-            const out = await api<SiteResult | { serviceDate: string; sites: Outcome[] }>(base, { method: 'POST', json: body });
-            setDone('sites' in out ? out.sites : [out]);
+            setDone([{ day: serviceDate, outcomes: await post(serviceDate, force) }]);
             if (!allSites && siteId !== undefined) {
                 api<{ sends: Send[] }>(`${base}/status?siteId=${siteId}&serviceDate=${serviceDate}`)
                     .then((j) => setLast(j.sends[0] ?? null)).catch(() => {});
@@ -76,10 +119,56 @@ export function EmailPodsButton({ code, serviceDate, siteId, pharmacy, orderCoun
         } finally { setBusy(false); }
     };
 
-    const close = () => { setOpen(false); setErr(''); setConfirm(''); setDone(null); };
+    /** The range: one request a day, in order, nothing stopping the rest.
+     *  A day with nothing finished is a line, not a failure; a day sent in
+     *  the last ten minutes is skipped, because on a range that is the
+     *  previous run of this same loop and not a second tap; a day short of
+     *  proofs is held back and asked about once, for all such days. */
+    const sendRange = async (force: boolean) => {
+        setBusy(true); setErr(''); setConfirm('');
+        const targets = force ? pending : days;
+        const results: DayResult[] = force ? [...partial] : [];
+        const asked: string[] = [];
+        let question = '';
+        try {
+            for (const [i, day] of targets.entries()) {
+                setProgress(`Sending ${day} (${i + 1} of ${targets.length})`);
+                try {
+                    results.push({ day, outcomes: await post(day, force) });
+                } catch (e) {
+                    const status = e instanceof ApiError ? e.status : 0;
+                    const msg = e instanceof Error ? e.message : String(e);
+                    if (status === 404) results.push({ day, outcomes: [], note: 'nothing delivered or returned that day' });
+                    else if (status === 409) results.push({ day, outcomes: [], note: 'sent in the last 10 minutes, skipped' });
+                    else if (status === 422 && !force) { asked.push(day); question = question || msg; }
+                    else if (status === 503) { setErr(msg); setPartial(results); return; }
+                    else results.push({ day, outcomes: [{ siteId: 0, error: msg, status }] });
+                }
+            }
+            if (asked.length > 0) {
+                setPending(asked);
+                setPartial(results);
+                setConfirm(
+                    `${asked.length === 1 ? `${asked[0]} is` : `${asked.length} days are`} short of proofs `
+                    + `(${question}) Send anyway sends ${asked.length === 1 ? 'that day' : 'those days'}; `
+                    + `${results.length} ${results.length === 1 ? 'day has' : 'days have'} already gone.`,
+                );
+                return;
+            }
+            results.sort((a, b) => a.day.localeCompare(b.day));
+            setDone(results);
+        } finally { setBusy(false); setProgress(''); }
+    };
+
+    const send = (force: boolean) => (range ? sendRange(force) : sendOne(force));
+
+    const close = () => {
+        setOpen(false); setErr(''); setConfirm(''); setDone(null); setPending([]); setPartial([]); setProgress('');
+    };
     const sentLine = last && last.error === null
         ? `Last sent ${new Date(last.sent_at).toLocaleString('en-US', { timeZone: 'America/Chicago' })} by ${last.sent_by}`
         : null;
+    const span = range ? `${serviceDate} to ${to}` : serviceDate;
 
     return (
         <>
@@ -87,7 +176,7 @@ export function EmailPodsButton({ code, serviceDate, siteId, pharmacy, orderCoun
                 type="button"
                 className="izy-btn secondary"
                 disabled={busy || orderCount === 0 || serviceDate === ''}
-                title={orderCount === 0 ? 'Nothing delivered or returned on this date' : undefined}
+                title={orderCount === 0 ? `Nothing delivered or returned ${range ? 'in this range' : 'on this date'}` : undefined}
                 onClick={() => setOpen(true)}
             >
                 {allSites ? 'Email every pharmacy to UH' : sentLine ? 'Resend PODs to UH' : 'Email PODs to UH'}
@@ -105,20 +194,22 @@ export function EmailPodsButton({ code, serviceDate, siteId, pharmacy, orderCoun
                     >
                         <h2>Email PODs to UH</h2>
                         <p className="izy-muted">
-                            {allSites ? `Every pharmacy with a finished delivery on ${serviceDate}` : `${pharmacy ?? 'This pharmacy'} · ${serviceDate}`}
+                            {allSites ? `Every pharmacy with a finished delivery on ${span}` : `${pharmacy ?? 'This pharmacy'} · ${span}`}
                         </p>
 
                         {done === null && (
                             <>
                                 <p>
+                                    {range && <>One email per {allSites ? 'pharmacy per ' : ''}day, {days.length} days. </>}
                                     The signed sheets for {orderCount} delivered or undelivered{' '}
-                                    {orderCount === 1 ? 'delivery' : 'deliveries'} will be bound into one PDF, one sheet to
+                                    {orderCount === 1 ? 'delivery' : 'deliveries'} will be bound into one PDF{range ? ' per day' : ''}, one sheet to
                                     a page with an index at the front, and sent from
                                     contracts@izyglobalservices.com to the configured University Health recipients.
                                     Identification photographs are not included. A day too large for one email goes as
                                     several.
                                 </p>
                                 {sentLine !== null && <p className="izy-alert" role="status">{sentLine}. Sending again delivers a duplicate.</p>}
+                                {progress !== '' && <p className="izy-muted" role="status">{progress}</p>}
                                 {err !== '' && <div className="izy-alert error" role="alert">{err}</div>}
                                 {confirm !== '' && <div className="izy-alert error" role="alert">{confirm}</div>}
                                 <div className="izy-row-actions izy-pod-email-actions">
@@ -133,24 +224,34 @@ export function EmailPodsButton({ code, serviceDate, siteId, pharmacy, orderCoun
                         {done !== null && (
                             <>
                                 <ul className="izy-plain-list">
-                                    {done.map((o) => (
-                                        <li key={o.siteId}>
-                                            {failed(o) ? (
-                                                <>Site {o.siteId}: <b>not sent</b> — {o.error}</>
-                                            ) : (
-                                                <>
-                                                    <b>{o.pharmacy}</b>: {o.results.filter((r) => r.error === null).length} of {o.results.length}
-                                                    {o.results.length === 1 ? ' email' : ' emails'} sent to {o.recipients.length} recipients
-                                                    {' '}({o.orders} orders, {mb(o.results.reduce((n, r) => n + r.bytes, 0))})
-                                                    {o.missingSheet.length > 0 && <> · {o.missingSheet.length} with no sheet on file</>}
-                                                    {o.skipped.length > 0 && <> · {o.skipped.length} sheet(s) in a format the PDF cannot carry</>}
-                                                    {o.oversizeOrders.length > 0 && <> · {o.oversizeOrders.length} too large for one email</>}
-                                                    {o.results.some((r) => r.error !== null) && (
-                                                        <div className="izy-alert error" role="alert">
-                                                            {o.results.find((r) => r.error !== null)?.error}
-                                                        </div>
-                                                    )}
-                                                </>
+                                    {done.map((d) => (
+                                        <li key={d.day}>
+                                            {range && <b>{d.day}</b>}
+                                            {d.note !== undefined && <>{range ? ': ' : ''}<span className="izy-muted">{d.note}</span></>}
+                                            {d.outcomes.length > 0 && (
+                                                <ul className="izy-plain-list">
+                                                    {d.outcomes.map((o) => (
+                                                        <li key={`${d.day}-${o.siteId}`}>
+                                                            {failed(o) ? (
+                                                                <>{o.siteId === 0 ? 'Not sent' : <>Site {o.siteId}: <b>not sent</b></>} — {o.error}</>
+                                                            ) : (
+                                                                <>
+                                                                    <b>{o.pharmacy}</b>: {o.results.filter((r) => r.error === null).length} of {o.results.length}
+                                                                    {o.results.length === 1 ? ' email' : ' emails'} sent to {o.recipients.length} recipients
+                                                                    {' '}({o.orders} orders, {mb(o.results.reduce((n, r) => n + r.bytes, 0))})
+                                                                    {o.missingSheet.length > 0 && <> · {o.missingSheet.length} with no sheet on file</>}
+                                                                    {o.skipped.length > 0 && <> · {o.skipped.length} sheet(s) in a format the PDF cannot carry</>}
+                                                                    {o.oversizeOrders.length > 0 && <> · {o.oversizeOrders.length} too large for one email</>}
+                                                                    {o.results.some((r) => r.error !== null) && (
+                                                                        <div className="izy-alert error" role="alert">
+                                                                            {o.results.find((r) => r.error !== null)?.error}
+                                                                        </div>
+                                                                    )}
+                                                                </>
+                                                            )}
+                                                        </li>
+                                                    ))}
+                                                </ul>
                                             )}
                                         </li>
                                     ))}

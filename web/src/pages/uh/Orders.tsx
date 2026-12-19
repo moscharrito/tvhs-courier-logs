@@ -651,12 +651,15 @@ export function Orders() {
                     {/* ── SENDING THE DAY TO THE CLIENT, from the screen that
                         already has the day on it.
 
-                        BOTH BUTTONS WANT ONE DATE, which is why they appear
-                        only when the two boxes hold the same one. The zip
-                        and the manifest are "this pharmacy, this service
-                        date"; a range would produce an attachment whose
-                        name is a lie and a manifest nobody can reconcile
-                        against an invoice line.
+                        THE ENDPOINT WANTS ONE DATE, and until 19 December
+                        2026 so did the buttons: they appeared only when the
+                        two boxes held the same one, because an attachment
+                        covering a range would be a file whose name is a
+                        lie. Reported on 19 December as the button
+                        disappearing. The attachment is still one day; the
+                        button now takes the range and sends it as one
+                        email a day, each its own PDF, which is what the
+                        mail accommodates. See EmailPodsButton.
 
                         The count is the server's own, over the same filters
                         this screen is showing -- delivered plus failed, the
@@ -677,14 +680,15 @@ export function Orders() {
                         stayed out of reach -- a courier CAN load it, and
                         would have been shown a button that answers 403.
                         The screen now says who it is for. */}
-                    {oneDay !== '' && summary !== null && project?.role === 'admin' && (
+                    {from !== '' && summary !== null && project?.role === 'admin' && (
                         <>
                             {podSiteId !== null && (
                                 <EmailPodsButton
                                     code={code}
                                     siteId={podSiteId}
                                     pharmacy={sites.find((s) => s.id === podSiteId)?.name}
-                                    serviceDate={oneDay}
+                                    serviceDate={from}
+                                    to={to}
                                     orderCount={podCount}
                                 />
                             )}
@@ -695,7 +699,7 @@ export function Orders() {
                                 button next to it and gets pressed by
                                 mistake. */}
                             {podSiteId === null && (
-                                <EmailPodsButton code={code} serviceDate={oneDay} orderCount={podCount} />
+                                <EmailPodsButton code={code} serviceDate={from} to={to} orderCount={podCount} />
                             )}
                         </>
                     )}
