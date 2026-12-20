@@ -157,17 +157,48 @@ for (const o of objects.rows.filter((r) => r.type !== 'trigger')) {
 await write('\n');
 
 const counts = {};
+/* PAGED BY ROWID, FROM 20 DECEMBER 2026. `SELECT * FROM audit_events` in
+   one answer was fine at 100k rows in November and came back as a bare
+   HTTP 502 from Turso at the size the table had reached by the December
+   recovery -- in the one moment a snapshot was wanted most. Two thousand
+   rows a page keeps every answer small; the file is the same. Every table
+   here is an ordinary rowid table (sqlite_sequence has no rowid of its
+   own, so it is read in one go, and it is a handful of rows). */
+const PAGE = 2000;
 for (const table of tables) {
-    const rs = await client.execute(`SELECT * FROM "${table}"`);
-    counts[table] = rs.rows.length;
-    if (rs.rows.length === 0) continue;
-    const cols = rs.columns.map((c) => `"${c}"`).join(', ');
-    await write(`-- ${table}: ${rs.rows.length} rows\n`);
-    for (const row of rs.rows) {
-        const values = rs.columns.map((c) => literal(row[c])).join(', ');
-        await write(`INSERT INTO "${table}" (${cols}) VALUES (${values});\n`);
+    let n = 0;
+    let cols = null;
+    if (table === 'sqlite_sequence') {
+        const rs = await client.execute(`SELECT * FROM "${table}"`);
+        counts[table] = rs.rows.length;
+        if (rs.rows.length === 0) continue;
+        cols = rs.columns.map((c) => `"${c}"`).join(', ');
+        await write(`-- ${table}: ${rs.rows.length} rows\n`);
+        for (const row of rs.rows) {
+            await write(`INSERT INTO "${table}" (${cols}) VALUES (${rs.columns.map((c) => literal(row[c])).join(', ')});\n`);
+        }
+        await write('\n');
+        continue;
     }
-    await write('\n');
+    let after = -1;
+    for (;;) {
+        const rs = await client.execute({ sql: `SELECT rowid AS __rid, * FROM "${table}" WHERE rowid > ? ORDER BY rowid LIMIT ${PAGE}`, args: [after] });
+        if (rs.rows.length === 0) break;
+        const names = rs.columns.filter((c) => c !== '__rid');
+        if (cols === null) {
+            cols = names.map((c) => `"${c}"`).join(', ');
+            await write(`-- ${table}\n`);
+        }
+        for (const row of rs.rows) {
+            const values = names.map((c) => literal(row[c])).join(', ');
+            await write(`INSERT INTO "${table}" (${cols}) VALUES (${values});\n`);
+            n += 1;
+        }
+        after = Number(rs.rows[rs.rows.length - 1]['__rid']);
+        if (rs.rows.length < PAGE) break;
+    }
+    counts[table] = n;
+    if (n > 0) await write('\n');
 }
 
 for (const o of objects.rows.filter((r) => r.type === 'trigger')) {
