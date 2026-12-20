@@ -926,20 +926,17 @@ describe('withdrawing a list', () => {
         expect((await sql(`SELECT id FROM orders WHERE id IN (${marks})`, ids)).rows).toHaveLength(0);
     });
 
-    it('deletes work a courier has already finished, which is the whole instruction', async () => {
-        /* The old behaviour refused this outright: "a courier has already
-           started on this list, so it cannot be taken off". That refusal
-           is gone, deliberately and with the trade accepted.
-
-           IT IS STILL GONE. What 11 November added is a confirmation, not a
-           refusal: send the count and a reason and the delete happens, which
-           is what this test now does. The policy of 4 November is unchanged
-           and the tests below cover the asking. */
+    it('refuses to delete work a courier has already finished, whatever is sent with it', async () => {
+        /* The 4 November instruction was that a deleted list is gone,
+           driven work and all; 11 November put a typed count and a reason
+           in front of that. On 18 December both were supplied sixteen
+           times in eleven minutes and two hundred and eighty-seven
+           deliveries went. From 20 December nothing unlocks this: a list a
+           driver has worked is withdrawn (below), never deleted. */
         await reset();
         const list = await uploaded();
         const [first] = await ordersOf(list.id);
         const orderId = Number(first.id);
-
         await sql(
             `INSERT INTO runs (project_id, courier_username, service_date, label, status, created_by)
              VALUES ((SELECT id FROM projects WHERE code = 'uh'), 'sim.courier01', '2026-09-14', 'Done', 'started', 'admin')`,
@@ -948,13 +945,16 @@ describe('withdrawing a list', () => {
         await sql('INSERT INTO run_stops (project_id, run_id, order_id, sequence) VALUES ((SELECT id FROM projects WHERE code = \'uh\'), ?, ?, 1)', [runId, orderId]);
         await sql("UPDATE orders SET status = 'delivered', delivered_at = '2026-09-14T18:00:00.000Z' WHERE id = ?", [orderId]);
 
+        /* The old unlock, sent exactly right. */
         const res = await admin.delete(`${BASE}/${list.id}`)
             .send({ confirmDeliveries: 1, reason: 'wrong file, re-importing' });
-        expect(res.status, res.text).toBe(200);
-        expect((await sql('SELECT id FROM orders WHERE id = ?', [orderId])).rows).toHaveLength(0);
-        /* A STARTED run is a thing that happened and is not deleted, even
-           though it is empty now: removing it would remove the record that
-           a courier went out. */
+        expect(res.status, res.text).toBe(409);
+        expect(res.body.code).toBe('list.hasDriverWork');
+        expect(res.body.worked).toBe(1);
+        expect(String(res.body.error)).toMatch(/Withdraw it instead/);
+
+        expect((await sql('SELECT id FROM orders WHERE id = ?', [orderId])).rows).toHaveLength(1);
+        expect((await sql('SELECT id FROM daily_lists WHERE id = ?', [list.id])).rows).toHaveLength(1);
         expect((await sql('SELECT id FROM runs WHERE id = ?', [runId])).rows).toHaveLength(1);
     });
 
@@ -1012,78 +1012,25 @@ describe('withdrawing a list', () => {
         return Number(first.id);
     }
 
-    it('refuses a list holding driven work when no count is sent', async () => {
+    it('refuses a list holding driven work, and says what is at stake', async () => {
         await reset();
         const list = await uploaded();
         const orderId = await driven(list.id);
-
         const res = await admin.delete(`${BASE}/${list.id}`).send({ reason: 'wrong file entirely' });
         expect(res.status, res.text).toBe(409);
         expect(res.body.code).toBe('list.hasDriverWork');
         expect(res.body.worked).toBe(1);
         expect(res.body.byStatus).toContain('delivered:1');
-        expect(res.body.countMatched).toBe(false);
-
-        /* NOTHING HAPPENED. The 409 is the whole point only if it is also
-           true -- a guard that refuses and deletes anyway is worse than no
-           guard, because the operator now believes the list is still there. */
+        /* And it refused: a guard that refuses and deletes anyway is worse
+           than no guard, because the operator now believes the list is
+           still there. */
         expect((await sql('SELECT id FROM orders WHERE id = ?', [orderId])).rows).toHaveLength(1);
         expect((await sql('SELECT id FROM daily_lists WHERE id = ?', [list.id])).rows).toHaveLength(1);
     });
 
-    it('refuses a count that does not match, which is the whole mechanism', async () => {
-        /* A boolean would have been satisfiable by a client that never
-           looked. The number cannot be: to fill it in you have to have read
-           how much work is at stake, and that reading is the friction the
-           9 November burst did not have. */
-        await reset();
-        const list = await uploaded();
-        await driven(list.id);
 
-        const res = await admin.delete(`${BASE}/${list.id}`)
-            .send({ confirmDeliveries: 7, reason: 'wrong file entirely' });
-        expect(res.status, res.text).toBe(409);
-        expect(res.body.worked).toBe(1);
-        expect(res.body.countMatched).toBe(false);
-        expect((await sql('SELECT id FROM daily_lists WHERE id = ?', [list.id])).rows).toHaveLength(1);
-    });
 
-    it('refuses the right count with no reason, and says which half is missing', async () => {
-        await reset();
-        const list = await uploaded();
-        await driven(list.id);
 
-        const res = await admin.delete(`${BASE}/${list.id}`).send({ confirmDeliveries: 1 });
-        expect(res.status, res.text).toBe(409);
-        /* So the screen can say "the reason, not the number" rather than
-           sending somebody back to re-read a figure they got right. */
-        expect(res.body.countMatched).toBe(true);
-        expect(res.body.reasonMin).toBe(10);
-        expect((await sql('SELECT id FROM daily_lists WHERE id = ?', [list.id])).rows).toHaveLength(1);
-    });
-
-    it('refuses a reason that is a keystroke rather than a sentence', async () => {
-        await reset();
-        const list = await uploaded();
-        await driven(list.id);
-
-        const res = await admin.delete(`${BASE}/${list.id}`)
-            .send({ confirmDeliveries: 1, reason: 'x' });
-        expect(res.status, res.text).toBe(409);
-        expect((await sql('SELECT id FROM daily_lists WHERE id = ?', [list.id])).rows).toHaveLength(1);
-    });
-
-    it('deletes when the count and the reason are both right', async () => {
-        await reset();
-        const list = await uploaded();
-        const orderId = await driven(list.id);
-
-        const res = await admin.delete(`${BASE}/${list.id}`)
-            .send({ confirmDeliveries: 1, reason: 'uploaded against the wrong pharmacy' });
-        expect(res.status, res.text).toBe(200);
-        expect((await sql('SELECT id FROM orders WHERE id = ?', [orderId])).rows).toHaveLength(0);
-        expect((await sql('SELECT id FROM daily_lists WHERE id = ?', [list.id])).rows).toHaveLength(0);
-    });
 
     it('counts picked_up as driven: a collected parcel is already in a car', async () => {
         /* Not a completed delivery, but a custody chain that has started.
@@ -1124,20 +1071,16 @@ describe('withdrawing a list', () => {
         expect(res.body.deleted).toBe(ids.length);
     });
 
-    it('writes how much driven work went, as its own number in the trail', async () => {
-        /* Reading the 9 November trail, the question asked of every one of
-           those twenty-five rows was "had anybody driven it", and answering
-           it meant summing three byStatus keys and knowing which three. */
+
+    it('is an administrator\'s act: a lead is refused before anything is read', async () => {
+        /* 17 and 18 December 2026: a dispatch chair on the shared admin
+           password. The password is rotated; this is the product half. */
         await reset();
         const list = await uploaded();
-        await driven(list.id);
-        expect((await admin.delete(`${BASE}/${list.id}`)
-            .send({ confirmDeliveries: 1, reason: 'uploaded against the wrong pharmacy' })).status).toBe(200);
-
-        const audit = await admin.get('/api/audit?action=list.delete&limit=5');
-        const event = audit.body.events.find((e) => e.entity_id === String(list.id));
-        expect(event.detail.driverWorkDeleted).toBe(1);
-        expect(event.detail.reason).toBe('uploaded against the wrong pharmacy');
+        const lead = await memberWith('lead', 'import.lead.nodelete');
+        const res = await lead.delete(`${BASE}/${list.id}`);
+        expect(res.status, res.text).toBe(403);
+        expect((await sql('SELECT id FROM daily_lists WHERE id = ?', [list.id])).rows).toHaveLength(1);
     });
 
     it('says zero driven work for the ordinary case, rather than leaving it out', async () => {
@@ -1371,6 +1314,190 @@ describe('withdrawing a list', () => {
 });
 
 /* ---------------------------------------------- taking a list away (2 Nov) */
+
+describe('taking a list off instead of deleting it (20 December 2026)', () => {
+    const ordersOf = async (listId) => (await sql(
+        'SELECT id, status, assigned_to_username, failure_reason FROM orders WHERE daily_list_id = ? ORDER BY id', [listId],
+    )).rows;
+    async function uploaded(serviceDate = '2026-09-14') {
+        const res = await upload(admin, BASE, CSV, { siteId: dischargeId, serviceDate }, 'daily-list.csv');
+        expect(res.status, res.text).toBe(201);
+        return res.body;
+    }
+    async function driven(listId, status = 'delivered') {
+        const [first] = await ordersOf(listId);
+        await sql("UPDATE orders SET status = ?, assigned_to_username = 'sim.courier01' WHERE id = ?", [status, Number(first.id)]);
+        return Number(first.id);
+    }
+    const listRow = async (listId) => (await sql('SELECT status FROM daily_lists WHERE id = ?', [listId])).rows[0];
+    /* A lead on the Discharge counter, which is what a dispatch chair is:
+       a lead whose membership names the counters. One with no counters
+       named is refused every list as "not found", by design. */
+    let lead;
+    beforeAll(async () => {
+        lead = await memberWith('lead', 'import.lead.withdraws');
+        await admin.put('/api/users/import.lead.withdraws/memberships/uh').send({ role: 'lead', settings: { siteIds: [dischargeId] } });
+    });
+
+    it('needs a reason that is a sentence, because it goes on every delivery it cancels', async () => {
+        await reset();
+        const list = await uploaded();
+        expect((await admin.post(`${BASE}/${list.id}/withdraw`).send({})).status).toBe(400);
+        expect((await admin.post(`${BASE}/${list.id}/withdraw`).send({ reason: 'x' })).status).toBe(400);
+        expect(String((await listRow(list.id)).status)).toBe('released');
+    });
+
+    it('lets a lead take off a list nobody has driven, which is the wrong-file case', async () => {
+        await reset();
+        const list = await uploaded();
+        const before = await ordersOf(list.id);
+        expect(before.length).toBeGreaterThan(0);
+
+        const res = await lead.post(`${BASE}/${list.id}/withdraw`).send({ reason: 'uploaded against the wrong pharmacy' });
+        expect(res.status, res.text).toBe(200);
+        expect(res.body.status).toBe('cancelled');
+        expect(res.body.cancelled).toBe(before.length);
+        expect(res.body.driverWorkKept).toBe(0);
+        expect(res.body.permanent).toBe(false);
+
+        /* The rows are all still there, cancelled, each saying why. */
+        const after = await ordersOf(list.id);
+        expect(after.length).toBe(before.length);
+        for (const o of after) {
+            expect(String(o.status)).toBe('cancelled');
+            expect(String(o.failure_reason)).toMatch(/^Taken off with its list\. uploaded against the wrong pharmacy/);
+        }
+        expect(String((await listRow(list.id)).status)).toBe('cancelled');
+
+        /* Through the custody record, not round it. */
+        const ids = after.map((o) => Number(o.id));
+        const marks = ids.map(() => '?').join(',');
+        const events = (await sql(
+            `SELECT COUNT(*) AS n FROM custody_events WHERE order_id IN (${marks}) AND type = 'cancelled'`, ids,
+        )).rows[0];
+        expect(Number(events.n)).toBe(ids.length);
+
+        const audit = await admin.get('/api/audit?action=list.withdraw&limit=5');
+        const event = audit.body.events.find((e) => e.entity_id === String(list.id));
+        expect(event, 'the withdrawal is in the audit trail').toBeDefined();
+        expect(event.detail.ordersCancelled).toBe(before.length);
+        expect(event.detail.driverWorkKept).toBe(0);
+        expect(event.detail.permanent).toBe(false);
+        expect(event.detail.reason).toBe('uploaded against the wrong pharmacy');
+    });
+
+    it('refuses a lead once a driver has worked the list', async () => {
+        await reset();
+        const list = await uploaded();
+        await driven(list.id);
+        const res = await lead.post(`${BASE}/${list.id}/withdraw`).send({ reason: 'uploaded against the wrong pharmacy' });
+        expect(res.status, res.text).toBe(403);
+        expect(res.body.code).toBe('list.hasDriverWork');
+        expect(res.body.worked).toBe(1);
+        expect(String((await listRow(list.id)).status)).toBe('released');
+        expect((await ordersOf(list.id)).every((o) => String(o.status) !== 'cancelled')).toBe(true);
+    });
+
+    it('keeps the driven work exactly as it was when an administrator takes the list off', async () => {
+        await reset();
+        const list = await uploaded();
+        const done = await driven(list.id);
+        const total = (await ordersOf(list.id)).length;
+
+        const res = await admin.post(`${BASE}/${list.id}/withdraw`).send({ reason: 'the pharmacy sent a corrected file' });
+        expect(res.status, res.text).toBe(200);
+        expect(res.body.cancelled).toBe(total - 1);
+        expect(res.body.driverWorkKept).toBe(1);
+
+        const kept = (await ordersOf(list.id)).find((o) => Number(o.id) === done);
+        expect(String(kept.status)).toBe('delivered');
+        expect(String(kept.assigned_to_username)).toBe('sim.courier01');
+        expect(String(kept.failure_reason ?? '')).toBe('');
+
+        /* The screen is told both halves. */
+        const row = (await admin.get(BASE)).body.find((r) => r.id === list.id);
+        expect(row.status).toBe('cancelled');
+        expect(row.driverWorkCount).toBe(1);
+    });
+
+    it('answers 409 to a second withdrawal: it is already off', async () => {
+        await reset();
+        const list = await uploaded();
+        expect((await admin.post(`${BASE}/${list.id}/withdraw`).send({ reason: 'uploaded against the wrong pharmacy' })).status).toBe(200);
+        const again = await admin.post(`${BASE}/${list.id}/withdraw`).send({ reason: 'uploaded against the wrong pharmacy' });
+        expect(again.status, again.text).toBe(409);
+        expect(again.body.code).toBe('list.alreadyWithdrawn');
+    });
+
+    it('takes the deliveries off the dispatch board and clears the way for the corrected file', async () => {
+        await reset();
+        const list = await uploaded();
+        const ids = (await ordersOf(list.id)).map((o) => Number(o.id));
+        expect((await admin.post(`${BASE}/${list.id}/withdraw`).send({ reason: 'uploaded against the wrong pharmacy' })).status).toBe(200);
+
+        const board = await admin.get('/api/projects/uh/uh/board?serviceDate=2026-09-14');
+        expect(board.status, board.text).toBe(200);
+        const pool = board.body.pool.flatMap((g) => g.orderIds ?? []);
+        for (const id of ids) expect(pool).not.toContain(id);
+
+        /* The same file again is not a duplicate of a cancelled delivery. */
+        const second = await upload(admin, BASE, CSV, { siteId: dischargeId, serviceDate: '2026-09-14' }, 'daily-list.csv');
+        expect(second.status, second.text).toBe(201);
+        expect(second.body.summary.imported).toBe(ids.length);
+    });
+
+    it('can be put back, which is the whole difference from deleting', async () => {
+        await reset();
+        const list = await uploaded();
+        const all = await ordersOf(list.id);
+        const done = await driven(list.id);
+        /* One cancelled by hand before the withdrawal, for a reason of its
+           own. The restore must leave it alone. */
+        const byHand = Number(all[1].id);
+        await sql("UPDATE orders SET status = 'cancelled', failure_reason = 'Patient declined at the door.' WHERE id = ?", [byHand]);
+        /* And one assigned, so the restore has an assignment to clear. */
+        const assigned = Number(all[2].id);
+        await sql("UPDATE orders SET status = 'assigned', assigned_to_username = 'sim.courier02' WHERE id = ?", [assigned]);
+
+        expect((await admin.post(`${BASE}/${list.id}/withdraw`).send({ reason: 'taken off by mistake, as it turns out' })).status).toBe(200);
+        expect(String((await ordersOf(list.id)).find((o) => Number(o.id) === assigned).status)).toBe('cancelled');
+
+        /* Not a lead's to do. */
+        expect((await lead.post(`${BASE}/${list.id}/restore`)).status).toBe(403);
+
+        const res = await admin.post(`${BASE}/${list.id}/restore`);
+        expect(res.status, res.text).toBe(200);
+        expect(res.body.status).toBe('released');
+        /* Everything the withdrawal cancelled: all but the driven one and
+           the one cancelled by hand. */
+        expect(res.body.restored).toBe(all.length - 2);
+        expect(String((await listRow(list.id)).status)).toBe('released');
+
+        const after = await ordersOf(list.id);
+        const restored = after.find((o) => Number(o.id) === assigned);
+        expect(String(restored.status)).toBe('ready');
+        expect(restored.assigned_to_username).toBeNull();
+        expect(String(restored.failure_reason ?? '')).toBe('');
+        expect(String(after.find((o) => Number(o.id) === byHand).status)).toBe('cancelled');
+        expect(String(after.find((o) => Number(o.id) === done).status)).toBe('delivered');
+
+        /* The way back is in the custody record too. */
+        const trail = (await sql(
+            "SELECT from_status, to_status FROM custody_events WHERE order_id = ? AND type = 'released' ORDER BY id DESC LIMIT 1",
+            [assigned],
+        )).rows[0];
+        expect(trail, 'a custody row for the return').toBeDefined();
+        expect(String(trail.from_status)).toBe('cancelled');
+        expect(String(trail.to_status)).toBe('ready');
+
+        const audit = await admin.get('/api/audit?action=list.restore&limit=5');
+        const event = audit.body.events.find((e) => e.entity_id === String(list.id));
+        expect(event.detail.ordersRestored).toBe(all.length - 2);
+
+        /* And a list that is not off cannot be put back. */
+        expect((await admin.post(`${BASE}/${list.id}/restore`)).status).toBe(409);
+    });
+});
 
 describe('a list as a file', () => {
     /* "Send me the list the pharmacy sent" was answered by filtering the

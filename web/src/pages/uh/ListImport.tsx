@@ -110,7 +110,7 @@ interface ImportSummary {
     /** Deliveries on this list a driver has picked up, delivered or failed.
      *  Optional for the same reason: a server older than 11 November does
      *  not send it, and `undefined` must not read as "nothing was driven" --
-     *  see the fallback on the 409 in withdraw(). */
+     *  see the stale-count note in takeOff(). */
     driverWorkCount?: number;
 }
 
@@ -219,13 +219,18 @@ interface RosterDriver {
     onShift: boolean;
 }
 
-export function ListImport({ projectCode, timezone, canImport, canWithdraw, sites: given, title, intro, refusal }: {
+export function ListImport({ projectCode, timezone, canImport, canWithdraw, canDelete, sites: given, title, intro, refusal }: {
     projectCode: string; timezone: string; canImport: boolean;
     /* DISPATCH ONLY, and separate from canImport for that reason. A pharmacy
        may send a list and read its own back; taking one off removes work from
        a board dispatch is now assigning by hand. The server enforces it --
        this only decides whether to offer a button that would be refused. */
     canWithdraw?: boolean | undefined;
+    /* ADMINISTRATOR ONLY, from 20 December 2026: deleting an undriven list
+       outright, taking off a list drivers have worked, and putting a
+       withdrawn list back. A lead may take off a list nobody has driven,
+       which is `canWithdraw` alone. The server enforces all of it. */
+    canDelete?: boolean | undefined;
     /** Supplied by the pharmacy portal, which may not read GET /sites. When
      *  absent this loads the full list, which is the dispatch case. */
     sites?: ImportSite[] | undefined;
@@ -371,127 +376,147 @@ export function ListImport({ projectCode, timezone, canImport, canWithdraw, site
 
     /** The list currently being taken off, so only its own button goes quiet. */
 
-    /* TAKING A LIST BACK OFF.
+    /* TAKING A LIST OFF, and what it used to be.
      *
-     * The commonest thing that goes wrong with an upload is the wrong file,
-     * and the only answer used to be cancelling seventy deliveries one at a
-     * time.
+     * Until 4 November this cancelled. From 4 November it deleted, driven
+     * work and all, and from 11 November a typed count and a reason stood
+     * in front of that. On 18 December 2026 both were supplied sixteen
+     * times in eleven minutes from a dispatch chair on the shared admin
+     * password, and two hundred and eighty-seven deliveries went. The count
+     * asked the operator to look; it did not ask them to be right.
      *
-     * IT DELETES, AND THE CONFIRMATION SAYS SO. From 4 November the server
-     * removes the rows rather than cancelling them, including deliveries
-     * that were collected, delivered and signed for. The old wording
-     * promised the opposite -- "the deliveries stay on the record as
-     * cancelled" -- and a button whose dialog describes the behaviour it
-     * used to have is worse than one with no dialog at all.
+     * So from 20 December there are three acts here, and none of them
+     * destroys driven work:
      *
-     * AND FROM 11 NOVEMBER THERE ARE TWO DIFFERENT ACTS BEHIND THIS BUTTON.
-     *
-     * Withdrawing a list nobody has driven is routine and stays one click:
-     * on 9 and 10 November alone, ten lists and two hundred and seventeen
-     * deliveries were correctly deleted that way, every one of them still
-     * `assigned`, `ready` or empty. Making that harder would only teach
-     * people to click through whatever we put in front of it.
-     *
-     * Deleting a list a driver has worked is the thing that went wrong.
-     * Twenty-five of those went in six minutes on 9 November -- thirteen
-     * seconds each, one `confirm()` apiece -- and took five hundred-odd
-     * deliveries across four days with them. So that path asks for the
-     * count, typed, and a reason. The server refuses it otherwise; this
-     * only makes the refusal legible.
+     *   TAKE OFF   marks the list cancelled, cancels every delivery nobody
+     *              has driven, keeps every one somebody has -- on the
+     *              driver's record, on the invoice, in the POD email. A
+     *              lead may do it to a list nobody has driven; a list with
+     *              driven work on it is an administrator's. Reversible.
+     *   DELETE     an administrator, an undriven list, gone outright. The
+     *              server refuses it for any list with driven work, and no
+     *              count unlocks that any more.
+     *   PUT BACK   an administrator returns a taken-off list and the
+     *              deliveries it cancelled to the board.
      */
-    async function withdraw(l: ImportSummary) {
-        /* `?? 0` is safe HERE and nowhere else: it only decides which
-           dialog to open. If it is wrong -- an old server that never sent
-           the field, or a driver who filed a delivery while this page sat
-           open -- the server refuses with 409 and the catch below says so
-           and reloads, which makes the next press the right one. The screen
-           is allowed to be out of date; the delete is not. */
+    const UNDRIVEN_REASON = 'Taken off before any delivery was driven.';
+
+    async function takeOff(l: ImportSummary) {
+        /* `?? 0` only decides which dialog to open. If the screen is stale
+           -- a driver filed a delivery since it loaded -- the server
+           refuses a lead with 403 and the catch below says so and reloads. */
         const known = l.driverWorkCount ?? 0;
-
-        /** Ask for the count and the reason. Returns the body to send, or
-         *  null if the operator backed out of either question. */
-        const confirmAndSend = async (driven: number): Promise<{ confirmDeliveries: number; reason: string } | null> => {
-            const typed = prompt(
-                `${driven} ${driven === 1 ? 'delivery on this list has' : 'deliveries on this list have'} `
-                + 'already been driven.\n\n'
-                + 'Deleting them destroys the proof of delivery, the photographs and the chain of '
-                + 'custody, and takes the work off the drivers\' records. There is nothing to restore '
-                + 'from.\n\n'
-                + `Type ${driven} to confirm, or cancel to stop.`,
-            );
-            /* Cancel gives null; the empty string is somebody pressing OK on
-               an empty box, which is not a confirmation either. */
-            if (typed === null) return null;
-            if (typed.trim() !== String(driven)) {
-                setMsg({ kind: 'error', text: `That did not match. Nothing was deleted. The list has ${driven} driven ${driven === 1 ? 'delivery' : 'deliveries'}.` });
-                return null;
-            }
+        let reason: string;
+        if (known > 0) {
             const why = prompt(
-                'Why is this being deleted? This goes in the audit trail, which is the only '
-                + 'thing that will outlive the deliveries.',
+                `${known} ${known === 1 ? 'delivery on this list has' : 'deliveries on this list have'} already been driven.\n\n`
+                + 'Taking the list off keeps every one of those exactly as it is -- on the driver\'s record, '
+                + 'on the invoice, in the proof-of-delivery email -- and cancels the rest. It can be put back.\n\n'
+                + 'Why is it being taken off? This goes on the record of every delivery it cancels.',
             );
-            if (why === null) return null;
+            if (why === null) return;
             if (why.trim().length < 10) {
-                setMsg({ kind: 'error', text: 'Nothing was deleted: the reason needs to be a sentence, not a keystroke.' });
-                return null;
+                setMsg({ kind: 'error', text: 'Nothing was taken off: the reason needs to be a sentence, not a keystroke.' });
+                return;
             }
-            return { confirmDeliveries: driven, reason: why.trim() };
-        };
-
-        if (known === 0) {
+            reason = why.trim();
+        } else {
             const ok = confirm(
-                `Delete the ${l.serviceDate} ${l.site.name} list?\n\n`
-                + `Its ${l.orderCount} ${l.orderCount === 1 ? 'delivery is' : 'deliveries are'} deleted outright. `
-                + 'Nothing on it has been driven yet, so no proof of delivery goes with it.\n\n'
-                + 'This cannot be undone and there is nothing to restore from. Only the audit trail '
-                + 'will show the list ever existed.',
+                `Take the ${l.serviceDate} ${l.site.name} list off?\n\n`
+                + `Its ${l.orderCount} ${l.orderCount === 1 ? 'delivery is' : 'deliveries are'} cancelled and come off the board. `
+                + 'Nothing on it has been driven yet. An administrator can put it back.',
             );
             if (!ok) return;
+            reason = UNDRIVEN_REASON;
         }
 
         setWithdrawing(l.id);
         setMsg(null);
         try {
-            const body = known > 0 ? await confirmAndSend(known) : {};
-            /* null is "the operator backed out", which is not an error and
-               gets no banner. */
-            if (body === null) return;
+            const res = await api<{ cancelled: number; driverWorkKept: number }>(
+                `${base}/${l.id}/withdraw`, { method: 'POST', json: { reason } },
+            );
+            setMsg({
+                kind: 'ok',
+                text: `Took the ${l.serviceDate} ${l.site.name} list off: ${res.cancelled} `
+                    + `${res.cancelled === 1 ? 'delivery' : 'deliveries'} cancelled`
+                    + (res.driverWorkKept > 0
+                        ? `, ${res.driverWorkKept} driven ${res.driverWorkKept === 1 ? 'delivery' : 'deliveries'} kept on the record`
+                        : '') + '.',
+            });
+            await loadRecent();
+        } catch (err) {
+            /* THE STALE-COUNT CASE: a lead pressed a one-click button on a
+               list a driver has worked since the page loaded. Nothing
+               happened; the server's own sentence is shown and the table
+               reloaded so the row says what it now is. */
+            if (err instanceof ApiError && err.code === 'list.hasDriverWork') {
+                setMsg({ kind: 'error', text: `${err.message} Nothing was taken off.` });
+                await loadRecent();
+                return;
+            }
+            setMsg(err instanceof ApiError
+                ? { kind: 'error', text: err.message, details: err.details }
+                : { kind: 'error', text: 'Could not take that list off.' });
+        } finally {
+            setWithdrawing(null);
+        }
+    }
 
-            const res = await api<{ deleted: number; filesDeleted: number; filesLeftInStorage: number; driverWorkDeleted?: number }>(
-                `${base}/${l.id}`, { method: 'DELETE', json: body },
+    async function destroy(l: ImportSummary) {
+        const ok = confirm(
+            `Delete the ${l.serviceDate} ${l.site.name} list outright?\n\n`
+            + `Its ${l.orderCount} ${l.orderCount === 1 ? 'delivery is' : 'deliveries are'} deleted, not cancelled. `
+            + 'Nothing on it has been driven yet, so no proof of delivery goes with it.\n\n'
+            + 'This cannot be undone. Taking it off instead keeps the rows and can be reversed.',
+        );
+        if (!ok) return;
+
+        setWithdrawing(l.id);
+        setMsg(null);
+        try {
+            const res = await api<{ deleted: number; filesDeleted: number; filesLeftInStorage: number }>(
+                `${base}/${l.id}`, { method: 'DELETE', json: {} },
             );
             setMsg({
                 kind: 'ok',
                 text: `Deleted the ${l.serviceDate} ${l.site.name} list: ${res.deleted} `
                     + `${res.deleted === 1 ? 'delivery' : 'deliveries'} removed`
                     + (res.filesDeleted > 0 ? `, ${res.filesDeleted} photographs` : '')
-                    /* Said out loud rather than buried: an object left in the
-                       bucket is the one part of this that somebody may have
-                       to go and finish by hand. */
                     + (res.filesLeftInStorage > 0
                         ? `. ${res.filesLeftInStorage} photographs could not be removed from storage`
                         : '') + '.',
             });
             await loadRecent();
         } catch (err) {
-            /* THE STALE-COUNT CASE, and the reason the guard lives on the
-               server and not in the dialog. This page may have been open
-               since this morning, and a driver may have filed a delivery
-               against this list since it loaded -- so the count the screen
-               used to choose a dialog was right when it rendered and wrong
-               when the button was pressed.
-
-               Nothing was deleted. The server's own message carries the real
-               number, and reloading means the next press takes the typed-
-               count path instead of the one-click one. */
             if (err instanceof ApiError && err.code === 'list.hasDriverWork') {
-                setMsg({ kind: 'error', text: `${err.message} Nothing was deleted -- press Delete again to go through that.` });
+                setMsg({ kind: 'error', text: `${err.message} Nothing was deleted.` });
                 await loadRecent();
                 return;
             }
             setMsg(err instanceof ApiError
                 ? { kind: 'error', text: err.message, details: err.details }
                 : { kind: 'error', text: 'Could not delete that list.' });
+        } finally {
+            setWithdrawing(null);
+        }
+    }
+
+    async function restore(l: ImportSummary) {
+        setWithdrawing(l.id);
+        setMsg(null);
+        try {
+            const res = await api<{ restored: number }>(`${base}/${l.id}/restore`, { method: 'POST', json: {} });
+            setMsg({
+                kind: 'ok',
+                text: `Put the ${l.serviceDate} ${l.site.name} list back: ${res.restored} `
+                    + `${res.restored === 1 ? 'delivery' : 'deliveries'} returned to the board.`,
+            });
+            await loadRecent();
+        } catch (err) {
+            setMsg(err instanceof ApiError
+                ? { kind: 'error', text: err.message, details: err.details }
+                : { kind: 'error', text: 'Could not put that list back.' });
         } finally {
             setWithdrawing(null);
         }
@@ -1121,26 +1146,54 @@ export function ListImport({ projectCode, timezone, canImport, canWithdraw, site
                                 {canWithdraw === true && (
                                     <td>
                                         {l.status === 'cancelled' ? (
-                                            <span className="izy-muted">—</span>
+                                            canDelete === true ? (
+                                                <button
+                                                    className="izy-btn small"
+                                                    type="button"
+                                                    disabled={withdrawing !== null}
+                                                    aria-label={`Put the ${l.serviceDate} ${l.site.name} list back`}
+                                                    onClick={() => { void restore(l); }}
+                                                >
+                                                    {withdrawing === l.id ? 'Putting back…' : 'Put back'}
+                                                </button>
+                                            ) : <span className="izy-muted">—</span>
+                                        ) : (l.driverWorkCount ?? 0) > 0 && canDelete !== true ? (
+                                            /* A lead sees why there is no button, rather
+                                               than a button that will be refused. */
+                                            <span className="izy-muted">{l.driverWorkCount} driven · administrator only</span>
                                         ) : (
-                                            <button
-                                                className="izy-btn danger small"
-                                                type="button"
-                                                disabled={withdrawing !== null}
-                                                /* THE COUNT ON THE BUTTON. A row that
-                                                   will cost somebody their day's work
-                                                   should not look identical to one that
-                                                   will cost a bad upload, and on
-                                                   9 November they did. */
-                                                aria-label={(l.driverWorkCount ?? 0) > 0
-                                                    ? `Delete the ${l.serviceDate} ${l.site.name} list, including ${l.driverWorkCount} deliveries drivers have already handled`
-                                                    : `Take the ${l.serviceDate} ${l.site.name} list off`}
-                                                onClick={() => { void withdraw(l); }}
-                                            >
-                                                {withdrawing === l.id
-                                                    ? 'Removing…'
-                                                    : (l.driverWorkCount ?? 0) > 0 ? `Delete (${l.driverWorkCount} driven)` : 'Delete'}
-                                            </button>
+                                            <>
+                                                <button
+                                                    className="izy-btn danger small"
+                                                    type="button"
+                                                    disabled={withdrawing !== null}
+                                                    /* THE COUNT ON THE BUTTON. A row with a
+                                                       day's work on it should not look like
+                                                       one with a bad upload on it. */
+                                                    aria-label={(l.driverWorkCount ?? 0) > 0
+                                                        ? `Take the ${l.serviceDate} ${l.site.name} list off, keeping ${l.driverWorkCount} deliveries drivers have already handled`
+                                                        : `Take the ${l.serviceDate} ${l.site.name} list off`}
+                                                    onClick={() => { void takeOff(l); }}
+                                                >
+                                                    {withdrawing === l.id
+                                                        ? 'Removing…'
+                                                        : (l.driverWorkCount ?? 0) > 0 ? `Take off (${l.driverWorkCount} driven kept)` : 'Take off'}
+                                                </button>
+                                                {canDelete === true && (l.driverWorkCount ?? 0) === 0 && (
+                                                    <>
+                                                        {' '}
+                                                        <button
+                                                            className="izy-btn small"
+                                                            type="button"
+                                                            disabled={withdrawing !== null}
+                                                            aria-label={`Delete the ${l.serviceDate} ${l.site.name} list outright`}
+                                                            onClick={() => { void destroy(l); }}
+                                                        >
+                                                            Delete
+                                                        </button>
+                                                    </>
+                                                )}
+                                            </>
                                         )}
                                     </td>
                                 )}

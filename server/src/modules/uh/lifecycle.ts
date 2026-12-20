@@ -344,6 +344,18 @@ export const TERMINAL_STATUSES: readonly OrderStatus[] = ['delivered', 'cancelle
  */
 export const REOPENED_NOTE_PREFIX = 'Back at the door.';
 
+/**
+ * HOW A DELIVERY CANCELLED BY A LIST WITHDRAWAL IS RECOGNISED -- the same
+ * device as REOPENED_NOTE_PREFIX, for the same reason. From 20 December 2026
+ * a list drivers have worked is no longer deleted: it is withdrawn, its
+ * undriven deliveries cancelled with this at the front of the reason, and
+ * the driven ones left exactly as they were. Restoring the list looks for
+ * this prefix in `failure_reason` to know which cancellations were its own
+ * and may be undone; a delivery somebody cancelled by hand on the same list
+ * does not carry it and stays cancelled.
+ */
+export const WITHDRAWN_REASON_PREFIX = 'Taken off with its list.';
+
 export interface EventInput {
     type: CustodyEventType;
     at: Date;
