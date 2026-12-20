@@ -67,6 +67,7 @@ import type { FileStorage } from '../../core/files/storage';
    rather than written a second time here. */
 import { deleteFromBucket } from '../../core/retention/routes';
 import { deleteOrders, emptyPlannedRuns, removeObjects, workedAmong, WORKED_STATUSES, DELETE_REASON_MIN } from './order-delete';
+import { WITHDRAWN_REASON_PREFIX } from './lifecycle';
 import { todayIn } from '../../core/dates';
 import { custodyEventStatement, recordOrderEvent, type OrderStateRow } from './order-events';
 import { resolveSettings, dueTimesFor } from '../../core/projects/settings';
@@ -203,6 +204,14 @@ export function createImportsRouter(
      * unstuck without being able to delete a thing the next morning's upload
      * depends on. */
     const dispatchOnly = requireProjectRole('admin', 'lead');
+    /* DELETING A LIST IS AN ADMINISTRATOR'S ACT, from 20 December 2026. On
+       17 and 18 December a dispatch chair signed in on the shared admin
+       password and deleted seventeen worked lists, three hundred and nine
+       deliveries, as "not needed". The password has been rotated; the
+       product change is that a lead cannot delete at all, and nobody can
+       delete a list drivers have worked -- see the guard on DELETE below and
+       the withdraw route after it. */
+    const adminOnly = requireProjectRole('admin');
 
     /**
      * Dispatch, as opposed to a pharmacy uploading for itself.
@@ -1345,9 +1354,17 @@ function personKey(recipientName: unknown, addressLine: unknown, zip: unknown): 
        looked, and the whole failure of 9 November was nobody looking. To
        fill this in, the caller has to have read how much driven work is on
        the list. See WORKED_STATUSES in modules/uh/order-delete.ts. */
-    const Withdraw = z.object({
+    const Remove = z.object({
         reason: z.string().trim().max(200).optional(),
-        confirmDeliveries: z.number().int().nonnegative().optional(),
+        /* `confirmDeliveries` was the typed count that let a worked list be
+           deleted after all. Gone from 20 December 2026: no count unlocks
+           that any more. A client still sending it is not refused -- the key
+           is simply not read. */
+    });
+    /* A withdrawal always says why, because the sentence is written into the
+       custody record of every delivery it cancels. */
+    const WithdrawBody = z.object({
+        reason: z.string().trim().min(DELETE_REASON_MIN, `The reason needs at least ${DELETE_REASON_MIN} characters.`).max(200),
     });
 
     /* Everything that points at an order, children first.
@@ -1376,11 +1393,11 @@ function personKey(recipientName: unknown, addressLine: unknown, zip: unknown): 
         { table: 'order_messages', trigger: 'order_messages_no_delete' },
     ] as const;
 
-    router.delete('/:id', dispatchOnly, wrap(async (req, res) => {
+    router.delete('/:id', adminOnly, wrap(async (req, res) => {
         const id = Number(req.params['id']);
         if (!Number.isInteger(id) || id <= 0) { res.status(404).json({ error: 'Import not found' }); return; }
 
-        const parsedBody = Withdraw.safeParse(req.body ?? {});
+        const parsedBody = Remove.safeParse(req.body ?? {});
         if (!parsedBody.success) {
             res.status(400).json({ error: 'Invalid request', details: parsedBody.error.issues.map((i) => i.message) });
             return;
@@ -1411,38 +1428,27 @@ function personKey(recipientName: unknown, addressLine: unknown, zip: unknown): 
         const ids = ordersRs.rows.map((o) => Number(o['id']));
 
         /* ── THE GUARD. Read the full note in modules/uh/order-delete.ts. ──
-           Nothing driven, nothing asked: withdrawing a list uploaded from
-           the wrong file stays one click, because that is a thing people do
-           correctly several times a week and a guard that blocked it would
-           be routed around. Work a driver has handled is a different act,
-           and this is where it stops being a button press. */
+           Withdrawing a list uploaded from the wrong file stays one call,
+           because that is a thing people do correctly several times a week.
+           A list a driver has worked is not deleted here at all, from
+           20 December 2026. Between 11 November and then a typed count and a
+           reason unlocked it, and on 18 December both were supplied sixteen
+           times in eleven minutes. The count asked the operator to look; it
+           did not ask them to be right. What this answers now is the only
+           thing left to say: use withdraw, which keeps the work. */
         const at_stake = await workedAmong(client, projectId, ids);
         if (at_stake.worked > 0) {
-            const typed = parsedBody.data.confirmDeliveries;
-            const why = (parsedBody.data.reason ?? '').trim();
-            if (typed !== at_stake.worked || why.length < DELETE_REASON_MIN) {
-                /* 409 rather than 400: the request is well formed and the
-                   caller may be allowed to do this. What is wrong is the
-                   state of the thing, and the body carries the number the
-                   caller has to send back so a second attempt can be an
-                   informed one rather than a guess. */
-                res.status(409).json({
-                    error: `This list holds ${at_stake.worked} `
-                        + `${at_stake.worked === 1 ? 'delivery a driver has' : 'deliveries drivers have'} `
-                        + 'already handled. Deleting it destroys that work and it cannot be undone. '
-                        + 'Send the count back and say why.',
-                    code: 'list.hasDriverWork',
-                    worked: at_stake.worked,
-                    byStatus: Object.entries(at_stake.byStatus).map(([k, n]) => `${k}:${n}`),
-                    files: at_stake.files,
-                    /* Which half is missing, so a caller that sent the right
-                       count and a two-word reason is told that, rather than
-                       being sent back round to re-read the number. */
-                    countMatched: typed === at_stake.worked,
-                    reasonMin: DELETE_REASON_MIN,
-                });
-                return;
-            }
+            res.status(409).json({
+                error: `This list holds ${at_stake.worked} `
+                    + `${at_stake.worked === 1 ? 'delivery a driver has' : 'deliveries drivers have'} `
+                    + 'already handled, so it cannot be deleted. Withdraw it instead: the driven '
+                    + 'work stays on the record and the rest is cancelled.',
+                code: 'list.hasDriverWork',
+                worked: at_stake.worked,
+                byStatus: Object.entries(at_stake.byStatus).map(([k, n]) => `${k}:${n}`),
+                files: at_stake.files,
+            });
+            return;
         }
 
         /* THE ROWS GO HERE, in modules/uh/order-delete.ts, which counts the
@@ -1515,6 +1521,181 @@ function personKey(recipientName: unknown, addressLine: unknown, zip: unknown): 
             runsRemoved: emptiedRuns,
             permanent: true,
         });
+    }));
+
+
+    /* ── WITHDRAW: what a list gets instead of deletion. 20 December 2026. ──
+     *
+     * The list is marked cancelled and stays on the screen. Every delivery
+     * on it that nobody has driven -- pending, ready, assigned -- is
+     * cancelled through the ordinary custody event, with the reason written
+     * into its record behind WITHDRAWN_REASON_PREFIX. Every delivery a
+     * driver has collected, delivered or attempted is left exactly as it is:
+     * on the driver's record, on the invoice, in the proof-of-delivery
+     * email. Nothing is destroyed and the restore route below undoes it.
+     *
+     * A LEAD MAY WITHDRAW A LIST NOBODY HAS DRIVEN, which is the wrong-file
+     * case dispatch meets several times a week. A list with driven work on
+     * it is an administrator's to withdraw, for the same reason deleting is:
+     * cancelling the rest of a day's route out from under the drivers is
+     * not a dispatch chair's call to make alone. */
+    router.post('/:id/withdraw', dispatchOnly, wrap(async (req, res) => {
+        const id = Number(req.params['id']);
+        if (!Number.isInteger(id) || id <= 0) { res.status(404).json({ error: 'Import not found' }); return; }
+
+        const parsedBody = WithdrawBody.safeParse(req.body ?? {});
+        if (!parsedBody.success) {
+            res.status(400).json({ error: 'Invalid request', details: parsedBody.error.issues.map((i) => i.message) });
+            return;
+        }
+
+        const projectId = req.project!.id;
+        const listRs = await client.execute({
+            sql: `SELECT l.*, s.code AS site_code, s.name AS site_name
+                  FROM daily_lists l JOIN sites s ON s.id = l.site_id
+                  WHERE l.project_id = ? AND l.id = ?`,
+            args: [projectId, id],
+        });
+        const l = listRs.rows[0];
+        if (!l) { res.status(404).json({ error: 'Import not found' }); return; }
+        const allowed = allowedSiteIds(req);
+        if (allowed !== null && !allowed.includes(Number(l['site_id']))) {
+            res.status(404).json({ error: 'Import not found' });
+            return;
+        }
+        if (String(l['status']) === 'cancelled') {
+            res.status(409).json({ error: 'This list has already been taken off.', code: 'list.alreadyWithdrawn' });
+            return;
+        }
+
+        const ordersRs = await client.execute({
+            sql: 'SELECT * FROM orders WHERE project_id = ? AND daily_list_id = ? ORDER BY id',
+            args: [projectId, id],
+        });
+        const ids = ordersRs.rows.map((o) => Number(o['id']));
+        const at_stake = await workedAmong(client, projectId, ids);
+        if (at_stake.worked > 0 && req.membership?.role !== 'admin') {
+            res.status(403).json({
+                error: `${at_stake.worked} ${at_stake.worked === 1 ? 'delivery' : 'deliveries'} on this list `
+                    + `${at_stake.worked === 1 ? 'has' : 'have'} been driven. Only an administrator may take it off.`,
+                code: 'list.hasDriverWork',
+                worked: at_stake.worked,
+                byStatus: Object.entries(at_stake.byStatus).map(([k, n]) => `${k}:${n}`),
+            });
+            return;
+        }
+
+        const settings = resolveSettings(req.project!.settings);
+        const actor = req.session.user?.username ?? '';
+        const reason = `${WITHDRAWN_REASON_PREFIX} ${parsedBody.data.reason}`;
+        const at = new Date();
+        let cancelled = 0;
+        for (const row of ordersRs.rows) {
+            const status = String(row['status']);
+            if (status !== 'pending' && status !== 'ready' && status !== 'assigned') continue;
+            /* Through recordOrderEvent and not an UPDATE, so the custody row
+               and the status cannot disagree, and so that whatever a
+               cancellation is made to do later happens here too. */
+            await recordOrderEvent(client, {
+                projectId,
+                order: Object.fromEntries(Object.entries(row)) as unknown as OrderStateRow,
+                actor,
+                settings,
+                timezone: req.project!.timezone,
+                event: { type: 'cancelled', at, reason },
+            });
+            cancelled += 1;
+        }
+
+        await client.execute({
+            sql: "UPDATE daily_lists SET status = 'cancelled' WHERE project_id = ? AND id = ?",
+            args: [projectId, id],
+        });
+
+        await req.audit('list.withdraw', 'daily_list', String(id), {
+            siteId: Number(l['site_id']),
+            serviceDate: String(l['service_date']),
+            sourceFilename: String(l['source_filename'] ?? ''),
+            ordersCancelled: cancelled,
+            /* The number the 18 December trail had to be reconstructed for,
+               said on its own: how much driven work this touched. Zero of it
+               was destroyed, which `permanent: false` says, and this says
+               how much there was to keep. */
+            driverWorkKept: at_stake.worked,
+            byStatus: Object.entries(at_stake.byStatus).map(([k, n]) => `${k}:${n}`),
+            reason: parsedBody.data.reason.slice(0, 200),
+            permanent: false,
+        });
+
+        res.json({ ok: true, id, status: 'cancelled', cancelled, driverWorkKept: at_stake.worked, permanent: false });
+    }));
+
+    /* ── RESTORE a withdrawn list. Administrator only. ──
+     *
+     * Puts the list back to released and returns to the pool every delivery
+     * the withdrawal cancelled -- recognised by WITHDRAWN_REASON_PREFIX on
+     * its failure_reason, so a delivery somebody cancelled by hand on the
+     * same list, for a reason of their own, stays cancelled. The driven
+     * deliveries were never touched and need nothing.
+     *
+     * A direct UPDATE with its own custody row rather than a transition,
+     * because `cancelled` is terminal in lifecycle.ts and should stay so for
+     * every other caller: nothing a courier or a lead can send brings a
+     * cancelled delivery back. This is the one door, and it is admin-only. */
+    router.post('/:id/restore', adminOnly, wrap(async (req, res) => {
+        const id = Number(req.params['id']);
+        if (!Number.isInteger(id) || id <= 0) { res.status(404).json({ error: 'Import not found' }); return; }
+
+        const projectId = req.project!.id;
+        const listRs = await client.execute({
+            sql: 'SELECT * FROM daily_lists WHERE project_id = ? AND id = ?',
+            args: [projectId, id],
+        });
+        const l = listRs.rows[0];
+        if (!l) { res.status(404).json({ error: 'Import not found' }); return; }
+        if (String(l['status']) !== 'cancelled') {
+            res.status(409).json({ error: 'This list has not been taken off, so there is nothing to put back.', code: 'list.notWithdrawn' });
+            return;
+        }
+
+        const rows = (await client.execute({
+            sql: `SELECT id FROM orders
+                   WHERE project_id = ? AND daily_list_id = ? AND status = 'cancelled' AND failure_reason LIKE ?
+                   ORDER BY id`,
+            args: [projectId, id, `${WITHDRAWN_REASON_PREFIX}%`],
+        })).rows;
+        const actor = req.session.user?.username ?? '';
+        const at = new Date();
+        for (const r of rows) {
+            const orderId = Number(r['id']);
+            await client.batch([
+                {
+                    /* Back to the pool, unassigned: the driver it was with
+                       has had a different afternoon since. */
+                    sql: `UPDATE orders SET status = 'ready', failure_reason = '', assigned_to_username = NULL
+                           WHERE project_id = ? AND id = ?`,
+                    args: [projectId, orderId],
+                },
+                custodyEventStatement({
+                    projectId, orderId, type: 'released', at, actor,
+                    fromStatus: 'cancelled', toStatus: 'ready',
+                    reason: 'The list it was taken off with has been put back.',
+                }),
+            ], 'write');
+        }
+
+        await client.execute({
+            sql: "UPDATE daily_lists SET status = 'released' WHERE project_id = ? AND id = ?",
+            args: [projectId, id],
+        });
+
+        await req.audit('list.restore', 'daily_list', String(id), {
+            siteId: Number(l['site_id']),
+            serviceDate: String(l['service_date']),
+            ordersRestored: rows.length,
+        });
+
+        res.json({ ok: true, id, status: 'released', restored: rows.length });
     }));
 
     router.get('/:id', readers, wrap(async (req, res) => {

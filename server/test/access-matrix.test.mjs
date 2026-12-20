@@ -450,7 +450,15 @@ const MATRIX = [
        off removes work from a board dispatch now assigns by hand, so a
        counter that sent the wrong file rings dispatch rather than having a
        list vanish from under whoever is part way through planning it. */
-    ['DELETE', `${UH}/imports/999999`, UH_LIST_REPAIR, 'withdrawing a list is dispatch, unlike sending or reading one'],
+    /* AND NARROWER AGAIN FROM 20 DECEMBER 2026. Deleting a list is an
+       administrator's act: on 17 and 18 December a dispatch chair on the
+       shared admin password deleted seventeen worked lists. A lead takes a
+       list OFF instead (the withdraw route, next), which cancels what nobody
+       has driven and keeps what somebody has; a list with driven work on it
+       is an administrator's even to take off, decided inside the route. */
+    ['DELETE', `${UH}/imports/999999`, UH_STAFF, 'deleting a list is an administrator\'s act'],
+    ['POST', `${UH}/imports/999999/withdraw`, UH_LIST_REPAIR, 'taking a list off is dispatch; one with driven work is admin, decided inside'],
+    ['POST', `${UH}/imports/999999/restore`, UH_STAFF, 'putting a taken-off list back is an administrator\'s'],
     /* --- the drop box (drizzle/0064). A pharmacy hands a file over and
        nothing happens to it: no delivery, no board row, no SLA clock, so
        nothing here is gated by listRelease.allowPortalUpload the way the

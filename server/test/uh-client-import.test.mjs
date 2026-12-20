@@ -556,18 +556,21 @@ describe('dispatch uploading a list', () => {
         expect((await them.get(`${BASE}/export.xlsx`)).status).toBe(200);
     });
 
-    it('can withdraw a list, which a pharmacy cannot', async () => {
+    it('can take a list off, which a pharmacy cannot -- and cannot delete it, from 20 December', async () => {
         /* Taking a list off removes work from a board dispatch assigns by
            hand. Dispatch may; the counter that sent the wrong file rings
-           them. */
+           them. Deleting outright is an administrator's act since the
+           17-18 December deletions, so dispatch is refused that. */
         const day = ownDay();
         const them = await asDispatch();
         const made = await upload(them, BASE, { siteId: discharge.id, serviceDate: day });
         expect(made.status).toBe(201);
 
         const pharmacist = await agentFor('uh.uploader', 'upload-pass-1');
-        expect((await pharmacist.delete(`${BASE}/${made.body.id}`)).status).toBe(403);
-        expect((await them.delete(`${BASE}/${made.body.id}`)).status).toBe(200);
+        const why = { reason: 'uploaded against the wrong pharmacy' };
+        expect((await pharmacist.post(`${BASE}/${made.body.id}/withdraw`).send(why)).status).toBe(403);
+        expect((await them.delete(`${BASE}/${made.body.id}`)).status).toBe(403);
+        expect((await them.post(`${BASE}/${made.body.id}/withdraw`).send(why)).status).toBe(200);
     });
 
     it('may read and clear the saved column mapping, which a pharmacy may not', async () => {

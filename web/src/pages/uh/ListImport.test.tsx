@@ -57,7 +57,10 @@ function stub(
     const { fn, calls } = mockFetch(routes);
     const wrapped = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
         const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
-        if ((init?.method ?? 'GET').toUpperCase() === 'POST' && url.includes('/uh/imports')) {
+        /* Preview and commit only. A withdraw or restore is an ordinary
+           route and answers from the table like everything else. */
+        if ((init?.method ?? 'GET').toUpperCase() === 'POST' && url.includes('/uh/imports')
+            && !/\/(withdraw|restore)$/.test(url.split('?')[0] ?? '')) {
             calls.push(`POST ${url.split('?')[0]}`);
             const isPreview = url.includes('/preview');
             const r = (isPreview ? postResult : (commitResult ?? postResult))
@@ -259,18 +262,35 @@ describe('finding an old list', () => {
 });
 
 describe('taking a list back off', () => {
+    /* 20 DECEMBER 2026. Until now this column deleted, with a typed count in
+       front of the lists drivers had worked. On 18 December the count was
+       typed sixteen times in eleven minutes. From today nothing on this
+       screen destroys driven work: a list is TAKEN OFF (cancelled, kept,
+       reversible), an administrator may DELETE an undriven one outright,
+       and an administrator may PUT a taken-off list BACK. */
     const withRecent = (lists: unknown[]) => ({
         ...baseRoutes,
         'GET /api/projects/uh/uh/imports': lists,
     });
+    const driven = (n: number) => aList({ driverWorkCount: n });
+    const bodyOf = (fn: { mock: { calls: unknown[][] } }, method: string, url: string): unknown => {
+        const call = fn.mock.calls.find((c) => {
+            const init = c[1] as RequestInit | undefined;
+            return String(c[0]) === url && (init?.method ?? 'GET').toUpperCase() === method;
+        });
+        const body = (call?.[1] as RequestInit | undefined)?.body;
+        return typeof body === 'string' ? JSON.parse(body) : undefined;
+    };
+    const WITHDRAW = 'POST /api/projects/uh/uh/imports/41/withdraw';
+    const RESTORE = 'POST /api/projects/uh/uh/imports/41/restore';
+    const DELETE = 'DELETE /api/projects/uh/uh/imports/41';
 
     it('offers no way to do it unless the caller is dispatch', async () => {
-        /* The portal renders this same component. A pharmacy may send a list
-           and read its own back; withdrawing one is dispatch's. */
+        /* A pharmacy may send a list and read its own back; taking one off
+           is dispatch's. */
         stub(withRecent([aList()]));
         render(<ListImport projectCode="uh" timezone="America/Chicago" canImport />);
         await screen.findByText('Courier and fedex 11.02.xlsx');
-
         expect(screen.queryByRole('columnheader', { name: 'Remove' })).not.toBeInTheDocument();
         expect(screen.queryByRole('button', { name: /Take the .* list off/ })).not.toBeInTheDocument();
     });
@@ -280,252 +300,208 @@ describe('taking a list back off', () => {
         vi.stubGlobal('confirm', vi.fn(() => false));
         render(<ListImport projectCode="uh" timezone="America/Chicago" canImport canWithdraw />);
         await screen.findByText('Courier and fedex 11.02.xlsx');
-
         fireEvent.click(screen.getByRole('button', { name: /Take the 2026-11-02 .* list off/ }));
         await waitFor(() => { expect(confirm).toHaveBeenCalled(); });
-        expect(calls.some((c) => c.startsWith('DELETE'))).toBe(false);
+        expect(calls.some((c) => c.startsWith('POST') || c.startsWith('DELETE'))).toBe(false);
     });
 
-    it('says how many deliveries go, so nobody deletes seventy-nine of them by eye', async () => {
+    it('says how many deliveries come off the board, and that it can be put back', async () => {
         stub(withRecent([aList()]));
         const asked = vi.fn((_text?: string) => false);
         vi.stubGlobal('confirm', asked);
         render(<ListImport projectCode="uh" timezone="America/Chicago" canImport canWithdraw />);
         await screen.findByText('Courier and fedex 11.02.xlsx');
-
         fireEvent.click(screen.getByRole('button', { name: /Take the 2026-11-02 .* list off/ }));
         await waitFor(() => { expect(asked).toHaveBeenCalled(); });
         const text = String(asked.mock.calls[0]?.[0] ?? '');
-        expect(text).toMatch(/79 deliveries? (is|are) deleted outright/);
-        /* THE DIALOG HAS TO DESCRIBE WHAT THE BUTTON NOW DOES. It promised
-           the opposite until 4 November -- "the deliveries stay on the
-           record as cancelled" -- and a confirmation describing behaviour
-           the code used to have is worse than none. */
-        expect(text).toMatch(/cannot be undone/);
-        /* And it does not claim a loss this list has not got. Nothing on
-           this one has been driven, so the proof-of-delivery sentence moved
-           to the dialog for the lists that have -- see below. Saying it
-           here would be the 4 November mistake pointing the other way. */
-        expect(text).toMatch(/Nothing on it has been driven yet/);
-        /* And the old promise is gone, not merely unmentioned. */
-        expect(text).not.toMatch(/stay on the record/);
-        expect(text).not.toMatch(/cancelled/);
+        expect(text).toMatch(/79 deliveries are cancelled and come off the board/);
+        expect(text).toMatch(/can put it back/);
+        /* The 4 November sentence is gone with the behaviour. */
+        expect(text).not.toMatch(/deleted outright/);
+        expect(text).not.toMatch(/cannot be undone/);
     });
 
-    /* ───────────────────────────── the driven lists (11 November) ─────────
-     *
-     * Twenty-five lists were deleted on 9 November in six minutes, taking
-     * five hundred-odd finished deliveries with them. Thirteen seconds a
-     * list, one confirm() each. These tests hold the two halves apart: a
-     * list nobody has driven still goes on one click, and a list somebody
-     * has driven asks for the number and a reason.
-     */
-
-    const driven = (n: number) => aList({ driverWorkCount: n });
-
-    /** What was actually sent on the DELETE, read off the fetch mock: the
-     *  stub helper records urls, and here the body is the assertion. */
-    const deleteBody = (fn: { mock: { calls: unknown[][] } }): unknown => {
-        const call = fn.mock.calls.find((c) => {
-            const init = c[1] as RequestInit | undefined;
-            return (init?.method ?? 'GET').toUpperCase() === 'DELETE';
+    it('takes an undriven list off with one confirmation and a fixed reason', async () => {
+        /* The wrong-file case, several times a week. One click, as before;
+           the reason the server wants is supplied for them. */
+        const { calls, fn } = stub({
+            ...withRecent([aList()]),
+            [WITHDRAW]: { ok: true, id: 41, status: 'cancelled', cancelled: 79, driverWorkKept: 0, permanent: false },
         });
-        const body = (call?.[1] as RequestInit | undefined)?.body;
-        return typeof body === 'string' ? JSON.parse(body) : undefined;
-    };
+        const asked = vi.fn(() => 'anything');
+        vi.stubGlobal('prompt', asked);
+        vi.stubGlobal('confirm', vi.fn(() => true));
+        render(<ListImport projectCode="uh" timezone="America/Chicago" canImport canWithdraw />);
+        await screen.findByText('Courier and fedex 11.02.xlsx');
+        fireEvent.click(screen.getByRole('button', { name: /Take the 2026-11-02 .* list off/ }));
+        await screen.findByText(/79 deliveries cancelled\./);
+        expect(asked).not.toHaveBeenCalled();
+        expect(calls).toContain(WITHDRAW);
+        expect(bodyOf(fn, 'POST', '/api/projects/uh/uh/imports/41/withdraw'))
+            .toEqual({ reason: 'Taken off before any delivery was driven.' });
+        expect(calls.filter((c) => c === 'GET /api/projects/uh/uh/imports').length).toBeGreaterThan(1);
+    });
 
     it('marks the button itself when the list holds driven work', async () => {
-        /* A row that will cost somebody their day should not look identical
-           to one that will cost a bad upload. On 9 November they did. */
+        stub(withRecent([driven(7)]));
+        render(<ListImport projectCode="uh" timezone="America/Chicago" canImport canWithdraw canDelete />);
+        await screen.findByText('Courier and fedex 11.02.xlsx');
+        expect(screen.getByRole('button', { name: /keeping 7 deliveries drivers have already handled/ }))
+            .toHaveTextContent('Take off (7 driven kept)');
+    });
+
+    it('gives a lead no button on a list with driven work, and says why', async () => {
         stub(withRecent([driven(7)]));
         render(<ListImport projectCode="uh" timezone="America/Chicago" canImport canWithdraw />);
         await screen.findByText('Courier and fedex 11.02.xlsx');
-
-        expect(screen.getByRole('button', { name: /including 7 deliveries drivers have already handled/ }))
-            .toHaveTextContent('Delete (7 driven)');
+        expect(screen.queryByRole('button', { name: /Take the .* list off/ })).not.toBeInTheDocument();
+        expect(screen.queryByRole('button', { name: /Delete the .* list/ })).not.toBeInTheDocument();
+        expect(screen.getByText('7 driven · administrator only')).toBeInTheDocument();
     });
 
-    it('asks for the count to be typed, not merely confirmed', async () => {
+    it('asks an administrator why, says what is kept, and sends nothing when they back out', async () => {
         const { calls } = stub(withRecent([driven(7)]));
         const asked = vi.fn((_text?: string) => null);
         vi.stubGlobal('prompt', asked);
         vi.stubGlobal('confirm', vi.fn(() => true));
-        render(<ListImport projectCode="uh" timezone="America/Chicago" canImport canWithdraw />);
+        render(<ListImport projectCode="uh" timezone="America/Chicago" canImport canWithdraw canDelete />);
         await screen.findByText('Courier and fedex 11.02.xlsx');
-
-        fireEvent.click(screen.getByRole('button', { name: /including 7 deliveries/ }));
+        fireEvent.click(screen.getByRole('button', { name: /keeping 7 deliveries/ }));
         await waitFor(() => { expect(asked).toHaveBeenCalled(); });
-
         const text = String(asked.mock.calls[0]?.[0] ?? '');
         expect(text).toMatch(/7 deliveries on this list have already been driven/);
-        expect(text).toMatch(/proof of delivery/);
-        expect(text).toMatch(/Type 7 to confirm/);
-        /* Backing out of the question deletes nothing, and a confirm() that
-           happened to be stubbed true does not stand in for the answer. */
-        expect(calls.some((c) => c.startsWith('DELETE'))).toBe(false);
+        expect(text).toMatch(/keeps every one of those exactly as it is/);
+        expect(text).toMatch(/can be put back/);
+        expect(calls.some((c) => c.startsWith('POST'))).toBe(false);
     });
 
-    it('deletes nothing when the typed count is wrong', async () => {
+    it('sends nothing when the reason is a keystroke', async () => {
         const { calls } = stub(withRecent([driven(7)]));
-        vi.stubGlobal('prompt', vi.fn(() => '1'));
-        render(<ListImport projectCode="uh" timezone="America/Chicago" canImport canWithdraw />);
+        vi.stubGlobal('prompt', vi.fn(() => 'x'));
+        render(<ListImport projectCode="uh" timezone="America/Chicago" canImport canWithdraw canDelete />);
         await screen.findByText('Courier and fedex 11.02.xlsx');
-
-        fireEvent.click(screen.getByRole('button', { name: /including 7 deliveries/ }));
-
-        const alert = await screen.findByRole('alert');
-        expect(alert).toHaveTextContent(/did not match/);
-        expect(calls.some((c) => c.startsWith('DELETE'))).toBe(false);
-    });
-
-    it('deletes nothing when the reason is a keystroke', async () => {
-        const { calls } = stub(withRecent([driven(7)]));
-        /* The count, then the reason. */
-        const answers = ['7', 'x'];
-        vi.stubGlobal('prompt', vi.fn(() => answers.shift() ?? null));
-        render(<ListImport projectCode="uh" timezone="America/Chicago" canImport canWithdraw />);
-        await screen.findByText('Courier and fedex 11.02.xlsx');
-
-        fireEvent.click(screen.getByRole('button', { name: /including 7 deliveries/ }));
-
+        fireEvent.click(screen.getByRole('button', { name: /keeping 7 deliveries/ }));
         const alert = await screen.findByRole('alert');
         expect(alert).toHaveTextContent(/needs to be a sentence/);
-        expect(calls.some((c) => c.startsWith('DELETE'))).toBe(false);
+        expect(calls.some((c) => c.startsWith('POST'))).toBe(false);
     });
 
-    it('sends the count and the reason to the server once both are given', async () => {
+    it('sends the reason and reports what was cancelled and what was kept', async () => {
         const { calls, fn } = stub({
             ...withRecent([driven(7)]),
-            'DELETE /api/projects/uh/uh/imports/41': { deleted: 79, filesDeleted: 4, filesLeftInStorage: 0, permanent: true },
+            [WITHDRAW]: { ok: true, id: 41, status: 'cancelled', cancelled: 72, driverWorkKept: 7, permanent: false },
         });
-        const answers = ['7', 'uploaded against the wrong pharmacy'];
-        vi.stubGlobal('prompt', vi.fn(() => answers.shift() ?? null));
-        render(<ListImport projectCode="uh" timezone="America/Chicago" canImport canWithdraw />);
+        vi.stubGlobal('prompt', vi.fn(() => 'the pharmacy sent a corrected file'));
+        render(<ListImport projectCode="uh" timezone="America/Chicago" canImport canWithdraw canDelete />);
         await screen.findByText('Courier and fedex 11.02.xlsx');
-
-        fireEvent.click(screen.getByRole('button', { name: /including 7 deliveries/ }));
-
-        await screen.findByText(/79 deliveries removed, 4 photographs/);
-        expect(calls).toContain('DELETE /api/projects/uh/uh/imports/41');
-        expect(deleteBody(fn)).toEqual({
-            confirmDeliveries: 7,
-            reason: 'uploaded against the wrong pharmacy',
-        });
-    });
-
-    it('does not ask the questions at all when nothing has been driven', async () => {
-        /* THE HALF THAT KEEPS THE GUARD ALIVE. On 9 and 10 November ten
-           lists and two hundred and seventeen deliveries were deleted
-           correctly, every one still assigned, ready or empty. Making that
-           harder would only teach people to click through anything. */
-        const { calls, fn } = stub({
-            ...withRecent([aList()]),
-            'DELETE /api/projects/uh/uh/imports/41': { deleted: 79, filesDeleted: 0, filesLeftInStorage: 0, permanent: true },
-        });
-        const asked = vi.fn(() => '7');
-        vi.stubGlobal('prompt', asked);
-        vi.stubGlobal('confirm', vi.fn(() => true));
-        render(<ListImport projectCode="uh" timezone="America/Chicago" canImport canWithdraw />);
-        await screen.findByText('Courier and fedex 11.02.xlsx');
-
-        fireEvent.click(screen.getByRole('button', { name: /Take the 2026-11-02 .* list off/ }));
-
-        await screen.findByText(/79 deliveries removed/);
-        expect(asked).not.toHaveBeenCalled();
-        expect(deleteBody(fn)).toEqual({});
-        expect(calls).toContain('DELETE /api/projects/uh/uh/imports/41');
+        fireEvent.click(screen.getByRole('button', { name: /keeping 7 deliveries/ }));
+        await screen.findByText(/72 deliveries cancelled, 7 driven deliveries kept on the record/);
+        expect(calls).toContain(WITHDRAW);
+        expect(bodyOf(fn, 'POST', '/api/projects/uh/uh/imports/41/withdraw'))
+            .toEqual({ reason: 'the pharmacy sent a corrected file' });
     });
 
     it('survives a count that went stale while the page sat open', async () => {
-        /* A driver filed a delivery against this list at ten o'clock; the
-           operator pressed Delete at eleven with a page loaded at nine. The
-           screen was right when it rendered and wrong when it was clicked,
-           which is exactly why the guard is on the server. Nothing is
-           deleted, the server's own sentence is shown, and the table is
-           reloaded so the next press takes the other path. */
+        /* A lead's page loaded at nine says nothing was driven; a driver
+           filed a delivery at ten; the lead presses the one-click button at
+           eleven. The server refuses, nothing happens, its own sentence is
+           shown, and the table is reloaded so the row now says
+           "administrator only". */
         const { calls } = stub({
             ...withRecent([aList()]),
-            'DELETE /api/projects/uh/uh/imports/41': {
-                status: 409,
-                body: {
-                    error: 'This list holds 7 deliveries drivers have already handled.',
-                    code: 'list.hasDriverWork',
-                    worked: 7,
-                },
+            [WITHDRAW]: {
+                status: 403,
+                body: { error: '7 deliveries on this list have been driven. Only an administrator may take it off.', code: 'list.hasDriverWork', worked: 7 },
             },
         });
         vi.stubGlobal('confirm', vi.fn(() => true));
         render(<ListImport projectCode="uh" timezone="America/Chicago" canImport canWithdraw />);
         await screen.findByText('Courier and fedex 11.02.xlsx');
-
         fireEvent.click(screen.getByRole('button', { name: /Take the 2026-11-02 .* list off/ }));
-
         const alert = await screen.findByRole('alert');
-        expect(alert).toHaveTextContent(/holds 7 deliveries drivers have already handled/);
-        expect(alert).toHaveTextContent(/Nothing was deleted/);
+        expect(alert).toHaveTextContent(/Only an administrator may take it off/);
+        expect(alert).toHaveTextContent(/Nothing was taken off/);
         expect(calls.filter((c) => c === 'GET /api/projects/uh/uh/imports').length).toBeGreaterThan(1);
     });
 
-    it('sends the delete and reports what went with it', async () => {
+    it('offers Delete only to an administrator, and only on a list nobody has driven', async () => {
+        stub(withRecent([aList()]));
+        const { unmount } = render(<ListImport projectCode="uh" timezone="America/Chicago" canImport canWithdraw />);
+        await screen.findByText('Courier and fedex 11.02.xlsx');
+        expect(screen.queryByRole('button', { name: /Delete the .* list outright/ })).not.toBeInTheDocument();
+        unmount();
+
+        stub(withRecent([aList()]));
+        const admin = render(<ListImport projectCode="uh" timezone="America/Chicago" canImport canWithdraw canDelete />);
+        await screen.findByText('Courier and fedex 11.02.xlsx');
+        expect(screen.getByRole('button', { name: /Delete the 2026-11-02 .* list outright/ })).toBeInTheDocument();
+        admin.unmount();
+
+        stub(withRecent([driven(7)]));
+        render(<ListImport projectCode="uh" timezone="America/Chicago" canImport canWithdraw canDelete />);
+        await screen.findByText('Courier and fedex 11.02.xlsx');
+        expect(screen.queryByRole('button', { name: /Delete the .* list outright/ })).not.toBeInTheDocument();
+    });
+
+    it('deletes outright after its own confirmation, and reports what went with it', async () => {
         const { calls } = stub({
             ...withRecent([aList()]),
-            'DELETE /api/projects/uh/uh/imports/41': { deleted: 79, filesDeleted: 4, filesLeftInStorage: 0, permanent: true },
+            [DELETE]: { deleted: 79, filesDeleted: 4, filesLeftInStorage: 0, permanent: true },
         });
-        vi.stubGlobal('confirm', vi.fn(() => true));
-        render(<ListImport projectCode="uh" timezone="America/Chicago" canImport canWithdraw />);
+        const asked = vi.fn((_text?: string) => true);
+        vi.stubGlobal('confirm', asked);
+        render(<ListImport projectCode="uh" timezone="America/Chicago" canImport canWithdraw canDelete />);
         await screen.findByText('Courier and fedex 11.02.xlsx');
-
-        fireEvent.click(screen.getByRole('button', { name: /Take the 2026-11-02 .* list off/ }));
-
+        fireEvent.click(screen.getByRole('button', { name: /Delete the 2026-11-02 .* list outright/ }));
         await screen.findByText(/79 deliveries removed, 4 photographs/);
-        expect(calls).toContain('DELETE /api/projects/uh/uh/imports/41');
-        /* Reloaded, so the table is not left claiming the list is still on. */
-        expect(calls.filter((c) => c === 'GET /api/projects/uh/uh/imports').length).toBeGreaterThan(1);
+        const text = String(asked.mock.calls[0]?.[0] ?? '');
+        expect(text).toMatch(/deleted, not cancelled/);
+        expect(text).toMatch(/cannot be undone/);
+        expect(calls).toContain(DELETE);
     });
 
-    it('shows the refusal when a courier has already collected something', async () => {
-        /* THE REFUSAL IS THE USEFUL PART. A button that failed silently here
-           would leave the operator believing a list came off a board it is
-           still on. */
+    it('shows the server\'s refusal when a delete lands on driven work after all', async () => {
         stub({
             ...withRecent([aList()]),
-            'DELETE /api/projects/uh/uh/imports/41': {
+            [DELETE]: {
                 status: 409,
-                body: {
-                    error: 'A courier has already started on this list (3 picked up), so it cannot be taken off. '
-                        + 'Cancel the deliveries that have not been collected one at a time instead.',
-                    code: 'list.workStarted',
-                },
+                body: { error: 'This list holds 3 deliveries drivers have already handled, so it cannot be deleted.', code: 'list.hasDriverWork', worked: 3 },
             },
         });
         vi.stubGlobal('confirm', vi.fn(() => true));
-        render(<ListImport projectCode="uh" timezone="America/Chicago" canImport canWithdraw />);
+        render(<ListImport projectCode="uh" timezone="America/Chicago" canImport canWithdraw canDelete />);
         await screen.findByText('Courier and fedex 11.02.xlsx');
-
-        fireEvent.click(screen.getByRole('button', { name: /Take the 2026-11-02 .* list off/ }));
-
+        fireEvent.click(screen.getByRole('button', { name: /Delete the 2026-11-02 .* list outright/ }));
         const alert = await screen.findByRole('alert');
-        expect(alert).toHaveTextContent(/already started on this list \(3 picked up\)/);
+        expect(alert).toHaveTextContent(/cannot be deleted/);
+        expect(alert).toHaveTextContent(/Nothing was deleted/);
     });
 
     it('keeps a withdrawn list on the screen, marked, with nothing to cluster', async () => {
         /* Somebody reconciling a day needs to see that a list was sent and
            taken back off. A row that vanished would turn that into a
-           mystery, which is the opposite of what this screen is for.
-
-           IT USED TO END "with its sheet still downloadable". The sheet is
-           gone from this screen on purpose -- see the note on the cell --
-           and what matters about a withdrawn row now is that it offers no
-           cluster. Its deliveries have been taken back; a dialog opened on
-           them would have nothing to divide. */
+           mystery, which is the opposite of what this screen is for. */
         stub(withRecent([aList({ status: 'cancelled' })]));
         render(<ListImport projectCode="uh" timezone="America/Chicago" canImport canWithdraw />);
         await screen.findByText('Courier and fedex 11.02.xlsx');
-
         expect(screen.getByText('taken off')).toBeInTheDocument();
         expect(screen.queryByRole('button', { name: /Take the .* list off/ })).not.toBeInTheDocument();
+        expect(screen.queryByRole('button', { name: /Put the .* list back/ })).not.toBeInTheDocument();
         expect(screen.queryByRole('button', { name: /^Cluster the/ })).not.toBeInTheDocument();
         expect(screen.queryByRole('link', { name: /Download/ })).not.toBeInTheDocument();
+    });
+
+    it('lets an administrator put a withdrawn list back, and says what returned', async () => {
+        const { calls } = stub({
+            ...withRecent([aList({ status: 'cancelled' })]),
+            [RESTORE]: { ok: true, id: 41, status: 'released', restored: 79 },
+        });
+        render(<ListImport projectCode="uh" timezone="America/Chicago" canImport canWithdraw canDelete />);
+        await screen.findByText('Courier and fedex 11.02.xlsx');
+        fireEvent.click(screen.getByRole('button', { name: /Put the 2026-11-02 .* list back/ }));
+        await screen.findByText(/79 deliveries returned to the board/);
+        expect(calls).toContain(RESTORE);
+        expect(calls.filter((c) => c === 'GET /api/projects/uh/uh/imports').length).toBeGreaterThan(1);
     });
 });
 
