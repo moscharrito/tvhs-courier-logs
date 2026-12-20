@@ -103,7 +103,7 @@ if (!liveUrl || !liveToken || !recUrl || !recToken) {
     say('  RECOVERY_DATABASE_URL and RECOVERY_AUTH_TOKEN in the environment.');
     process.exit(1);
 }
-if (host(liveUrl) === host(recUrl)) {
+if (liveUrl === recUrl || (host(liveUrl) !== '' && host(liveUrl) === host(recUrl))) {
     /* The one mistake that turns this into a no-op somebody then trusts:
        pointing both halves at the same database. */
     say('  Both URLs are the same database. Nothing to merge. Check which is which.');
@@ -144,7 +144,18 @@ const recPid = Number(recProject['id']);
  * leaving somebody to infer it from a row count of zero. */
 const recClock = (await q(rec, 'SELECT MAX(at) AS last FROM audit_events'))[0]?.['last'] ?? '';
 const liveClock = (await q(live, 'SELECT MAX(at) AS last FROM audit_events'))[0]?.['last'] ?? '';
-const FIRST_DELETE = '2026-11-09T12:06:41.777Z';
+/* THE MOMENT THE DELETING STARTED, which the fork has to predate. The
+   9 November value is the default so the old wrappers keep working; a later
+   incident passes its own with --before. 18 December 2026: the first of the
+   sixteen lists went at 11:36:54Z, so that run uses --before 2026-12-18T11:36:00Z. */
+const FIRST_DELETE = value('before', '2026-11-09T12:06:41.777Z');
+/* WHEN THE INCIDENT ENDED. Deletions between the fork and this moment ARE
+   the incident and come back; deletions after it were somebody's decision
+   and stay. The first dry run of 20 December excluded the sixteen burst
+   lists themselves, because they were deleted 54 seconds after the fork
+   point and the rule knew only "after the fork". Defaults to the fork
+   moment so the November wrappers behave as before. */
+const INCIDENT_UNTIL = value('incident-until', FIRST_DELETE);
 say(`  Recovery copy's last audit event:  ${recClock}`);
 say(`  Live database's last audit event:  ${liveClock}`);
 if (String(recClock) >= FIRST_DELETE) {
@@ -157,7 +168,22 @@ if (String(recClock) >= FIRST_DELETE) {
     say('');
     process.exit(1);
 }
-say('  The copy predates the first delete, so the rows should be in it.');
+/* AND NOT SO OLD THAT THE WORK WAS NEVER IN IT. 20 December 2026: the
+   November branch was offered as the source for a December restore and the
+   script said "the rows should be in it" over a copy forked five weeks
+   before the deliveries happened. A copy whose clock stops before the
+   earliest requested date cannot hold anything on that date. */
+const earliest = [...dates].sort()[0];
+if (String(recClock).slice(0, 10) < earliest) {
+    say('');
+    say(`  THIS IS THE WRONG BRANCH. Its last event is ${String(recClock).slice(0, 10)}, before`);
+    say(`  the earliest date asked for (${earliest}), so the deliveries were never in it.`);
+    say('  Fork a NEW branch from the live database at a moment just before the');
+    say(`  deleting started (${FIRST_DELETE}) and point RECOVERY_DATABASE_URL at that.`);
+    say('');
+    process.exit(1);
+}
+say('  The copy predates the first delete and postdates the work, so the rows should be in it.');
 say('');
 
 const recOrders = await q(
@@ -179,8 +205,129 @@ const missing = recIds.filter((id) => !present.has(id));
 
 say(`  ${recIds.length} deliveries on those dates in the recovery copy.`);
 say(`  ${present.size} of them are still in the live database.`);
-say(`  ${missing.length} are missing and are what this would restore.`);
+say(`  ${missing.length} are missing.`);
+
+/* DELETED ON PURPOSE AFTER THE FORK, and therefore not to come back. The
+   copy still holds anything removed between the fork point and now, and
+   not all of that was the incident: on 19 December an admin removed two
+   16 December orders by hand, with reasons ("Error order upload", "Wrong
+   proof"). The live audit log says which deletions came after the fork;
+   those orders, and every order on a list deleted after the fork, stay
+   gone. Printed, so the person holding this can disagree. */
+const deliberate = new Set();
+const lateOrders = await q(live,
+    `SELECT entity_id, at, username, detail FROM audit_events WHERE project_id = ? AND action = 'order.delete' AND at > ?`,
+    [livePid, INCIDENT_UNTIL]);
+for (const r of lateOrders) deliberate.add(Number(r['entity_id']));
+const lateLists = await q(live,
+    `SELECT entity_id, at, username, detail FROM audit_events WHERE project_id = ? AND action = 'list.delete' AND at > ?`,
+    [livePid, INCIDENT_UNTIL]);
+const lateListIds = lateLists.map((r) => Number(r['entity_id']));
+if (lateListIds.length > 0) {
+    const onLateLists = await q(rec, `SELECT id FROM orders WHERE daily_list_id IN (${marks(lateListIds.length)})`, lateListIds);
+    for (const r of onLateLists) deliberate.add(Number(r['id']));
+}
+/* LISTS NOT WANTED BACK. An unworked list deleted in the burst is still an
+   unwanted list; restoring it puts stale stops on a driver's board. Named by
+   id so the choice is on the command line, not in here. */
+const skipLists = new Set(value('skip-lists', '').split(',').map((x) => Number(x.trim())).filter((x) => x > 0));
+if (skipLists.size > 0) {
+    const onSkipped = await q(rec, `SELECT id FROM orders WHERE daily_list_id IN (${marks(skipLists.size)})`, [...skipLists]);
+    let n = 0;
+    for (const r of onSkipped) if (!deliberate.has(Number(r['id']))) { deliberate.add(Number(r['id'])); n += 1; }
+    say(`  ${n} orders on list(s) ${[...skipLists].join(', ')} are left out by --skip-lists.`);
+}
+const excluded = missing.filter((id) => deliberate.has(id));
+const toRestore = missing.filter((id) => !deliberate.has(id));
+if (excluded.length > 0) {
+    say(`  ${excluded.length} of those were deleted AFTER the incident (${INCIDENT_UNTIL}) and stay deleted:`);
+    for (const r of lateOrders) if (missing.includes(Number(r['entity_id']))) {
+        let d = {}; try { d = JSON.parse(String(r['detail'] ?? '{}')); } catch { /* shown bare below */ }
+        say(`      order ${r['entity_id']}  ${String(r['at']).slice(0, 16)}  ${r['username']}  ${d.status ?? ''}  "${d.reason ?? ''}"`);
+    }
+    for (const r of lateLists) say(`      list ${r['entity_id']}  ${String(r['at']).slice(0, 16)}  ${r['username']}  (its orders are skipped)`);
+}
+say(`  ${toRestore.length} are what this would restore.`);
 say('');
+missing.length = 0; missing.push(...toRestore);
+
+/* WHAT THEY ARE, when the set is small enough to read: which list, whose,
+   and -- for an order no list.delete or order.delete in the window
+   explains -- the last thing the live audit log says about it after the
+   fork, so an unexplained disappearance is named rather than restored on
+   faith. */
+let unexplained = 0;
+if (toRestore.length > 0) {
+    const what = await q(rec,
+        `SELECT id, daily_list_id, assigned_to_username, status, service_date, external_ref, site_id, dedupe_key FROM orders WHERE id IN (${marks(toRestore.length)}) ORDER BY daily_list_id, id`,
+        toRestore);
+    const incidentLists = new Set((await q(live,
+        `SELECT entity_id FROM audit_events WHERE project_id = ? AND action = 'list.delete' AND at > ? AND at <= ?`,
+        [livePid, FIRST_DELETE, INCIDENT_UNTIL])).map((r) => Number(r['entity_id'])));
+    const incidentOrders = new Set((await q(live,
+        `SELECT entity_id FROM audit_events WHERE project_id = ? AND action = 'order.delete' AND at > ? AND at <= ?`,
+        [livePid, FIRST_DELETE, INCIDENT_UNTIL])).map((r) => Number(r['entity_id'])));
+    const siteNames = new Map((await q(rec, 'SELECT id, code FROM sites')).map((r) => [Number(r['id']), String(r['code'])]));
+    const listMeta = new Map((await q(rec,
+        `SELECT id, site_id, service_date FROM daily_lists WHERE id IN (${marks(new Set(what.map((r) => r['daily_list_id'])).size)})`,
+        [...new Set(what.map((r) => r['daily_list_id']))])).map((r) => [Number(r['id']), r]));
+    const groups = new Map();
+    const loose = [];
+    for (const r of what) {
+        const id = Number(r['id']);
+        const listId = r['daily_list_id'] === null ? null : Number(r['daily_list_id']);
+        if (listId !== null && incidentLists.has(listId)) {
+            const g = groups.get(listId) ?? { n: 0, worked: 0 };
+            g.n += 1; if (r['status'] === 'delivered' || r['status'] === 'failed') g.worked += 1;
+            groups.set(listId, g);
+        } else if (incidentOrders.has(id)) {
+            loose.push({ r, how: 'deleted singly in the incident' });
+        } else {
+            /* AN UNEXPLAINED ORDER THAT THE LIVE DATABASE ALREADY HAS UNDER
+               ANOTHER ID IS A DUPLICATE, not a loss: the same patient, pharmacy
+               and day came in on another list and somebody removed the extra.
+               It stays out whatever the flags say. */
+            const twin = r['dedupe_key'] === null ? [] : await q(live,
+                `SELECT id, status FROM orders WHERE project_id = ? AND site_id = ? AND service_date = ? AND dedupe_key = ? AND status != 'cancelled' LIMIT 1`,
+                [livePid, r['site_id'], r['service_date'], r['dedupe_key']]);
+            if (twin.length > 0) {
+                deliberate.add(id);
+                const k = missing.indexOf(id); if (k >= 0) missing.splice(k, 1);
+                loose.push({ r, how: `DUPLICATE of live order ${twin[0]['id']} (${twin[0]['status']}) -- stays out` });
+                continue;
+            }
+            const last = (await q(live,
+                `SELECT action, at, username FROM audit_events WHERE entity = 'order' AND entity_id = ? AND at > ? ORDER BY at DESC LIMIT 1`,
+                [String(id), FIRST_DELETE]))[0];
+            unexplained += 1;
+            loose.push({ r, how: last ? `UNEXPLAINED -- last audit entry ${last['action']} by ${last['username']} at ${String(last['at']).slice(0, 16)}`
+                : 'UNEXPLAINED -- no audit entry about it after the fork' });
+        }
+    }
+    say('  THE LISTS COMING BACK (deleted in the incident):');
+    for (const [listId, g] of [...groups.entries()].sort((a, b) => a[0] - b[0])) {
+        const m = listMeta.get(listId);
+        const site = m ? (siteNames.get(Number(m['site_id'])) ?? `site ${m['site_id']}`) : '?';
+        say(`      list ${String(listId).padEnd(5)} ${m ? String(m['service_date']) : '?'}  ${site.padEnd(10)} ${String(g.n).padStart(3)} orders, ${g.worked} delivered or failed`);
+    }
+    if (loose.length > 0) {
+        say('  ORDERS COMING BACK ON THEIR OWN:');
+        for (const { r, how } of loose) {
+            const sim = String(r['external_ref'] ?? '').startsWith('SIM-') ? '  [SIMULATION REF]' : '';
+            const m = r['daily_list_id'] === null ? null : listMeta.get(Number(r['daily_list_id']));
+            const site = m ? (siteNames.get(Number(m['site_id'])) ?? '?') : '-';
+            say(`      order ${String(r['id']).padEnd(6)} ${String(r['service_date'])}  ${String(site).padEnd(10)} list ${String(r['daily_list_id'] ?? '-').padEnd(5)} ${String(r['status']).padEnd(10)} ${String(r['assigned_to_username'] ?? '-').padEnd(20)} ${how}${sim}`);
+        }
+    }
+    say('');
+    if (missing.length !== toRestore.length) say(`  ${missing.length} will be restored once the duplicates are left out.`);
+    if (unexplained > 0 && apply && !flag('include-unexplained')) {
+        say(`  ${unexplained} orders would come back that no deletion in the incident window explains.`);
+        say('  Refusing to write. Look at them above; re-run with --include-unexplained to restore them too,');
+        say('  or with --dates / --skip-lists narrowed so they fall outside.');
+        process.exit(1);
+    }
+}
 
 /* THE CHILDREN ARE NOT GATED ON THE ORDER BEING MISSING, and an earlier
  * version of this was, which is how production ended up holding 712 orders
@@ -197,7 +344,7 @@ say('');
  * pass below considers EVERY order on those dates. copyRows skips what is
  * already there, so a complete database costs one read per table and
  * writes nothing. */
-const childScope = recIds;
+const childScope = recIds.filter((id) => !deliberate.has(id));
 
 if (missing.length === 0) {
     say('  Every order is already back. Checking what hangs off them.');
@@ -366,8 +513,8 @@ const files = report.find(([t]) => t === 'files')?.[1];
 if ((files?.would ?? 0) > 0) {
     say(`  ${files.would} proof-of-delivery files are referenced by the rows above.`);
     say('  THE OBJECTS ARE NOT IN THIS DATABASE. They are noncurrent versions in');
-    say('  S3 under a delete marker, kept thirty days from 9 November. Remove the');
-    say('  delete markers before about 9 December or these rows point at nothing.');
+    say('  S3 under a delete marker, kept THIRTY DAYS from the deletion. Remove the');
+    say('  delete markers (restore-pods.mjs) before then or these rows point at nothing.');
     say('');
 }
 
