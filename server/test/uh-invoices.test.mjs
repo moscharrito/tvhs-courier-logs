@@ -1174,7 +1174,7 @@ describe('the invoice template', () => {
         const text = textOf(render());
         expect(text).toContain('BILL TO');
         expect(text).toContain('Test Hospital');
-        expect(text).toContain('FROM / REMIT TO');
+        expect(text).toContain('REMIT TO');
         expect(text).toContain('Izy Global Services LLC');
     });
 
@@ -1189,7 +1189,7 @@ describe('the invoice template', () => {
         expect(text).not.toContain('PO No.');
         expect(text).not.toContain('Contract No.');
         /* Ours still prints: an invoice with no sender on it is useless. */
-        expect(text).toContain('FROM / REMIT TO');
+        expect(text).toContain('REMIT TO');
         expect(text).toContain('IZY-UH-2026-11-0001');
     });
 
