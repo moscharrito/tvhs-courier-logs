@@ -219,18 +219,17 @@ interface RosterDriver {
     onShift: boolean;
 }
 
-export function ListImport({ projectCode, timezone, canImport, canWithdraw, canDelete, sites: given, title, intro, refusal }: {
+export function ListImport({ projectCode, timezone, canImport, canWithdraw, sites: given, title, intro, refusal }: {
     projectCode: string; timezone: string; canImport: boolean;
     /* DISPATCH ONLY, and separate from canImport for that reason. A pharmacy
        may send a list and read its own back; taking one off removes work from
        a board dispatch is now assigning by hand. The server enforces it --
        this only decides whether to offer a button that would be refused. */
+    /* ADMINISTRATOR ONLY, from 21 December 2026: the whole Remove column.
+       Taking a list off, deleting an undriven one outright, and putting a
+       taken-off list back. For one day a lead could take off an undriven
+       list; the owner asked for that to go. The server enforces all of it. */
     canWithdraw?: boolean | undefined;
-    /* ADMINISTRATOR ONLY, from 20 December 2026: deleting an undriven list
-       outright, taking off a list drivers have worked, and putting a
-       withdrawn list back. A lead may take off a list nobody has driven,
-       which is `canWithdraw` alone. The server enforces all of it. */
-    canDelete?: boolean | undefined;
     /** Supplied by the pharmacy portal, which may not read GET /sites. When
      *  absent this loads the full list, which is the dispatch case. */
     sites?: ImportSite[] | undefined;
@@ -390,21 +389,23 @@ export function ListImport({ projectCode, timezone, canImport, canWithdraw, canD
      *
      *   TAKE OFF   marks the list cancelled, cancels every delivery nobody
      *              has driven, keeps every one somebody has -- on the
-     *              driver's record, on the invoice, in the POD email. A
-     *              lead may do it to a list nobody has driven; a list with
-     *              driven work on it is an administrator's. Reversible.
-     *   DELETE     an administrator, an undriven list, gone outright. The
-     *              server refuses it for any list with driven work, and no
-     *              count unlocks that any more.
-     *   PUT BACK   an administrator returns a taken-off list and the
-     *              deliveries it cancelled to the board.
+     *              driver's record, on the invoice, in the POD email.
+     *              Reversible.
+     *   DELETE     an undriven list, gone outright. The server refuses it
+     *              for any list with driven work, and no count unlocks
+     *              that any more.
+     *   PUT BACK   returns a taken-off list and the deliveries it
+     *              cancelled to the board.
+     *
+     * All three are an administrator's, from 21 December. A dispatch chair
+     * who uploaded the wrong file rings one.
      */
     const UNDRIVEN_REASON = 'Taken off before any delivery was driven.';
 
     async function takeOff(l: ImportSummary) {
         /* `?? 0` only decides which dialog to open. If the screen is stale
-           -- a driver filed a delivery since it loaded -- the server
-           refuses a lead with 403 and the catch below says so and reloads. */
+           -- a driver filed a delivery since it loaded -- the server still
+           keeps that delivery; only the wording of the reason is off. */
         const known = l.driverWorkCount ?? 0;
         let reason: string;
         if (known > 0) {
@@ -446,15 +447,6 @@ export function ListImport({ projectCode, timezone, canImport, canWithdraw, canD
             });
             await loadRecent();
         } catch (err) {
-            /* THE STALE-COUNT CASE: a lead pressed a one-click button on a
-               list a driver has worked since the page loaded. Nothing
-               happened; the server's own sentence is shown and the table
-               reloaded so the row says what it now is. */
-            if (err instanceof ApiError && err.code === 'list.hasDriverWork') {
-                setMsg({ kind: 'error', text: `${err.message} Nothing was taken off.` });
-                await loadRecent();
-                return;
-            }
             setMsg(err instanceof ApiError
                 ? { kind: 'error', text: err.message, details: err.details }
                 : { kind: 'error', text: 'Could not take that list off.' });
@@ -1146,21 +1138,15 @@ export function ListImport({ projectCode, timezone, canImport, canWithdraw, canD
                                 {canWithdraw === true && (
                                     <td>
                                         {l.status === 'cancelled' ? (
-                                            canDelete === true ? (
-                                                <button
-                                                    className="izy-btn small"
-                                                    type="button"
-                                                    disabled={withdrawing !== null}
-                                                    aria-label={`Put the ${l.serviceDate} ${l.site.name} list back`}
-                                                    onClick={() => { void restore(l); }}
-                                                >
-                                                    {withdrawing === l.id ? 'Putting back…' : 'Put back'}
-                                                </button>
-                                            ) : <span className="izy-muted">—</span>
-                                        ) : (l.driverWorkCount ?? 0) > 0 && canDelete !== true ? (
-                                            /* A lead sees why there is no button, rather
-                                               than a button that will be refused. */
-                                            <span className="izy-muted">{l.driverWorkCount} driven · administrator only</span>
+                                            <button
+                                                className="izy-btn small"
+                                                type="button"
+                                                disabled={withdrawing !== null}
+                                                aria-label={`Put the ${l.serviceDate} ${l.site.name} list back`}
+                                                onClick={() => { void restore(l); }}
+                                            >
+                                                {withdrawing === l.id ? 'Putting back…' : 'Put back'}
+                                            </button>
                                         ) : (
                                             <>
                                                 <button
@@ -1179,7 +1165,7 @@ export function ListImport({ projectCode, timezone, canImport, canWithdraw, canD
                                                         ? 'Removing…'
                                                         : (l.driverWorkCount ?? 0) > 0 ? `Take off (${l.driverWorkCount} driven kept)` : 'Take off'}
                                                 </button>
-                                                {canDelete === true && (l.driverWorkCount ?? 0) === 0 && (
+                                                {(l.driverWorkCount ?? 0) === 0 && (
                                                     <>
                                                         {' '}
                                                         <button

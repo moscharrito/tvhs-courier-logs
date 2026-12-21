@@ -1347,13 +1347,25 @@ describe('taking a list off instead of deleting it (20 December 2026)', () => {
         expect(String((await listRow(list.id)).status)).toBe('released');
     });
 
-    it('lets a lead take off a list nobody has driven, which is the wrong-file case', async () => {
+    it('refuses a lead even for a list nobody has driven (21 December): taking off is an administrator\'s act', async () => {
+        /* For one day a lead could take off an undriven list. The owner
+           asked for that to go: nothing that removes work from the board
+           is a dispatch chair's to do. */
+        await reset();
+        const list = await uploaded();
+        const res = await lead.post(`${BASE}/${list.id}/withdraw`).send({ reason: 'uploaded against the wrong pharmacy' });
+        expect(res.status, res.text).toBe(403);
+        expect(String((await listRow(list.id)).status)).toBe('released');
+        expect((await ordersOf(list.id)).every((o) => String(o.status) !== 'cancelled')).toBe(true);
+    });
+
+    it('lets an administrator take off a list nobody has driven, which is the wrong-file case', async () => {
         await reset();
         const list = await uploaded();
         const before = await ordersOf(list.id);
         expect(before.length).toBeGreaterThan(0);
 
-        const res = await lead.post(`${BASE}/${list.id}/withdraw`).send({ reason: 'uploaded against the wrong pharmacy' });
+        const res = await admin.post(`${BASE}/${list.id}/withdraw`).send({ reason: 'uploaded against the wrong pharmacy' });
         expect(res.status, res.text).toBe(200);
         expect(res.body.status).toBe('cancelled');
         expect(res.body.cancelled).toBe(before.length);
@@ -1386,14 +1398,12 @@ describe('taking a list off instead of deleting it (20 December 2026)', () => {
         expect(event.detail.reason).toBe('uploaded against the wrong pharmacy');
     });
 
-    it('refuses a lead once a driver has worked the list', async () => {
+    it('refuses a lead once a driver has worked the list, the same way', async () => {
         await reset();
         const list = await uploaded();
         await driven(list.id);
         const res = await lead.post(`${BASE}/${list.id}/withdraw`).send({ reason: 'uploaded against the wrong pharmacy' });
         expect(res.status, res.text).toBe(403);
-        expect(res.body.code).toBe('list.hasDriverWork');
-        expect(res.body.worked).toBe(1);
         expect(String((await listRow(list.id)).status)).toBe('released');
         expect((await ordersOf(list.id)).every((o) => String(o.status) !== 'cancelled')).toBe(true);
     });

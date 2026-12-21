@@ -211,7 +211,7 @@ export function ProjectHome() {
             />
 
             {/* The daily job, so it stays open. */}
-            <ListImport projectCode={project.code} timezone={project.timezone} canImport={canDispatch} canWithdraw={canDispatch} canDelete={canManage} />
+            <ListImport projectCode={project.code} timezone={project.timezone} canImport={canDispatch} canWithdraw={canManage} />
 
             {/* Everything below folds away and remembers that it did. These
                 are reference and occasional work: a phone order, the site

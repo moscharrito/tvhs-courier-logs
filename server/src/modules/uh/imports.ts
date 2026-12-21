@@ -1534,12 +1534,12 @@ function personKey(recipientName: unknown, addressLine: unknown, zip: unknown): 
      * on the driver's record, on the invoice, in the proof-of-delivery
      * email. Nothing is destroyed and the restore route below undoes it.
      *
-     * A LEAD MAY WITHDRAW A LIST NOBODY HAS DRIVEN, which is the wrong-file
-     * case dispatch meets several times a week. A list with driven work on
-     * it is an administrator's to withdraw, for the same reason deleting is:
-     * cancelling the rest of a day's route out from under the drivers is
-     * not a dispatch chair's call to make alone. */
-    router.post('/:id/withdraw', dispatchOnly, wrap(async (req, res) => {
+     * AN ADMINISTRATOR'S ACT, like deleting. For one day (20 December) a
+     * lead could take off a list nobody had driven, the wrong-file case;
+     * on 21 December the owner asked for that to go too: nothing that
+     * removes work from the board is a dispatch chair's to do. A lead who
+     * uploaded the wrong file rings an administrator, who sees the button. */
+    router.post('/:id/withdraw', adminOnly, wrap(async (req, res) => {
         const id = Number(req.params['id']);
         if (!Number.isInteger(id) || id <= 0) { res.status(404).json({ error: 'Import not found' }); return; }
 
@@ -1574,16 +1574,6 @@ function personKey(recipientName: unknown, addressLine: unknown, zip: unknown): 
         });
         const ids = ordersRs.rows.map((o) => Number(o['id']));
         const at_stake = await workedAmong(client, projectId, ids);
-        if (at_stake.worked > 0 && req.membership?.role !== 'admin') {
-            res.status(403).json({
-                error: `${at_stake.worked} ${at_stake.worked === 1 ? 'delivery' : 'deliveries'} on this list `
-                    + `${at_stake.worked === 1 ? 'has' : 'have'} been driven. Only an administrator may take it off.`,
-                code: 'list.hasDriverWork',
-                worked: at_stake.worked,
-                byStatus: Object.entries(at_stake.byStatus).map(([k, n]) => `${k}:${n}`),
-            });
-            return;
-        }
 
         const settings = resolveSettings(req.project!.settings);
         const actor = req.session.user?.username ?? '';

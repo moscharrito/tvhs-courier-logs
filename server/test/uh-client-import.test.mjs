@@ -556,11 +556,11 @@ describe('dispatch uploading a list', () => {
         expect((await them.get(`${BASE}/export.xlsx`)).status).toBe(200);
     });
 
-    it('can take a list off, which a pharmacy cannot -- and cannot delete it, from 20 December', async () => {
-        /* Taking a list off removes work from a board dispatch assigns by
-           hand. Dispatch may; the counter that sent the wrong file rings
-           them. Deleting outright is an administrator's act since the
-           17-18 December deletions, so dispatch is refused that. */
+    it('can neither delete a list nor take it off: both are an administrator\'s, from 21 December', async () => {
+        /* Dispatch uploads and works the board. Removing work from it,
+           outright or reversibly, is an administrator's act since the
+           17-18 December deletions; the chair that sent the wrong file
+           rings one. A pharmacy is refused the same way. */
         const day = ownDay();
         const them = await asDispatch();
         const made = await upload(them, BASE, { siteId: discharge.id, serviceDate: day });
@@ -570,7 +570,8 @@ describe('dispatch uploading a list', () => {
         const why = { reason: 'uploaded against the wrong pharmacy' };
         expect((await pharmacist.post(`${BASE}/${made.body.id}/withdraw`).send(why)).status).toBe(403);
         expect((await them.delete(`${BASE}/${made.body.id}`)).status).toBe(403);
-        expect((await them.post(`${BASE}/${made.body.id}/withdraw`).send(why)).status).toBe(200);
+        expect((await them.post(`${BASE}/${made.body.id}/withdraw`).send(why)).status).toBe(403);
+        expect((await admin.post(`${BASE}/${made.body.id}/withdraw`).send(why)).status).toBe(200);
     });
 
     it('may read and clear the saved column mapping, which a pharmacy may not', async () => {

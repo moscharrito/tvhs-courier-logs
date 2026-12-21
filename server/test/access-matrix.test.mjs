@@ -457,7 +457,7 @@ const MATRIX = [
        has driven and keeps what somebody has; a list with driven work on it
        is an administrator's even to take off, decided inside the route. */
     ['DELETE', `${UH}/imports/999999`, UH_STAFF, 'deleting a list is an administrator\'s act'],
-    ['POST', `${UH}/imports/999999/withdraw`, UH_LIST_REPAIR, 'taking a list off is dispatch; one with driven work is admin, decided inside'],
+    ['POST', `${UH}/imports/999999/withdraw`, UH_STAFF, 'taking a list off is an administrator\'s too, from 21 December'],
     ['POST', `${UH}/imports/999999/restore`, UH_STAFF, 'putting a taken-off list back is an administrator\'s'],
     /* --- the drop box (drizzle/0064). A pharmacy hands a file over and
        nothing happens to it: no delivery, no board row, no SLA clock, so
