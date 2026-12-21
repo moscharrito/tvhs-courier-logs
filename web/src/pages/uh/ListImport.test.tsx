@@ -266,8 +266,9 @@ describe('taking a list back off', () => {
        front of the lists drivers had worked. On 18 December the count was
        typed sixteen times in eleven minutes. From today nothing on this
        screen destroys driven work: a list is TAKEN OFF (cancelled, kept,
-       reversible), an administrator may DELETE an undriven one outright,
-       and an administrator may PUT a taken-off list BACK. */
+       reversible), an undriven one may be DELETED outright, and a taken-off
+       list may be PUT BACK. All three are an administrator's; from 21
+       December the column is not shown to anyone else. */
     const withRecent = (lists: unknown[]) => ({
         ...baseRoutes,
         'GET /api/projects/uh/uh/imports': lists,
@@ -285,9 +286,10 @@ describe('taking a list back off', () => {
     const RESTORE = 'POST /api/projects/uh/uh/imports/41/restore';
     const DELETE = 'DELETE /api/projects/uh/uh/imports/41';
 
-    it('offers no way to do it unless the caller is dispatch', async () => {
-        /* A pharmacy may send a list and read its own back; taking one off
-           is dispatch's. */
+    it('offers no way to do it unless the caller is an administrator', async () => {
+        /* A pharmacy may send a list and read its own back, dispatch may
+           send one and work it; removing one, outright or reversibly, is an
+           administrator's, from 21 December. */
         stub(withRecent([aList()]));
         render(<ListImport projectCode="uh" timezone="America/Chicago" canImport />);
         await screen.findByText('Courier and fedex 11.02.xlsx');
@@ -344,19 +346,10 @@ describe('taking a list back off', () => {
 
     it('marks the button itself when the list holds driven work', async () => {
         stub(withRecent([driven(7)]));
-        render(<ListImport projectCode="uh" timezone="America/Chicago" canImport canWithdraw canDelete />);
+        render(<ListImport projectCode="uh" timezone="America/Chicago" canImport canWithdraw />);
         await screen.findByText('Courier and fedex 11.02.xlsx');
         expect(screen.getByRole('button', { name: /keeping 7 deliveries drivers have already handled/ }))
             .toHaveTextContent('Take off (7 driven kept)');
-    });
-
-    it('gives a lead no button on a list with driven work, and says why', async () => {
-        stub(withRecent([driven(7)]));
-        render(<ListImport projectCode="uh" timezone="America/Chicago" canImport canWithdraw />);
-        await screen.findByText('Courier and fedex 11.02.xlsx');
-        expect(screen.queryByRole('button', { name: /Take the .* list off/ })).not.toBeInTheDocument();
-        expect(screen.queryByRole('button', { name: /Delete the .* list/ })).not.toBeInTheDocument();
-        expect(screen.getByText('7 driven · administrator only')).toBeInTheDocument();
     });
 
     it('asks an administrator why, says what is kept, and sends nothing when they back out', async () => {
@@ -364,7 +357,7 @@ describe('taking a list back off', () => {
         const asked = vi.fn((_text?: string) => null);
         vi.stubGlobal('prompt', asked);
         vi.stubGlobal('confirm', vi.fn(() => true));
-        render(<ListImport projectCode="uh" timezone="America/Chicago" canImport canWithdraw canDelete />);
+        render(<ListImport projectCode="uh" timezone="America/Chicago" canImport canWithdraw />);
         await screen.findByText('Courier and fedex 11.02.xlsx');
         fireEvent.click(screen.getByRole('button', { name: /keeping 7 deliveries/ }));
         await waitFor(() => { expect(asked).toHaveBeenCalled(); });
@@ -378,7 +371,7 @@ describe('taking a list back off', () => {
     it('sends nothing when the reason is a keystroke', async () => {
         const { calls } = stub(withRecent([driven(7)]));
         vi.stubGlobal('prompt', vi.fn(() => 'x'));
-        render(<ListImport projectCode="uh" timezone="America/Chicago" canImport canWithdraw canDelete />);
+        render(<ListImport projectCode="uh" timezone="America/Chicago" canImport canWithdraw />);
         await screen.findByText('Courier and fedex 11.02.xlsx');
         fireEvent.click(screen.getByRole('button', { name: /keeping 7 deliveries/ }));
         const alert = await screen.findByRole('alert');
@@ -392,7 +385,7 @@ describe('taking a list back off', () => {
             [WITHDRAW]: { ok: true, id: 41, status: 'cancelled', cancelled: 72, driverWorkKept: 7, permanent: false },
         });
         vi.stubGlobal('prompt', vi.fn(() => 'the pharmacy sent a corrected file'));
-        render(<ListImport projectCode="uh" timezone="America/Chicago" canImport canWithdraw canDelete />);
+        render(<ListImport projectCode="uh" timezone="America/Chicago" canImport canWithdraw />);
         await screen.findByText('Courier and fedex 11.02.xlsx');
         fireEvent.click(screen.getByRole('button', { name: /keeping 7 deliveries/ }));
         await screen.findByText(/72 deliveries cancelled, 7 driven deliveries kept on the record/);
@@ -401,48 +394,18 @@ describe('taking a list back off', () => {
             .toEqual({ reason: 'the pharmacy sent a corrected file' });
     });
 
-    it('survives a count that went stale while the page sat open', async () => {
-        /* A lead's page loaded at nine says nothing was driven; a driver
-           filed a delivery at ten; the lead presses the one-click button at
-           eleven. The server refuses, nothing happens, its own sentence is
-           shown, and the table is reloaded so the row now says
-           "administrator only". */
-        const { calls } = stub({
-            ...withRecent([aList()]),
-            [WITHDRAW]: {
-                status: 403,
-                body: { error: '7 deliveries on this list have been driven. Only an administrator may take it off.', code: 'list.hasDriverWork', worked: 7 },
-            },
-        });
-        vi.stubGlobal('confirm', vi.fn(() => true));
-        render(<ListImport projectCode="uh" timezone="America/Chicago" canImport canWithdraw />);
-        await screen.findByText('Courier and fedex 11.02.xlsx');
-        fireEvent.click(screen.getByRole('button', { name: /Take the 2026-11-02 .* list off/ }));
-        const alert = await screen.findByRole('alert');
-        expect(alert).toHaveTextContent(/Only an administrator may take it off/);
-        expect(alert).toHaveTextContent(/Nothing was taken off/);
-        expect(calls.filter((c) => c === 'GET /api/projects/uh/uh/imports').length).toBeGreaterThan(1);
-    });
-
-    it('offers Delete only to an administrator, and only on a list nobody has driven', async () => {
+    it('offers Delete only on a list nobody has driven', async () => {
         stub(withRecent([aList()]));
         const { unmount } = render(<ListImport projectCode="uh" timezone="America/Chicago" canImport canWithdraw />);
         await screen.findByText('Courier and fedex 11.02.xlsx');
-        expect(screen.queryByRole('button', { name: /Delete the .* list outright/ })).not.toBeInTheDocument();
+        expect(screen.getByRole('button', { name: /Delete the 2026-11-02 .* list outright/ })).toBeInTheDocument();
         unmount();
 
-        stub(withRecent([aList()]));
-        const admin = render(<ListImport projectCode="uh" timezone="America/Chicago" canImport canWithdraw canDelete />);
-        await screen.findByText('Courier and fedex 11.02.xlsx');
-        expect(screen.getByRole('button', { name: /Delete the 2026-11-02 .* list outright/ })).toBeInTheDocument();
-        admin.unmount();
-
         stub(withRecent([driven(7)]));
-        render(<ListImport projectCode="uh" timezone="America/Chicago" canImport canWithdraw canDelete />);
+        render(<ListImport projectCode="uh" timezone="America/Chicago" canImport canWithdraw />);
         await screen.findByText('Courier and fedex 11.02.xlsx');
         expect(screen.queryByRole('button', { name: /Delete the .* list outright/ })).not.toBeInTheDocument();
     });
-
     it('deletes outright after its own confirmation, and reports what went with it', async () => {
         const { calls } = stub({
             ...withRecent([aList()]),
@@ -450,7 +413,7 @@ describe('taking a list back off', () => {
         });
         const asked = vi.fn((_text?: string) => true);
         vi.stubGlobal('confirm', asked);
-        render(<ListImport projectCode="uh" timezone="America/Chicago" canImport canWithdraw canDelete />);
+        render(<ListImport projectCode="uh" timezone="America/Chicago" canImport canWithdraw />);
         await screen.findByText('Courier and fedex 11.02.xlsx');
         fireEvent.click(screen.getByRole('button', { name: /Delete the 2026-11-02 .* list outright/ }));
         await screen.findByText(/79 deliveries removed, 4 photographs/);
@@ -469,7 +432,7 @@ describe('taking a list back off', () => {
             },
         });
         vi.stubGlobal('confirm', vi.fn(() => true));
-        render(<ListImport projectCode="uh" timezone="America/Chicago" canImport canWithdraw canDelete />);
+        render(<ListImport projectCode="uh" timezone="America/Chicago" canImport canWithdraw />);
         await screen.findByText('Courier and fedex 11.02.xlsx');
         fireEvent.click(screen.getByRole('button', { name: /Delete the 2026-11-02 .* list outright/ }));
         const alert = await screen.findByRole('alert');
@@ -486,7 +449,7 @@ describe('taking a list back off', () => {
         await screen.findByText('Courier and fedex 11.02.xlsx');
         expect(screen.getByText('taken off')).toBeInTheDocument();
         expect(screen.queryByRole('button', { name: /Take the .* list off/ })).not.toBeInTheDocument();
-        expect(screen.queryByRole('button', { name: /Put the .* list back/ })).not.toBeInTheDocument();
+        expect(screen.getByRole('button', { name: /Put the .* list back/ })).toBeInTheDocument();
         expect(screen.queryByRole('button', { name: /^Cluster the/ })).not.toBeInTheDocument();
         expect(screen.queryByRole('link', { name: /Download/ })).not.toBeInTheDocument();
     });
@@ -496,7 +459,7 @@ describe('taking a list back off', () => {
             ...withRecent([aList({ status: 'cancelled' })]),
             [RESTORE]: { ok: true, id: 41, status: 'released', restored: 79 },
         });
-        render(<ListImport projectCode="uh" timezone="America/Chicago" canImport canWithdraw canDelete />);
+        render(<ListImport projectCode="uh" timezone="America/Chicago" canImport canWithdraw />);
         await screen.findByText('Courier and fedex 11.02.xlsx');
         fireEvent.click(screen.getByRole('button', { name: /Put the 2026-11-02 .* list back/ }));
         await screen.findByText(/79 deliveries returned to the board/);
