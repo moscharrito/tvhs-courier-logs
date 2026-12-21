@@ -2068,7 +2068,7 @@ export function renderInvoice(
     const left = b.billToName || b.billToLines.length > 0
         ? block(MARGIN, 'BILL TO', b.billToName, b.billToLines)
         : blockTop;
-    const right = block(MARGIN + colWidth, 'FROM / REMIT TO', b.remitToName, b.remitToLines);
+    const right = block(MARGIN + colWidth, 'REMIT TO', b.remitToName, b.remitToLines);
     y = Math.min(left, right) - 16;
 
     /* ── the money ──────────────────────────────────────────────────── */
