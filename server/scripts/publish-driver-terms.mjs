@@ -113,6 +113,20 @@ async function main() {
         const d = standing.body.drivers ?? [];
         const n = (s) => d.filter((x) => x.status === s).length;
         say(`  Against ${standing.body.version}: ${n('accepted')} accepted, ${n('declined')} declined, ${n('none')} not yet answered, of ${d.length} active drivers.`);
+        /* Who stands where, by name. Declines first: each one is a driver
+           dispatch cannot put on shift, and the only other place the name
+           appears is a bell notice. */
+        const label = (x) => x.name ? `${x.name} (${x.username})` : x.username;
+        const group = (status, heading, stamp) => {
+            const rows = d.filter((x) => x.status === status);
+            if (rows.length === 0) return;
+            say();
+            say(`  ${heading} (${rows.length})`);
+            for (const x of rows) say(`    ${label(x)}${stamp && x.atLocal ? `  ${x.atLocal}` : ''}`);
+        };
+        group('declined', 'DECLINED -- cannot go on shift until they accept', true);
+        group('accepted', 'ACCEPTED', true);
+        group('none', 'NOT YET ANSWERED -- see it at next sign-in', false);
     }
     say();
 
