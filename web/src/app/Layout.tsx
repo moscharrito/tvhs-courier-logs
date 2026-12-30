@@ -9,6 +9,7 @@ import { counterName, isCourierOnly, isFinanceOnly, isPharmacyOnly, projectHref 
 import { displayName, handleUnder } from '../lib/people';
 import { rememberedFlag, rememberFlag } from '../lib/remember';
 import { DriverBrowserNotice, DriverTabs, DriverTopBar } from './DriverShell';
+import { TermsGate } from './TermsGate';
 import { Bell } from './Bell';
 
 /* ROLE_LABEL used to sit here, declared and never read. It was left behind
@@ -270,6 +271,11 @@ export function Layout() {
                 {/* Above the screen, not tucked into a corner: a courier who
                     cannot tell "sent" from "on this phone" will assume sent. */}
                 <SyncStatus />
+                {/* And in front of everything, for anybody who drives: the
+                    Driver Terms of Service, until the current version is
+                    accepted. Renders nothing for everybody else and for a
+                    project with none published. See TermsGate.tsx. */}
+                {projects.some((p) => p.role === 'courier') && <TermsGate />}
                 <Outlet />
             </main>
             {courier && contract && <DriverTabs code={contract.code} />}

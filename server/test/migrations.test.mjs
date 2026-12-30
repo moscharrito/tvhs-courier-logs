@@ -82,7 +82,7 @@ const OLD_SCHEMA = `
 `;
 
 // Keep in step with drizzle/meta/_journal.json.
-const MIGRATION_TAGS = ['0000_baseline', '0001_projects', '0002_sessions', '0003_users', '0004_audit', '0005_uh_project', '0006_sites', '0007_pricing', '0008_daily_lists', '0009_custody', '0010_runs', '0011_devices', '0012_signatures', '0013_files', '0014_stop_flow', '0015_return_flow', '0016_client_events', '0017_invoices', '0018_invoice_performed_at', '0019_mfa', '0020_retention', '0021_run_stops_project_run_idx', '0022_geocodes', '0023_out_of_area_basis', '0024_discrepancies', '0025_report_sends', '0026_device_pin', '0027_drop_mfa', '0028_three_roles', '0029_driver_applications', '0030_shifts', '0031_delivery_requests', '0032_shift_positions', '0033_notifications', '0034_onboarding_submissions', '0035_signature_capture_method', '0036_reattempt', '0037_mail_suppressions', '0038_paper_form_and_identifiers', '0039_patient_messages', '0040_patient_message_stages', '0041_remove_business_center', '0042_site_lead_role', '0043_facility_transfers', '0044_dry_run_efforts', '0045_out_of_area_authorisation', '0046_zip_rates', '0047_orders_updated_at', '0048_demo_project', '0049_must_change_password', '0050_retire_must_change_password', '0051_prescription_handling', '0052_order_messages', '0053_countersignature', '0054_notification_outcome', '0055_password_reset', '0056_facility_destination', '0057_zip_points', '0058_auto_assign_off', '0059_user_phone', '0060_source_rows', '0061_notification_attempts', '0062_stamped_receipt', '0063_zone_zip_78234', '0064_list_drops', '0065_return_form', '0066_pay_zones', '0067_shift_started_by', '0068_invoice_requested_at', '0069_files_proof_index', '0070_notification_prefs', '0071_patient_sms_receipts', '0072_patient_canned_replies', '0073_finance_role', '0074_patient_sms_attempts', '0075_search_indexes', '0076_pod_email'];
+const MIGRATION_TAGS = ['0000_baseline', '0001_projects', '0002_sessions', '0003_users', '0004_audit', '0005_uh_project', '0006_sites', '0007_pricing', '0008_daily_lists', '0009_custody', '0010_runs', '0011_devices', '0012_signatures', '0013_files', '0014_stop_flow', '0015_return_flow', '0016_client_events', '0017_invoices', '0018_invoice_performed_at', '0019_mfa', '0020_retention', '0021_run_stops_project_run_idx', '0022_geocodes', '0023_out_of_area_basis', '0024_discrepancies', '0025_report_sends', '0026_device_pin', '0027_drop_mfa', '0028_three_roles', '0029_driver_applications', '0030_shifts', '0031_delivery_requests', '0032_shift_positions', '0033_notifications', '0034_onboarding_submissions', '0035_signature_capture_method', '0036_reattempt', '0037_mail_suppressions', '0038_paper_form_and_identifiers', '0039_patient_messages', '0040_patient_message_stages', '0041_remove_business_center', '0042_site_lead_role', '0043_facility_transfers', '0044_dry_run_efforts', '0045_out_of_area_authorisation', '0046_zip_rates', '0047_orders_updated_at', '0048_demo_project', '0049_must_change_password', '0050_retire_must_change_password', '0051_prescription_handling', '0052_order_messages', '0053_countersignature', '0054_notification_outcome', '0055_password_reset', '0056_facility_destination', '0057_zip_points', '0058_auto_assign_off', '0059_user_phone', '0060_source_rows', '0061_notification_attempts', '0062_stamped_receipt', '0063_zone_zip_78234', '0064_list_drops', '0065_return_form', '0066_pay_zones', '0067_shift_started_by', '0068_invoice_requested_at', '0069_files_proof_index', '0070_notification_prefs', '0071_patient_sms_receipts', '0072_patient_canned_replies', '0073_finance_role', '0074_patient_sms_attempts', '0075_search_indexes', '0076_pod_email', '0077_driver_terms'];
 const MIGRATION_COUNT = MIGRATION_TAGS.length;
 
 // users after 0003 (rebuilt in place; SQLite quotes the name after RENAME).
@@ -198,7 +198,12 @@ describe('fresh database', () => {
                 'custody_events_project_at_idx', 'daily_list_rows_list_row_unique', 'daily_list_rows_order_idx',
                 'daily_lists_project_date_idx', 'daily_lists_site_date_idx', 'delivery_requests_courier_idx',
                 'delivery_requests_one_pending_per_courier', 'delivery_requests_order_idx', 'delivery_requests_project_status_idx', 'devices_user_id_idx',
-                'discrepancies_project_date_idx', 'discrepancies_status_idx', 'driver_applications_project_idx', 'driver_applications_status_idx',
+                'discrepancies_project_date_idx', 'discrepancies_status_idx',
+                /* 0077. Who accepted which Driver Terms, and the terms
+                   themselves. Published from outside the repository. */
+                'driver_acceptances_project_user_idx',
+                'driver_applications_project_idx', 'driver_applications_status_idx',
+                'driver_terms_project_idx', 'driver_terms_project_version_unique',
                 /* drizzle/0069. The covering index for "delivered, no photo":
                    that filter took 22 seconds on the whole contract without
                    it and 794ms with it. */
@@ -257,6 +262,9 @@ describe('fresh database', () => {
             expect(triggers.rows.map((r) => r.name)).toEqual([
                 'audit_events_no_delete', 'audit_events_no_update',
                 'custody_events_no_delete', 'custody_events_no_update',
+                /* Migration 0077. What a driver agreed to is a record, and
+                   a record somebody can edit afterwards is not one. */
+                'driver_acceptances_no_delete', 'driver_acceptances_no_update',
                 /* Migration 0052, and the same argument as custody: a thread
                    somebody can revise afterwards is not evidence of what was
                    said at the time, and these are read when a delivery is

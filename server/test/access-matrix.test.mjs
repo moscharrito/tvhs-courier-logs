@@ -633,6 +633,19 @@ const MATRIX = [
     ['POST', `${UH}/shifts/for/nobody/start`, UH_DISPATCH, 'put a driver on shift from the roster'],
     ['POST', `${UH}/shifts/for/nobody/end`, UH_DISPATCH, 'take a driver off shift from the roster'],
 
+    /* --- the Driver Terms of Service (30 December 2026). A driver reads
+       and answers for THEMSELVES -- the username is the session's and
+       there is no way to accept for anybody else. Dispatch may see who
+       stands where, because the roster switch refuses an unaccepted
+       driver and that should not be the first they hear of it. Publishing
+       is an administrator's act. */
+    ['GET', `${UH}/terms/mine`, UH_OPERATES, 'the current terms, and whether I have accepted them'],
+    ['POST', `${UH}/terms/accept`, UH_OPERATES, 'I accept, for myself only'],
+    ['POST', `${UH}/terms/decline`, UH_OPERATES, 'I decline, and dispatch is told'],
+    ['GET', `${UH}/terms/acceptances`, UH_DISPATCH, 'who has accepted the current version'],
+    ['GET', `${UH}/terms`, UH_STAFF, 'every version published'],
+    ['POST', `${UH}/terms`, UH_STAFF, 'publish a version'],
+
     /* --- the standing roster (28 October 2026). Which pharmacy each driver
        works from, which is what lets the board staff a proposed wave with
        names instead of asking for twenty-three decisions at noon.

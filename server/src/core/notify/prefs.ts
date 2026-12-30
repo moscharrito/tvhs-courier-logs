@@ -65,6 +65,9 @@ export const DEFAULT_ENABLED: Record<NotificationKind, boolean> = {
     'dispatch.notStarted': true,
     'shift.carryingOvernight': true,
     'mail.failing': true,
+    /* A driver who declined the terms cannot be put on shift, and the
+       person who finds that out is the one at the board. */
+    'terms.declined': true,
     /* The pharmacy's own deliveries, to the pharmacy. One per delivery, but
        a counter sees only its own counter's work, and this is the thing they
        signed up for: it is the answer to "did it get there". */
@@ -130,6 +133,7 @@ const AUDIENCE: Record<NotificationKind, readonly string[]> = {
     'list.dropped': ['admin', 'lead'],
     'stop.arrived': ['admin', 'lead'],
     'stop.delivered': ['admin', 'lead'],
+    'terms.declined': ['admin', 'lead'],
 };
 
 const CATALOGUE: Record<NotificationKind, { label: string; about: string; volume: KindInfo['volume'] }> = {
@@ -148,6 +152,7 @@ const CATALOGUE: Record<NotificationKind, { label: string; about: string; volume
     'list.dropped': { label: 'A pharmacy handed over a daily list', about: 'A counter uploaded their spreadsheet to the drop box and it is waiting to be imported.', volume: 'daily' },
     'stop.arrived': { label: 'A driver arrived at a stop', about: 'Every arrival, as it happens. Between 500 and 1,500 a day — the board’s Activity feed shows the same thing without filling the bell.', volume: 'constant' },
     'stop.delivered': { label: 'A driver completed a delivery', about: 'Every completed delivery, as it happens. Between 500 and 1,500 a day — the board’s Activity feed shows the same thing without filling the bell.', volume: 'constant' },
+    'terms.declined': { label: 'A driver declined the Driver Terms', about: 'They cannot be put on shift until they accept the current version.', volume: 'rare' },
 };
 
 /** The switches to offer somebody with this role, in the order they read. */
