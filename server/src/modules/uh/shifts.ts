@@ -116,6 +116,7 @@ import { z } from 'zod';
 import type { Client, InValue } from '@libsql/client';
 import { requireProjectRole } from '../../core/projects/middleware';
 import { sendSpreadsheet, tooManyRows, EXPORT_MAX_ROWS } from '../../core/http/spreadsheet';
+import { termsOutstanding } from './terms';
 
 type Handler = (req: Request, res: Response) => Promise<void>;
 const wrap = (fn: Handler) => (req: Request, res: Response, next: NextFunction) => { fn(req, res).catch(next); };
@@ -260,6 +261,23 @@ export function createShiftsRouter({ client }: { client: Client }): Router {
            no counter may go on shift; what they may not do is be somebody
            other than an active courier on this project, and `couriers`
            above still settles that. */
+
+        /* THE TERMS GATE (30 December 2026). A courier goes on shift only
+           having accepted the current Driver Terms of Service; a project
+           with none published has no gate. Couriers only: a lead covering
+           a round is not the person the terms are written for. See the
+           header of modules/uh/terms.ts. 409, not 403 -- the caller is
+           allowed here; it is the state of their account that refuses. */
+        if (req.membership?.role === 'courier') {
+            const due = await termsOutstanding(client, project.id, me);
+            if (due !== null) {
+                res.status(409).json({
+                    error: `Read and accept the Driver Terms of Service (version ${due.version}) before going on shift.`,
+                    code: 'terms.notAccepted', version: due.version,
+                });
+                return;
+            }
+        }
 
         const ins = await run(
             'INSERT INTO shifts (project_id, courier_username, started_at) VALUES (?, ?, ?) RETURNING *',
@@ -524,6 +542,22 @@ export function createShiftsRouter({ client }: { client: Client }): Router {
 
            What is still checked above, and matters more: they are on this
            project as a driver, and their account is active. */
+
+        /* AND THE TERMS GATE IS THE SAME ON BOTH SIDES, for exactly that
+           reason. Dispatch cannot accept for a driver and cannot put one on
+           shift who has not accepted: the switch refuses and says why, and
+           the driver accepts on their own phone. */
+        if (who.role === 'courier') {
+            const due = await termsOutstanding(client, project.id, username);
+            if (due !== null) {
+                res.status(409).json({
+                    error: `${who.name} has not accepted the Driver Terms of Service (version ${due.version}), `
+                        + 'so they cannot be put on shift. They accept it on their own phone, in the app.',
+                    code: 'terms.notAccepted', version: due.version,
+                });
+                return;
+            }
+        }
 
         const by = actorOf(req);
         const ins = await run(

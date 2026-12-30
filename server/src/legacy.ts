@@ -74,6 +74,7 @@ import { createApplicationsRouter, createPublicApplicationsRouter } from './core
 import { createPasswordResetRouter } from './core/auth/password-reset';
 import { createHttpMailer } from './core/notify/http-mail';
 import { createShiftsRouter } from './modules/uh/shifts';
+import { createTermsRouter } from './modules/uh/terms';
 import { createRosterRouter } from './modules/uh/roster';
 import { createEscalationRouter } from './modules/uh/escalation';
 import { createTrackingRouter } from './modules/uh/tracking';
@@ -561,6 +562,10 @@ export function bootLegacy(config: Config, database: Database, logger: Logger = 
      * makes when there is no bucket. */
     const smtp = smtpSenderFromEnv();
     const gmail = smtp ? null : gmailSenderFromEnv();
+    /* ONE SMTP SENDER, SHARED. It pools a single connection, and two
+       features each opening their own is two logins to the mailbox for
+       what is one server. The terms copy below rides the same one. */
+    const smtpSend = smtp ? createSmtpSender(smtp) : null;
     legacy.app.use(
         '/api/projects/:pid/uh/pod-email',
         requireProject,
@@ -569,8 +574,8 @@ export function bootLegacy(config: Config, database: Database, logger: Logger = 
             deps: createPodEmailDeps({
                 client: database.client,
                 storage: fileStorage,
-                sendMail: smtp
-                    ? createSmtpSender(smtp)
+                sendMail: smtpSend
+                    ? smtpSend
                     : gmail
                         ? createGmailSender(gmail)
                         : async () => { throw new Error('No mail transport is configured'); },
@@ -620,6 +625,16 @@ export function bootLegacy(config: Config, database: Database, logger: Logger = 
     legacy.app.use('/api/projects/:pid/uh/invoices', requireProject, createInvoicesRouter({ client: database.client, storage: fileStorage }));
     legacy.app.use('/api/projects/:pid/uh/files', requireProject, idempotent, createFilesRouter({ client: database.client, storage: fileStorage }));
     legacy.app.use('/api/projects/:pid/uh/shifts', requireProject, createShiftsRouter({ client: database.client }));
+    /* The Driver Terms of Service and who has accepted them. Mounted
+       beside shifts because going on shift is what it gates. The driver's
+       copy goes out through the same SMTP sender as the proofs of
+       delivery, or not at all: a server with no mail still records the
+       acceptance and says the copy was not sent. See modules/uh/terms.ts. */
+    legacy.app.use('/api/projects/:pid/uh/terms', requireProject, createTermsRouter({
+        client: database.client,
+        sendMail: smtpSend,
+        sender: smtp?.sender ?? null,
+    }));
     /* Standing driver-to-pharmacy assignments. Mounted beside shifts
        because the planner reads both together: who is on shift, and where
        they normally drive from. See modules/uh/roster.ts. */

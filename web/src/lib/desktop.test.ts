@@ -28,7 +28,7 @@ const SERVER_KINDS = [
     'request.approved', 'request.denied', 'request.superseded', 'work.assigned',
     'work.unclaimed', 'shift.missed', 'dispatch.notStarted', 'shift.carryingOvernight',
     'mail.failing', 'delivery.completed', 'delivery.failed', 'thread.mention',
-    'list.dropped', 'stop.arrived', 'stop.delivered',
+    'list.dropped', 'stop.arrived', 'stop.delivered', 'terms.declined',
 ];
 
 const NOTICE = { id: 7, kind: 'work.unclaimed', body: 'Nobody can take delivery 12.', href: '/projects/uh/orders/12' };

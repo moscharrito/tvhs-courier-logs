@@ -576,6 +576,60 @@ export const shifts = sqliteTable(
 
 export type Shift = typeof shifts.$inferSelect;
 
+/* The Driver Terms of Service, and who has accepted them (30 December 2026).
+ *
+ * The terms are published per project from outside the repository and a
+ * driver must accept the current version before going on shift. See
+ * drizzle/0077_driver_terms.sql for why the acceptance row carries the whole
+ * text rather than a reference, and modules/uh/terms.ts for the gate. */
+export const driverTerms = sqliteTable(
+    'driver_terms',
+    {
+        id: integer('id').primaryKey({ autoIncrement: true }),
+        projectId: integer('project_id').notNull().references(() => projects.id),
+        version: text('version').notNull(),
+        title: text('title').notNull(),
+        body: text('body').notNull(),
+        /** JSON array of the box labels, in the order shown. */
+        boxes: text('boxes').notNull().default('[]'),
+        textHash: text('text_hash').notNull(),
+        publishedAt: text('published_at').notNull(),
+        publishedBy: text('published_by').notNull(),
+    },
+    (t) => [
+        unique('driver_terms_project_version_unique').on(t.projectId, t.version),
+        index('driver_terms_project_idx').on(t.projectId, t.publishedAt),
+    ],
+);
+
+export const driverAcceptances = sqliteTable(
+    'driver_acceptances',
+    {
+        id: integer('id').primaryKey({ autoIncrement: true }),
+        projectId: integer('project_id').notNull().references(() => projects.id),
+        username: text('username').notNull(),
+        termsId: integer('terms_id').notNull().references(() => driverTerms.id),
+        version: text('version').notNull(),
+        /** 'accepted' or 'declined'. */
+        outcome: text('outcome').notNull(),
+        fullName: text('full_name').notNull().default(''),
+        /** JSON: [{label, ticked}] for every box, in the order shown. */
+        boxes: text('boxes').notNull().default('[]'),
+        body: text('body').notNull(),
+        textHash: text('text_hash').notNull(),
+        at: text('at').notNull(),
+        atLocal: text('at_local').notNull(),
+        timezone: text('timezone').notNull(),
+        ip: text('ip').notNull().default(''),
+        userAgent: text('user_agent').notNull().default(''),
+    },
+    (t) => [
+        index('driver_acceptances_project_user_idx').on(t.projectId, t.username, t.id),
+    ],
+);
+
+export type DriverAcceptance = typeof driverAcceptances.$inferSelect;
+
 /* A courier asking for work (tickets 6.4 and 6.5).
  *
  * The DoorDash shape: dispatch puts the day's deliveries up, couriers ask for
@@ -759,6 +813,11 @@ export const NOTIFICATION_KINDS = [
     'list.dropped',
     'stop.arrived',
     'stop.delivered',
+    /* A driver pressed DECLINE on the Driver Terms of Service (30 December
+     * 2026). Addressed to dispatch, because the consequence is theirs: that
+     * driver cannot be put on shift until they accept, and somebody at the
+     * board needs to know why the switch refuses. See modules/uh/terms.ts. */
+    'terms.declined',
 ] as const;
 export type NotificationKind = (typeof NOTIFICATION_KINDS)[number];
 

@@ -130,6 +130,7 @@ const TITLES: Record<string, string> = {
     'list.dropped': 'A daily list has arrived',
     'stop.arrived': 'A driver arrived',
     'stop.delivered': 'A delivery was completed',
+    'terms.declined': 'A driver declined the Driver Terms',
 };
 
 /** Exported for the test, which asserts every kind the server can send has a

@@ -55,6 +55,7 @@ import { CardButton, CardLink, Context, Panel, Screen, ScreenHeader, Sheet } fro
 import { FlagIcon } from '../app/Icons';
 import { isCourierOnly } from '../lib/pharmacy';
 import { displayName, handleUnder } from '../lib/people';
+import { TermsPanel } from '../app/TermsGate';
 
 export function Devices() {
     const { user, projects, signOut } = useAuth();
@@ -470,6 +471,11 @@ export function Devices() {
                             )}
                         </Panel>
                     )}
+                    {/* WHAT THEY AGREED TO, and the text to re-read. The
+                        terms promise a copy "kept in your profile", and this
+                        is the profile. Renders nothing on a contract with no
+                        terms published. See app/TermsGate.tsx. */}
+                    {drivingCode !== null && <TermsPanel code={drivingCode} />}
                 </Context>
                 <Sheet>
                     {/* SOMETHING DID NOT MATCH, moved off Today. It is about

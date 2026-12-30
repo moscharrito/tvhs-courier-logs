@@ -114,6 +114,14 @@ export function ShiftBar({ code, onChanged }: Props) {
             /* The server is the truth about whether a shift is open, so ask
                again rather than assuming the button did what it was asked. */
             setError(err instanceof ApiError ? err.message : 'That did not go through. Try again.');
+            /* REFUSED FOR THE TERMS: the dialog that fixes it lives in the
+               shell (app/TermsGate.tsx), which looked once at sign-in. A
+               version published since then, or a phone that loaded before
+               it, is why the bar can be the first to find out. Ask it to
+               look again. */
+            if (err instanceof ApiError && err.code === 'terms.notAccepted') {
+                window.dispatchEvent(new CustomEvent('izy:terms-required'));
+            }
             await load();
         } finally {
             setBusy(false);

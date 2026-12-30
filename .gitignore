@@ -335,3 +335,9 @@ phantoms.ps1
 # naming one zone silently wipes the other four. Prompts for the admin
 # password and clears it; never holds one.
 set-rates.ps1
+
+# Publishes a version of the Driver Terms of Service to a project. The text
+# and the boxes live in Downloads/driver-terms, outside the repository: they
+# name people and telephone numbers. Prompts for the admin password and
+# clears it; never holds one.
+terms.ps1
